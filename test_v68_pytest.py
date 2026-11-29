@@ -4,7 +4,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v98_10_performance_and_robustness_fixes'
+    assert app.APP_VERSION == 'hostable_v98_11_fewer_false_social_claims'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -9810,3 +9810,77 @@ def test_v985_a_very_long_company_name_still_gives_a_pdf_report():
         assert pdf[:5] == b'%PDF-' and len(pypdf.PdfReader(_io.BytesIO(pdf)).pages) >= 1
     assert len(rp.company_name({'company': {'company': 'AB' * 3000}})) <= 160
     assert rp.company_name({'company': {'company': 'Puratos'}}) == 'Puratos'
+
+
+def _v9811_types(text):
+    return [(f['type'], f['matched_phrase']) for f in app.detect_claims(text) if not app.is_placeholder_finding(f['type'])]
+
+
+def test_v9811_sentences_that_are_no_social_claim_are_not_reported():
+    """Batch analysis of 120 companies: about 44% of the social claims were false positives. Each sentence below was one of them."""
+    for text in [
+        'Iets in je instellingen heeft ons veiligheidssysteem getriggerd, daarom kunnen we je geen toegang verlenen tot onze website.',   # bot-block page
+        'Protect biodiversity, do more with less, and actively commit to decarbonizing our activities.',                                 # diversity inside biodiversity
+        'Ce nouveau mod\u00e8le \u00e9conomique fond\u00e9 sur la circularit\u00e9 renforce la r\u00e9silience de notre Groupe face \u00e0 la volatilit\u00e9 croissante du march\u00e9 des mati\u00e8res premi\u00e8res.',  # sante inside croissante
+        'Respect des r\u00e8gles et politiques internes Respect du droit de la concurrence Relation de confiance avec les clients Approvisionnement responsable et partenariats commerciaux Lutte contre le blanchiment Protection des donn\u00e9es Respect des droits humains Sant\u00e9 et s\u00e9curit\u00e9 au travail Environnement.',  # table of contents
+        'Code de conduite des fournisseurs.',                                                                                              # heading
+        'Uw veiligheid is onze prioriteit.',                                                                                              # customer safety
+        'Wij eisen dat al onze dienstverleners passende maatregelen hebben genomen om de veiligheid van uw informatie te handhaven.',      # data security
+        'Suppliers must not employ workers below the legal minimum age, and shall respect human rights.',                                 # requirement for suppliers
+        "Les fournisseurs ne doivent pas employer de travailleurs n'ayant pas atteint l'\u00e2ge minimum l\u00e9gal d'admission \u00e0 l'emploi.",
+        'We are also committed to the United Nations Global Compact, aligning our operations with ten universal principles in human rights, labor, and the environment.',
+        "See how we're working to support people and communities.",                                                                       # link title
+        'We are a member of the European Union of local energy companies.',
+        '> 2 - - - - 3 - werknemers met leefbaar loon.',                                                                                  # table row
+        "Nous agissons sur les leviers amont et aval: \u00e9co-conception et \u00e9conomie circulaire pour s\u00e9curiser nos ressources, avec un approvisionnement responsable des mati\u00e8res premi\u00e8res.",  # environmental
+    ]:
+        assert _v9811_types(text) == [], (text, _v9811_types(text))
+
+
+def test_v9811_real_social_claims_are_still_reported():
+    assert any('Health' in t for t, _ in _v9811_types('We ensure a safe working environment for all employees and contractors on every site.'))
+    assert any('Health' in t for t, _ in _v9811_types('Safety is our top priority.'))
+    assert any('Human-rights' in t for t, _ in _v9811_types('We respect human rights across our value chain and never use forced labour.'))
+    assert any('Human-rights' in t for t, _ in _v9811_types('Every garment worker earns enough to live on.'))
+    assert any('Broad' in t for t, _ in _v9811_types('We support the local communities where we operate.'))
+    assert any('Supply' in t for t, _ in _v9811_types('All our suppliers are audited every year.'))
+
+
+def test_v9811_the_score_follows_the_wording():
+    absolute = [f for f in app.detect_claims('We guarantee zero accidents at all our plants.') if not app.is_placeholder_finding(f['type'])][0]['claim_score']
+    hedged = [f for f in app.detect_claims('We aim to work towards a safe workplace for our employees where possible.') if not app.is_placeholder_finding(f['type'])][0]['claim_score']
+    assert absolute > hedged + 15, (absolute, hedged)
+    # a Medium wording never rises above Medium
+    assert all(f['claim_score'] <= 40 for f in app.detect_claims('We champion diversity and inclusion at every level of the company.') if f['risk'] == 'Medium')
+
+
+def test_v9811_wrong_pages_and_foreign_sources_are_dropped_after_source_assignment():
+    def finding(url, typ='Health, safety or worker-welfare claim', score=38, claim='We ensure a safe working environment for all employees.'):
+        return {'dimension': 'social', 'type': typ, 'risk': 'Medium', 'claim': claim, 'full_claim_text': claim, 'claim_score': score, 'source_url': url, 'matched_phrase': 'safe working environment'}
+    keep = 'https://www.example.com/en/sustainability/people'
+    segs = [{'url': keep, 'text': 'People pages. ' * 50}]
+    out = app._v9811_page_filter([finding(keep)], segs)
+    assert [f['source_url'] for f in out] == [keep]
+    for bad in ['https://www.example.com/nl/privacyverklaring', 'https://www.example.com/cookie-policy', 'https://www.example.com/en/responsible-disclosure',
+                'https://www.example.com/nl/verantwoordelijke-openbaarmaking', 'https://www.example.com/en/accessibility', 'https://grokipedia.com/page/Kruidvat',
+                'https://www.example.com/legal/general-terms', 'https://nl.wikipedia.org/wiki/Example']:
+        out = app._v9811_page_filter([finding(bad)], [])
+        assert all(app.is_placeholder_finding(f['type']) for f in out), bad
+    # a bot-block page
+    blocked = 'https://www.example.com/nl/mensenrechten'
+    out = app._v9811_page_filter([finding(blocked)], [{'url': blocked, 'text': 'Access denied. Your security system was triggered.'}])
+    assert all(app.is_placeholder_finding(f['type']) for f in out)
+    # the same finding on the Dutch and the French version of one page is one finding
+    nl = finding('https://www.example.com/nl/people', score=40)
+    fr = finding('https://www.example.com/fr/people', score=38)
+    assert len(app._v9811_page_filter([nl, fr], [])) == 1
+    # a supplier code of conduct is a requirement document: only completed-state wording stays
+    code = 'https://www.example.com/media/supplier-code-of-conduct_fr.pdf'
+    assert all(app.is_placeholder_finding(f['type']) for f in app._v9811_page_filter([finding(code)], []))
+
+
+def test_v9811_the_same_phrase_in_one_sentence_is_one_finding_but_two_claims_stay_two():
+    one = _v9811_types('We respect human rights across our value chain and never use forced labour.')
+    assert len([t for t, _ in one if t.startswith('Human-rights')]) == 1
+    both = {t for t, _ in _v9811_types('We champion diversity and we support local communities.')}
+    assert {'Diversity, equality and inclusion claim', 'Broad social-impact claim'} <= both

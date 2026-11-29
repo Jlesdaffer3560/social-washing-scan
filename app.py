@@ -98,9 +98,9 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v98_10_performance_and_robustness_fixes"
-APP_RELEASE_LABEL="v98.10"
-APP_RELEASE_DATE="2026-11-27"
+APP_VERSION="hostable_v98_11_fewer_false_social_claims"
+APP_RELEASE_LABEL="v98.11"
+APP_RELEASE_DATE="2026-11-29"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
 # 40 pages), so long annual/ESG reports were analysed only in part. Analysis time grows linearly (about 24 s for
@@ -739,6 +739,10 @@ NON_OFFICIAL_SITE_DOMAINS = {
     # source"). sciencebasedtargets.org (the allied Science Based Targets initiative, "SBTi")
     # is the same kind of organisation and excluded pre-emptively for the same reason.
     'sciencebasedtargetsnetwork.org','sciencebasedtargets.org',
+    # v98.11: encyclopedias, AI-written wikis, review and forum sites and news aggregators are never the company's own words (a Kruidvat scan
+    # attributed text of grokipedia.com to the company).
+    'grokipedia.com','wikiwand.com','britannica.com','dbpedia.org','everybodywiki.com','fandom.com','reddit.com','quora.com','tripadvisor.com','kununu.com',
+    'comparably.com','sustainabilitymag.com','esgtoday.com','marketbeat.com','simplywall.st','companiesmarketcap.com','macrotrends.net','statista.com',
 }
 
 def slugify_company_name(name):
@@ -5818,6 +5822,7 @@ def _analyse_uploaded_document_impl(filename, text, company_name_hint='', compan
     green_fs=detect_green_claims(text)
     green_fs=assign_sources_to_findings(green_fs,page_segments,documents_checked)
     social_fs=assign_sources_to_findings(social_fs,page_segments,documents_checked)
+    social_fs=_v9811_page_filter(social_fs,page_segments)       # v98.11: wrong pages, foreign domains, bot-block pages, language duplicates
     # Separate internal-document scan: no website content and no external public-source search.
     social_ext={'enabled':False,'results':[],'compact_sources':[],'targeted_negative_sources':[],'summary':'External public-source search is not performed for internal-document scans.'}
     green_ext={'enabled':False,'results':[],'compact_sources':[],'targeted_negative_sources':[],'summary':'External public-source search is not performed for internal-document scans.'}
@@ -5973,6 +5978,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     green_fs=detect_green_claims(txt)
     green_fs=assign_sources_to_findings(green_fs,page_segments,documents_checked)
     social_fs=assign_sources_to_findings(social_fs,page_segments,documents_checked)
+    social_fs=_v9811_page_filter(social_fs,page_segments)       # v98.11: wrong pages, foreign domains, bot-block pages, language duplicates
     _v96_tag_group_document_findings(green_fs,social_fs,crawl_log)
     # Website scans should include external public-source signals. Uploaded internal
     # documents remain separate and do not run external search in analyse_uploaded_document().
@@ -11178,6 +11184,232 @@ def _v985_cap_excerpt(text, trig, half=1100):
         b=k if k>i else b
     return t[a:b].strip()
 
+# =====================================================================================================================================
+# v98.11: fewer false positives among the social claims.
+# A batch analysis of 120 companies (238 social claims) judged about 44% of the claims to be false positives. The causes, and what is done:
+#   1. "safety" was always read as worker safety      -> a safety claim now needs a workplace / worker context (customer, product, road, data and
+#                                                         visitor safety are no social claims).
+#   2. wrong pages                                     -> privacy, cookie, disclosure, accessibility, terms and price pages and bot-block pages
+#                                                         ("access denied", "our security system was triggered") are skipped.
+#   3. sources that are not the company's own          -> encyclopedia / aggregator / social domains are skipped (NON_OFFICIAL_SITE_DOMAINS).
+#   4. headings, tables of contents, link titles and   -> a hit must be a real sentence: no heading, no run of capitalised menu words, no
+#      truncated sentences                                numbered heading, no "see how ...", no sentence that stops on an article.
+#   5. keywords that are too generic                   -> "committed to", "community", "dignity", "union", "respect" count only with a social
+#                                                         topic in the same sentence; "diversity" inside "biodiversity" and "sante" inside
+#                                                         "croissante" no longer count (a trigger must start at a word boundary).
+#   6. environmental claims filed under Social, supplier requirements read as company claims, NL/FR duplicates, one fixed score per type
+#                                                      -> environmental-only sentences are dropped, "suppliers must / shall ..." is a requirement
+#                                                         and no claim, one finding per sentence and per language pair, and the score of a
+#                                                         finding follows its wording (absolute, hedged, evidenced).
+# =====================================================================================================================================
+def _v9811_fold(s):
+    t=_normalize_apostrophes(str(s or '')).lower()
+    return ''.join(ch for ch in unicodedata.normalize('NFD',t) if unicodedata.category(ch)!='Mn')
+
+_V9811_BLOCK_RE=re.compile(r"access denied|toegang (?:geweigerd|ontzegd)|geen toegang (?:verlenen|geven)|acces (?:refuse|interdit)|verify (?:that )?you are (?:a )?human|are you a (?:robot|human)|captcha|unusual traffic|pardon our interruption|just a moment|attention required|(?:request|you have|you are) (?:was |been |being )?blocked|bot detection|security check|veiligheidssysteem|systeme de securite|enable javascript and cookies|checking your browser|ddos protection|verifying you are human|incident id|reference id: ?\w+")
+_V9811_CTA_RE=re.compile(r"^(?:see how|learn more|read more|read the|discover|find out|click|view|download|watch|check out|contact us|get in touch|sign up|subscribe|bekijk|ontdek|lees meer|lees hier|lees verder|meer info|neem contact|en savoir plus|decouvrez|voir|telechargez|contactez|inscrivez)\b")
+_V9811_FINITE_RE=re.compile(r"\b(?:is|are|was|were|will|we|our|us|nous|notre|nos|est|sont|wij|ons|onze|zijn|wordt|worden|heeft|hebben|has|have|do|does|must|can|ne|pas|not|no|never|nooit|geen|jamais|aucun)\b")
+_V9811_STRONG_WORKPLACE_RE=re.compile(r"workplace|work place|working environment|work environment|working conditions|work-related|occupational|on the job|at work\b|lost[- ]time|ltifr|trir|accidents? (?:at|du) (?:work|travail)|werkplek|werkomgeving|werkplaats|arbeidsomstandigheden|arbeidsveiligheid|arbeidsongeval|veilig(?:e)? (?:werk|arbeid)|op het werk|lieu de travail|milieu de travail|environnement de travail|conditions de travail|accidents? du travail|au travail|\bhse\b|\bohs\b|health and safety|zero harm|zero accidents|nul ongeval|injur|letsel|blessure|safe working|safe places? to work|places? to work|lieux de travail|werkplekken|(?:our|onze|nos|notre) (?:plants?|factories|fabrieken|usines|mines|yards|werven|warehouses|magazijnen|entrepots|depots|workshops|ateliers|werkplaatsen)|hurt|gewond|blesse|bless")
+_V9811_WEAK_WORKER_RE=re.compile(r"(?:our|onze|nos|notre|ons) (?:people|team|teams|colleagues|mensen)|employees?|workers?|\bstaff\b|personnel|colleagues?|team members?|our people|contractors?|werknemers?|medewerkers?|personeel|collega|arbeiders|travailleurs|salaries|employes|collaborateurs")
+_V9811_NOT_WORKER_SAFETY_RE=re.compile(r"usagers?|customers?|clients?|consumers?|users? of|vehicles?|products?|passengers?|\broads?\b|traffic|visitors?|patients?|klanten|consumenten|gebruikers|voertuigen|producten|verkeer|consommateurs|utilisateurs|vehicules|produits|securite routiere|\bdata\b|information|platforms?|systems?|network|websites?|gegevens|informatie|systemen|donnees|informations|systemes|food safety|voedselveiligheid|securite alimentaire|safety coach|hygienic solutions|uw veiligheid|your safety|votre securite")
+_V9811_HR_STRONG_RE=re.compile(r"human rights|mensenrechten|droits humains|droits de l'homme|labou?r rights?|workers'? rights?|worker rights|employee rights|arbeidsrechten|rechten van (?:de )?(?:werknemers|arbeiders|medewerkers)|droits (?:des travailleurs|du travail|des salaries)|living wages?|fair wages?|fair pay|leefbaar(?:e)? lo(?:on|nen)|eerlijke? lo(?:on|nen)|salaires? (?:equitables?|vital)|decent work|waardig werk|travail decent|forced labou?r|child labou?r|modern slavery|dwangarbeid|kinderarbeid|travail (?:force|des enfants)|esclavage|freedom of association|collective bargaining|vrijheid van vereniging|collectieve onderhandel|negociation collective|(?<!european )trade unions?|vakbond|syndicat|working hours|werktijden|discriminat|enough to live on|de quoi vivre|(?:paye|payes|payee|payees) equitablement|equitablement paye|verdient genoeg|genoeg verdien|(?<!european )(?<!europese )(?<!europeenne )\bunions?\b|join (?:a )?union|salar(?:y|ies)|salaris(?:sen)?|development of our (?:people|employees|staff|workers)|ontwikkeling van onze (?:mensen|medewerkers|werknemers)|developpement de nos (?:collaborateurs|employes|equipes)|\btraining\b|opleiding|(?:earns?|paid|pay) (?:\w+ )?(?:fairly|a fair|a decent|a living)|eerlijk betaald|genoeg om van te leven|(?:fair|decent|juste|correct)s? (?:salary|salaries|salaire)|\bwages?\b|\bloon\b|\blonen\b|salaire|grievance|klachtenmechanisme|working conditions|arbeidsomstandigheden|conditions de travail")
+_V9811_SOCIAL_TOPIC_RE=re.compile(_V9811_HR_STRONG_RE.pattern+r"|dignity|waardigheid|dignite|decent|employees?|workers?|\bstaff\b|personnel|werknemers?|medewerkers?|personeel|travailleurs|salaries|collaborateurs|diversity|diversiteit|diversite|inclusi|equal opportunit|gelijke kansen|egalite|safety|veilig|securite|health|gezondheid|\bsante\b|well-?being|welzijn|bien-etre|communit|gemeenschap|\bpeople\b|\bmensen\b|personnes|gender|women|vrouwen|femmes|training|opleiding|formation|talent|supplier|leverancier|fournisseur|sourcing|inkoop|supply chain|toeleveringsketen|chaine d'approvisionnement|chain")
+_V9811_ASPIRATION_TOPIC_RE=re.compile(_V9811_HR_STRONG_RE.pattern+r"|dignity|waardigheid|dignite|decent|employees?|workers?|\bstaff\b|personnel|werknemers?|medewerkers?|personeel|travailleurs|salaries|collaborateurs|diversity|diversiteit|diversite|inclusi|equal opportunit|gelijke kansen|egalite|safety|veilig|securite|\bhealth\b|gezondheid|\bsante\b|well-?being|welzijn|bien-etre|communit|gemeenschap|\bpeople\b|\bmensen\b|personnes|gender|women|vrouwen|femmes")
+_V9811_WORKER_OR_RIGHTS_RE=re.compile(_V9811_HR_STRONG_RE.pattern+r"|employees?|workers?|\bstaff\b|personnel|werknemers?|medewerkers?|personeel|travailleurs|salaries|collaborateurs|diversity|diversiteit|diversite|inclusi|safety|veilig|securite|well-?being|welzijn|bien-etre|social|sociale|ethical|ethisch|ethique|fair|eerlijk|equitable|audit")
+_V9811_ENV_RE=re.compile(r"biodivers|climate|klimaat|climat|carbon|\bco2\b|emissions?|uitstoot|recycl|environment|milieu|\benergy\b|energie|renewable|\bwaste\b|afval|dechets|\bwater\b|deforest|plastic|circular|circulaire|\bnature\b|natuur|resources?|ressources|matieres|materials?|grondstoffen|raw |commodit|eco-?concept|eco-?design")
+_V9811_FRAMEWORK_RE=re.compile(r"(?:committed to|commitment to|signatory|member of|joined|adher\w* to|aligned? with|align\w* with|in line with|conform\w* to|engage\w* envers|s'engage a respecter)\s+(?:the\s+)?(?:united nations|un global compact|global compact|oecd|ilo\b|sdgs?|ungp|guiding principles|universal declaration|sbti|science based)")
+_V9811_CERT_RE=re.compile(r"certified as|certification|certifie|gecertificeerd|iso ?\d|b corp|investor in people|\blabel\b|accredit|erkend|agree")
+_V9811_ASSERT_VERB_RE=re.compile(r"respect|protect|ensur|guarantee|uphold|prohibit|never|\ball our\b|\bevery\b|zero tolerance|garantissons|respectons|protegeons|garanderen|respecteren|beschermen|nooit|verbieden|interdisons")
+_V9811_RISK_STATEMENT_RE=re.compile(r"non-respect|failure to|failing to|non-compliance|niet-naleving|expose[sz]? (?:\w+ )?(?:a|to|us|the)|can result in|may result in|can lead to|may lead to|peut entrainer|peuvent entrainer|kan leiden tot|kunnen leiden tot|puts? us at risk|risques? juridiques")
+_V9811_SUPPLIER_WORD="(?:suppliers?|vendors?|business partners?|contractors?|sub-?contractors?|leveranciers?|onderaannemers?|fournisseurs?|sous-traitants?)"
+_V9811_SUPPLIER_REQUIREMENT_RE=re.compile(_V9811_SUPPLIER_WORD+r"\b[^.;:]{0,90}?\b(?:must|shall|should|may not|are required|is required|are expected|need to|have to|ne doivent|doivent|ne peuvent|dient|dienen|moeten|mogen niet|zijn verplicht|worden verwacht|sont tenus|sont tenues)\b|\b(?:we|wij|nous)\s+(?:expect|require|ask|verwachten|eisen|vragen|attendons|exigeons|demandons)\s+(?:\w+\s+)?(?:all\s+|our\s+|alle\s+|onze\s+|tous\s+|nos\s+)?"+_V9811_SUPPLIER_WORD)
+_V9811_COMPLETION_RE=re.compile(r"audited|certified|\d+ ?%|all suppliers|alle leveranciers|tous les fournisseurs|geauditeerd|gecertificeerd|audite|certifie|verified|geverifieerd|compliance rate")
+_V9811_ABSOLUTE_RE=re.compile(r"\ball\b|\bevery\b|\balways\b|\bnever\b|100 ?%|guarantee|\bzero\b|\bfully\b|\bcompletely\b|\bentirely\b|\balle\b|\baltijd\b|\bnooit\b|gegarandeerd|\btous\b|\btoutes\b|toujours|jamais|garanti|volledig|totalement|entierement")
+_V9811_HEDGE_RE=re.compile(r"\baim\w*|\bstrive|striv\w*|\bseek\w*|\btry\b|tries|trying|work\w* toward|\bhope\b|\bwish\b|streven|\bproberen\b|nous visons|tendons a|en cours|gradually|geleidelijk|progressivement|where possible|waar mogelijk|dans la mesure|continuous improvement")
+_V9811_EVIDENCE_RE=re.compile(r"\d+ ?%|\b\d{2,}\b|certified|audited|\biso ?\d|sa ?8000|fair wear|verified|assured|\breport\b|rapport|geauditeerd|gecertificeerd|audite|certifie|verifie|geverifieerd")
+_V9811_PAGE_PATH_RE=re.compile(r"(?<![a-z0-9])(?:privacy|privacyverklaring|privacybeleid|privacy-policy|privacy-statement|vie-privee|confidentialite|cookies?|cookie-policy|cookiebeleid|responsible-disclosure|coordinated-disclosure|disclosure|openbaarmaking|verantwoordelijke-openbaarmaking|vulnerability|vulnerabilities|accessibility|accessibilite|toegankelijkheid|terms|terms-of-use|terms-and-conditions|voorwaarden|algemene-voorwaarden|conditions-generales|conditions-g[a-z]n[a-z]rales|general-conditions|general-terms|gebruiksvoorwaarden|legal-notice|legal-information|mentions-legales|juridische-vermeldingen|wettelijke-vermeldingen|disclaimer|gdpr|avg|contractvoorwaarden|sitemap|login|inloggen|checkout|winkelwagen|cart|404|tarieven|tarifs|pricing)(?![a-z0-9])")
+_V9811_LANG_TOKEN_RE=re.compile(r"(?<![a-z0-9])(?:nl|fr|en|de|nl-be|fr-be|en-be)(?![a-z0-9])")
+_V9811_TYPE_PRIORITY=('forced','human','supplier','supply','health','diversity','aspirational','broad')
+
+def _v9811_social_gate(excerpt, typ, trig):
+    """A reason (str) why this candidate sentence is no social claim, or '' when it may stay. See the v98.11 note above."""
+    raw=str(excerpt or '').strip()
+    c=_v9811_fold(raw)
+    t=_v9811_fold(typ)
+    tg=_v9811_fold(trig).strip()
+    if not c:
+        return ''
+    if _V9811_BLOCK_RE.search(c):
+        return 'bot-block or error page text'
+    body=re.sub(r"^(?:[a-z]\.|\(?[0-9a-z]{1,2}[\.\)])\s+",'',c)          # list label "h." / "2)" in front of the sentence
+    words=body.split(); n=len(words)
+    # (4) heading, menu, table of contents, link title, truncated sentence
+    if _V9811_CTA_RE.match(body):
+        return 'call to action / link title'
+    if n<=6 and not _V9811_FINITE_RE.search(body):
+        return 'heading'
+    if re.match(r"^\d{1,3}(?:\.\d{1,2})*\s+[A-Z\u00c0-\u00dd]",raw) and ((n<=14 and not _V9811_FINITE_RE.search(body)) or re.match(r"^\d{1,3}(?:\.\d{1,2})*\s+[A-Z][A-Z\u00c0-\u00dd ]{5,}",raw)):
+        return 'numbered heading'
+    letters=[w for w in re.findall(r"[A-Za-z\u00c0-\u00ff]{3,}",raw)]
+    if len(letters)>=5 and sum(1 for w in letters if w.isupper())>=0.6*len(letters):
+        return 'heading in capitals'
+    toks=raw.split()
+    jumps=sum(1 for a,b in zip(toks,toks[1:]) if a[:1].islower() and b[:1].isupper() and not re.search(r"[.!?:;]$",a))
+    if len(toks)>=8 and ((jumps>=4 and jumps>=0.22*len(toks)) or (jumps>=5 and jumps>=0.08*len(toks))):
+        return 'table of contents / menu'
+    if raw.count(' | ')>=3 or raw.count(' · ')>=3 or raw.count(' • ')>=3:
+        return 'menu or footer links'
+    if len(toks)>=5 and sum(1 for w in toks if not re.search(r"[A-Za-zÀ-ÿ]{2,}",w))>=0.35*len(toks):
+        return 'table row'
+    if re.search(r"(?:\.\.\.|\u2026|\[\u2026\])\s*$",raw) or (n>=3 and not re.search(r"[.!?\"')\]:;]\s*$",raw) and re.search(r"\b(?:le|la|les|l'|de|des|du|d'|en|et|ou|a|au|aux|the|of|and|or|to|for|in|on|with|van|het|een|en|of|voor|met|bij|op|te|der)$",c)):
+        return 'truncated sentence'
+    if raw[:1].islower() and n<12 and not (tg and 0<=c.find(tg)<=12):
+        return 'sentence fragment'
+    # (5) the trigger must start at a word boundary: "diversite" in "biodiversite", "sante" in "croissante"
+    if tg and tg in c:
+        if not any(m.start()==0 or not c[m.start()-1].isalnum() for m in re.finditer(re.escape(tg),c)):
+            return 'trigger inside another word'
+        if tg in ('union','unions') and not re.search(r"(?<!european )(?<!europese )(?<!europeenne )\bunions?\b(?! europ)",c):
+            return 'European Union'
+    # risk statements: "failure to comply exposes the company to risks of violations of workers' rights" describe consequences
+    if _V9811_RISK_STATEMENT_RE.search(c) and not _V9811_ASSERT_VERB_RE.search(c.replace('non-respect',' ')):
+        return 'risk statement'
+    # requirements placed on suppliers are no claims of the company
+    if _V9811_SUPPLIER_REQUIREMENT_RE.search(c) and not _V9811_COMPLETION_RE.search(c):
+        return 'requirement for suppliers'
+    # (1) safety needs a workplace / worker context
+    if t.startswith('health'):
+        if _V9811_STRONG_WORKPLACE_RE.search(c):
+            pass
+        elif _V9811_WEAK_WORKER_RE.search(c) and not _V9811_NOT_WORKER_SAFETY_RE.search(c):
+            pass
+        elif re.search(r"priorit|first|voorop|eerste|passe avant|comes before|topprioriteit|negotiab|onderhandelbaar|negociable|toujours|altijd|always",c) and not _V9811_NOT_WORKER_SAFETY_RE.search(c):
+            pass                                       # "Safety is our top priority": an unscoped slogan stays (it is the claim to be scoped)
+        else:
+            return 'safety of customers, products, data, sites or visitors'
+    # (5) a human-rights claim needs a rights or labour term, not only "respect" or "dignity"
+    if t.startswith('human'):
+        if not _V9811_HR_STRONG_RE.search(c):
+            if not (re.search(r"dignity|waardigheid|dignite|decent|respect",c) and re.search(r"employees?|workers?|werknemers?|medewerkers?|personeel|travailleurs|salaries|collaborateurs|everyone|everybody|all people|staff|iedereen|elke|tous|toute|chain|keten|chaine",c)):
+                return 'no human-rights or labour term'
+        if _V9811_FRAMEWORK_RE.search(c) and not _V9811_ASSERT_VERB_RE.search(_V9811_FRAMEWORK_RE.sub(' ',c)):
+            return 'membership of a framework'
+    if t.startswith('aspirational'):
+        if not _V9811_ASPIRATION_TOPIC_RE.search(_V9811_ENV_RE.sub(' ',c)):
+            return 'ambition without a social topic'
+        if _V9811_FRAMEWORK_RE.search(c) or _V9811_CERT_RE.search(c):
+            return 'commitment to a framework or a certified standard'
+    if t.startswith('diversity'):
+        if not re.search(r"diversit|inclusi|equal|gelijke|egalite|discriminat|gender|women|vrouwen|femmes|belong|pay gap|loonkloof|ecart salarial",re.sub(r"biodivers\w*",' ',c)):
+            return 'no diversity topic (biodiversity)'
+    if t.startswith('broad'):
+        if not re.search(r"impact|benefit|improv|invest|donat|support|\bback|empower|transform|lives|bijdrag|steun|ondersteun|soutien|soutenons|soutient|contribu|autonomis|inclusi|growth|groei|croissance|versterk|projects?|projecten|projets|fund|sponsor|help|aide",c):
+            return 'community word without an impact statement'
+    # (6) environmental sentences are no social claims
+    if (t.startswith('supply') or t.startswith('supplier') or t.startswith('aspirational') or t.startswith('human') or t.startswith('broad')) and _V9811_ENV_RE.search(c):
+        if not _V9811_WORKER_OR_RIGHTS_RE.search(_V9811_ENV_RE.sub(' ',c)):
+            return 'environmental claim'
+    return ''
+
+def _v9811_url_is_excluded_page(url):
+    u=str(url or '').lower()
+    if not u:
+        return False
+    try:
+        pu=urlparse(u); path=(pu.path or '')+' '+(pu.query or '')
+    except Exception:
+        path=u
+    return bool(_V9811_PAGE_PATH_RE.search(path.replace('_','-').replace('/','-')))
+
+def _v9811_host_is_foreign(url):
+    host=(urlparse(str(url or '')).hostname or '').lower()
+    if not host:
+        return False
+    root=_root_domain(host)
+    return any(root==d or root.endswith('.'+d) for d in NON_OFFICIAL_SITE_DOMAINS)
+
+def _v9811_type_rank(typ):
+    t=str(typ or '').lower()
+    for i,k in enumerate(_V9811_TYPE_PRIORITY):
+        if t.startswith(k):
+            return i
+    return len(_V9811_TYPE_PRIORITY)
+
+def _v9811_wording_score(f):
+    """The base score of the type, moved by the wording of THIS claim: absolute wording up, hedged or evidenced wording down."""
+    base=int(f.get('claim_score',0) or 0)
+    c=_v9811_fold(f.get('full_claim_text') or f.get('claim') or '')
+    if not c or base<=8:
+        return base
+    delta=0
+    if _V9811_ABSOLUTE_RE.search(c): delta+=8
+    if _V9811_HEDGE_RE.search(c): delta-=6
+    if _V9811_EVIDENCE_RE.search(c): delta-=6
+    if len(c.split())<9: delta-=3
+    top=40 if base<=40 else 90                    # a Medium wording stays Medium: only a stronger type of claim may rise
+    return max(20,min(top,base+delta))
+
+def _v9811_finish_social(fs):
+    """One finding per sentence and trigger phrase: two different claims in one sentence stay two findings, but the same phrase (or a phrase that
+    contains the other) filed twice for one sentence is one finding, and the most specific type wins. The score of a finding follows its wording."""
+    fam=lambda t: re.sub(r'\W+',' ',str(t or '').lower().replace(' / ',' or ')).strip()
+    ordered=sorted(fs,key=lambda f:(-int(f.get('claim_score',0) or 0),_v9811_type_rank(f.get('type'))))
+    kept=[]; groups={}
+    for f in ordered:
+        sk=_v985_norm_key(f.get('full_claim_text') or f.get('claim') or '')
+        ph=_v985_norm_key(f.get('matched_phrase') or '')
+        cands=list(groups.get(sk,()))
+        if not cands and len(sk)>=40 and len(groups)<=150:
+            for k2,g in groups.items():
+                if len(k2)>=40 and (sk in k2 or k2 in sk):
+                    cands.extend(g)
+        dup=False
+        for g,gph in cands:
+            overlap=(ph==gph) or (ph and gph and (ph in gph or gph in ph))
+            if overlap and (ph==gph or fam(f.get('type'))==fam(g.get('type'))):
+                dup=True; break
+        if dup:
+            continue
+        groups.setdefault(sk,[]).append((f,ph)); kept.append(f)
+    for f in kept:
+        f['claim_score']=_v9811_wording_score(f)
+    return kept
+
+def _v9811_segment_text_for(source_url, page_segments):
+    for seg in page_segments or []:
+        if seg.get('url')==source_url:
+            return seg.get('text') or ''
+    return ''
+
+def _v9811_page_filter(social_fs, page_segments=None):
+    """Page-level false-positive rules, applied after every finding got its source page: pages that are no claim pages, foreign domains,
+    bot-block pages and the same finding on the Dutch, French and English version of one page."""
+    kept=[]; seen_lang={}
+    for f in social_fs or []:
+        if is_placeholder_finding(f.get('type','')):
+            continue
+        url=f.get('source_url') or ''
+        if url:
+            if _v9811_url_is_excluded_page(url) or _v9811_host_is_foreign(url):
+                continue
+            seg=_v9811_segment_text_for(url,page_segments)
+            if seg and len(seg)<4000 and _V9811_BLOCK_RE.search(_v9811_fold(seg[:2500])):
+                continue
+            if re.search(r"(?:supplier|vendor|leverancier|fournisseur)[a-z-]*(?:code|conduct|handbook|requirements|policy|beleid|politique|manual)|(?:code|conduct|handbook|requirements)[a-z-]*(?:supplier|vendor)",str(url).lower().replace('_','-')):
+                if not _V9811_COMPLETION_RE.search(_v9811_fold(f.get('full_claim_text') or f.get('claim') or '')):
+                    continue
+            lk=(re.sub(r"\W+",'',_V9811_LANG_TOKEN_RE.sub('x',str(url).lower())), str(f.get('type','')).lower().replace(' / ',' or '))
+            prev=seen_lang.get(lk)
+            if prev is not None and prev.get('source_url')!=url:
+                if int(f.get('claim_score',0) or 0)>int(prev.get('claim_score',0) or 0):
+                    kept[kept.index(prev)]=f; seen_lang[lk]=f
+                continue
+            seen_lang[lk]=f
+        kept.append(f)
+    if not kept:
+        return detect_claims('')
+    return kept
+
 def _v55_add_finding(fs, seen, text, trig, typ, risk, issue, rewrite, dimension, score, extra_check=None):
     """Returns the number of findings actually added for this trigger (0 if none) --
     callers must only count a trigger phrase towards their per-type hit budget when this is
@@ -11224,6 +11456,8 @@ def _v55_add_finding(fs, seen, text, trig, typ, risk, issue, rewrite, dimension,
         examined+=1
         if examined>200 or (examined%20==0 and _v985_detection_out_of_time()):
             break                                 # v98.5: at most 200 distinct sentences per trigger are examined
+        if dimension == 'social' and _v9811_social_gate(cleaned, typ, trig):
+            continue                              # v98.11: heading, menu, wrong topic, supplier requirement ... (see _v9811_social_gate)
         if extra_check is not None and not extra_check(cleaned):
             continue
         if not _v55_claim_context_ok(cleaned, trig, dimension):
@@ -11413,6 +11647,7 @@ def detect_claims(text):
     # v93.31: see the matching note in detect_green_claims() -- this cap moved out of the
     # analysis layer. The 200 ceiling here is a pathological-input safety bound, not a
     # display limit; the report's display-only top-12 selection happens separately.
+    fs=_v9811_finish_social(fs)                  # v98.11: one finding per sentence, score follows the wording
     fs=sorted(fs,key=lambda f:f.get('claim_score',0), reverse=True)[:200]
     if not fs:
         fs.append({'dimension':'social','type':'No material problematic social claim retained','risk':'Low','claim':'No exact problematic social claim was retained from the reviewed material.','issue':'The scan did not retain a material high-risk social claim. Neutral references to suppliers, people, communities or employees are not scored unless they imply assurance, control, full coverage, certification, traceability, due diligence, forced-labour assurance or other high-stakes social performance.','rewrite':'No rewrite is needed unless the company wants to make a specific social-performance claim.','claim_score':8,'standards':['General claim-quality review'],'action':'Keep any future social claims specific, scoped and evidenced.','problematic_terms':[]})

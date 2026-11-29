@@ -322,6 +322,19 @@ def build_methodology_pdf():
                    'our products to become more sustainable</i>), a job title (<i>Group Responsible Sourcing Specialist</i>), <i>Zero Harm to '
                    'biodiversity</i> (an environmental slogan, not workplace safety), cyber security, and a statement about the law (<i>the EU requires '
                    'recyclable packaging by 2030</i>).', STY['td'])),
+        (Paragraph('Social claims: what is not a claim', STY['td_b']),
+         Paragraph('A social finding must be a real sentence about the company&rsquo;s own people or supply chain. The scan skips headings, menus and '
+                   'tables of contents, numbered headings, link titles (<i>see how we support communities</i>), table rows, truncated sentences and '
+                   'bot-block pages (<i>access denied</i>). Pages that are no claim pages are skipped as well: privacy, cookie, '
+                   'responsible-disclosure, accessibility, terms and price pages, and text from encyclopedias, wikis, review sites and other '
+                   'sources that are not the company&rsquo;s own. <b>Safety</b> counts only with a workplace or worker context; safety of customers, '
+                   'products, vehicles, roads, data or visitors is not a social claim. A word such as <i>committed to</i>, <i>community</i>, '
+                   '<i>dignity</i> or <i>union</i> counts only with a social topic in the same sentence; <i>diversity</i> inside <i>biodiversity</i>, '
+                   'the <i>European Union</i> and a membership of a framework (<i>committed to the UN Global Compact</i>) do not count; '
+                   'environmental sentences are not social claims. What a company expects of its suppliers (<i>suppliers must&hellip;</i>) is a '
+                   'requirement, not a claim of the company. The same sentence and phrase is reported once, and the same finding on the Dutch, French and '
+                   'English version of a page is reported once. The score of a finding follows its wording: absolute wording (<i>all</i>, <i>never</i>, '
+                   '<i>100%</i>) scores higher, hedged or evidenced wording lower.', STY['td'])),
         (Paragraph('Same page under another address', STY['td_b']),
          Paragraph('A page that is reachable under two addresses (for example with a tracking parameter such as <i>?zone=footer</i>) is read once. '
                    'Its text is not counted twice and does not use up part of the page allowance.', STY['td'])),
