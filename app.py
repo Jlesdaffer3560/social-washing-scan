@@ -6823,7 +6823,7 @@ def _access_code_ok(data):
 # More codes can also be added without a release through the EXTRA_ACCESS_CODES environment variable:
 # "label=CODE,label2=CODE2@2026-12-31" (the part after @ is the optional last valid day).
 _EXTRA_ACCESS_CODES={
-    'Gaasch Packaging':{'hash':'b4dc6c04c73ffa02993e42c16cdc2d2d99262d15a3b9c90ff9aef4896d6bf934','valid_until':'2026-12-10'},
+    'Gaasch Packaging':{'hash':'b4dc6c04c73ffa02993e42c16cdc2d2d99262d15a3b9c90ff9aef4896d6bf934','valid_until':'2026-12-31'},
     'Sofie':{'hash':'c10e2758596849eea2dfe1e203041add873a3e00f1424ce27bb2a9bccb1a7957','valid_until':'2026-12-10'},
     'Cristina':{'hash':'4e767095b30ef81c46cfef6619ef3b366b20f6071a739ac3da49bf2c7d599bf8','valid_until':'2026-12-10'},
     'Alex Kuch':{'hash':'3061dbbc09b5e56cb39fe121490b608808e5bc7e20630ccfbec5058e32c1dc64','valid_until':'2026-12-10'},
