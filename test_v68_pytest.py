@@ -4,7 +4,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v98_11_fewer_false_social_claims'
+    assert app.APP_VERSION == 'hostable_v98_12_social_filters_less_strict'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -9876,7 +9876,8 @@ def test_v9811_wrong_pages_and_foreign_sources_are_dropped_after_source_assignme
     assert len(app._v9811_page_filter([nl, fr], [])) == 1
     # a supplier code of conduct is a requirement document: only completed-state wording stays
     code = 'https://www.example.com/media/supplier-code-of-conduct_fr.pdf'
-    assert all(app.is_placeholder_finding(f['type']) for f in app._v9811_page_filter([finding(code)], []))
+    requirement = 'Suppliers shall provide a safe working environment for all employees.'
+    assert all(app.is_placeholder_finding(f['type']) for f in app._v9811_page_filter([finding(code, claim=requirement)], []))
 
 
 def test_v9811_the_same_phrase_in_one_sentence_is_one_finding_but_two_claims_stay_two():
@@ -9884,3 +9885,56 @@ def test_v9811_the_same_phrase_in_one_sentence_is_one_finding_but_two_claims_sta
     assert len([t for t, _ in one if t.startswith('Human-rights')]) == 1
     both = {t for t, _ in _v9811_types('We champion diversity and we support local communities.')}
     assert {'Diversity, equality and inclusion claim', 'Broad social-impact claim'} <= both
+
+
+def test_v9812_two_different_claims_on_the_english_and_french_page_are_two_findings():
+    def finding(url, claim, key='human', score=62):
+        return {'dimension': 'social', 'type': 'Human-rights / labour-rights claim', 'risk': 'High', 'claim': claim, 'full_claim_text': claim,
+                'claim_score': score, 'source_url': url, 'matched_phrase': 'human rights', 'rewrite_key': key}
+    en = finding('https://www.example.com/en/people', 'We respect human rights across our value chain and publish a grievance channel for all workers.')
+    fr = finding('https://www.example.com/fr/people', 'Nous garantissons un salaire vital a tous les travailleurs de nos usines en Asie du Sud.', key='wage')
+    assert len(app._v9811_page_filter([en, fr], [])) == 2
+    # the real translation of one claim is still one finding
+    fr_same = finding('https://www.example.com/fr/people', 'Nous respectons les droits humains dans toute notre chaine de valeur et publions un canal de plaintes pour tous les travailleurs.')
+    assert len(app._v9811_page_filter([en, fr_same], [])) == 1
+    # different numbers: two claims
+    a = finding('https://www.example.com/en/people', 'We audited 120 suppliers on human rights last year.')
+    b = finding('https://www.example.com/fr/people', 'Nous avons audite 80 fournisseurs sur les droits humains cette annee.')
+    assert len(app._v9811_page_filter([a, b], [])) == 2
+
+
+def test_v9812_a_guarantee_that_starts_like_a_link_title_is_kept():
+    for text in ['Discover how we guarantee a living wage for every worker.', 'Read how we ensure that no child labour is used in our factories.']:
+        assert _v9811_types(text), text
+    for text in ["See how we're working to support people and communities.", 'Learn more about our community projects.']:
+        assert _v9811_types(text) == [], text
+
+
+def test_v9812_a_supplier_requirement_does_not_hide_a_promise_of_the_company_in_the_same_sentence():
+    assert _v9811_types('Suppliers must sign our code and we pay a living wage in our own factories.')
+    assert _v9811_types('Suppliers must respect human rights and we never use forced labour.')
+    assert _v9811_types('Suppliers must respect human rights, but we also guarantee a living wage in our own factories.')
+    assert _v9811_types('Suppliers must not employ workers below the legal minimum age, and shall respect human rights.') == []
+    # a supplier code page keeps a promise of the company
+    f = {'dimension': 'social', 'type': 'Human-rights / labour-rights claim', 'risk': 'High', 'claim_score': 62, 'matched_phrase': 'human rights',
+         'claim': 'We audit every supplier on human rights each year.', 'full_claim_text': 'We audit every supplier on human rights each year.',
+         'source_url': 'https://www.example.com/media/supplier-code-of-conduct.pdf'}
+    assert len(app._v9811_page_filter([f], [])) == 1 and not app.is_placeholder_finding(app._v9811_page_filter([f], [])[0]['type'])
+
+
+def test_v9812_a_year_or_the_word_report_gives_no_score_discount():
+    def score(text):
+        return [f for f in app.detect_claims(text) if not app.is_placeholder_finding(f['type'])][0]['claim_score']
+    base = 'at all our plants we guarantee zero accidents among our own employees and contractors'
+    plain = score('At ' + base[3:] + '.')
+    with_year = score('Since 2024, ' + base + '.')
+    with_report = score('At ' + base[3:] + ', as our annual report says.')
+    measured = score('At ' + base[3:] + ': 98% of our sites were audited.')
+    assert with_year == plain and with_report == plain, (plain, with_year, with_report)
+    assert measured < plain, (plain, measured)
+
+
+def test_v9812_a_table_of_contents_with_respect_and_our_in_it_is_still_a_table_of_contents():
+    toc = ('Respect des règles et politiques internes Respect du droit de la concurrence Relation de confiance avec les clients Approvisionnement responsable '
+           'et partenariats commerciaux Lutte contre le blanchiment Protection de nos données Respect des droits humains Nos engagements Notre culture.')
+    assert _v9811_types(toc) == []

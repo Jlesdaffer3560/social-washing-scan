@@ -98,9 +98,9 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v98_11_fewer_false_social_claims"
-APP_RELEASE_LABEL="v98.11"
-APP_RELEASE_DATE="2026-11-29"
+APP_VERSION="hostable_v98_12_social_filters_less_strict"
+APP_RELEASE_LABEL="v98.12"
+APP_RELEASE_DATE="2026-11-30"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
 # 40 pages), so long annual/ESG reports were analysed only in part. Analysis time grows linearly (about 24 s for
@@ -11226,10 +11226,40 @@ _V9811_SUPPLIER_REQUIREMENT_RE=re.compile(_V9811_SUPPLIER_WORD+r"\b[^.;:]{0,90}?
 _V9811_COMPLETION_RE=re.compile(r"audited|certified|\d+ ?%|all suppliers|alle leveranciers|tous les fournisseurs|geauditeerd|gecertificeerd|audite|certifie|verified|geverifieerd|compliance rate")
 _V9811_ABSOLUTE_RE=re.compile(r"\ball\b|\bevery\b|\balways\b|\bnever\b|100 ?%|guarantee|\bzero\b|\bfully\b|\bcompletely\b|\bentirely\b|\balle\b|\baltijd\b|\bnooit\b|gegarandeerd|\btous\b|\btoutes\b|toujours|jamais|garanti|volledig|totalement|entierement")
 _V9811_HEDGE_RE=re.compile(r"\baim\w*|\bstrive|striv\w*|\bseek\w*|\btry\b|tries|trying|work\w* toward|\bhope\b|\bwish\b|streven|\bproberen\b|nous visons|tendons a|en cours|gradually|geleidelijk|progressivement|where possible|waar mogelijk|dans la mesure|continuous improvement")
-_V9811_EVIDENCE_RE=re.compile(r"\d+ ?%|\b\d{2,}\b|certified|audited|\biso ?\d|sa ?8000|fair wear|verified|assured|\breport\b|rapport|geauditeerd|gecertificeerd|audite|certifie|verifie|geverifieerd")
+_V9811_EVIDENCE_RE=re.compile(r"\d[\d.,]* ?%|\b\d[\d.,]* (?:suppliers|workers|employees|audits|sites|factories|leveranciers|werknemers|medewerkers|fournisseurs|travailleurs|audits?)\b")
+_V9811_REFERENCE_RE=re.compile(r"certified|audited|\biso ?\d|sa ?8000|fair wear|verified|assured|geauditeerd|gecertificeerd|audite|certifie|verifie|geverifieerd")
 _V9811_PAGE_PATH_RE=re.compile(r"(?<![a-z0-9])(?:privacy|privacyverklaring|privacybeleid|privacy-policy|privacy-statement|vie-privee|confidentialite|cookies?|cookie-policy|cookiebeleid|responsible-disclosure|coordinated-disclosure|disclosure|openbaarmaking|verantwoordelijke-openbaarmaking|vulnerability|vulnerabilities|accessibility|accessibilite|toegankelijkheid|terms|terms-of-use|terms-and-conditions|voorwaarden|algemene-voorwaarden|conditions-generales|conditions-g[a-z]n[a-z]rales|general-conditions|general-terms|gebruiksvoorwaarden|legal-notice|legal-information|mentions-legales|juridische-vermeldingen|wettelijke-vermeldingen|disclaimer|gdpr|avg|contractvoorwaarden|sitemap|login|inloggen|checkout|winkelwagen|cart|404|tarieven|tarifs|pricing)(?![a-z0-9])")
 _V9811_LANG_TOKEN_RE=re.compile(r"(?<![a-z0-9])(?:nl|fr|en|de|nl-be|fr-be|en-be)(?![a-z0-9])")
 _V9811_TYPE_PRIORITY=('forced','human','supplier','supply','health','diversity','aspirational','broad')
+
+_V9811_FIRST_PERSON_RE=re.compile(r"\b(?:we|our|nous|notre|nos|wij|onze|ons)\b")
+_V9811_OWN_ACTION_RE=re.compile(r"audit|verif|monitor|inspect|check|control|certif|\bpay|betaal|paye|guarantee|garanti|ensur|zorgen|assur|never|nooit|jamais|prohibit|verbied|interdis|respect|protect|beschermen|protegeons")
+
+_V9811_LOCAL_OWN_RE=re.compile(r"\b(?:we|nous|wij)\s+(?:\w+\s+){0,2}(?:guarantee|ensure|never|pay|audit|verify|monitor|garanti\w*|assur\w*|paye\w*|audit\w*|garanderen|betalen|nooit|jamais|zorgen)")
+
+def _v9811_own_claim(c):
+    """The (folded) text holds a promise or an action of the company itself: a first person and a verb of assurance, control or payment."""
+    return bool(_V9811_FIRST_PERSON_RE.search(c) and (_V9811_ASSERT_VERB_RE.search(c) or _V9811_ABSOLUTE_RE.search(c) or _V9811_OWN_ACTION_RE.search(c)))
+
+def _v9811_supplier_requirement_only(c):
+    """A requirement placed on suppliers and nothing else. A clause of the same sentence in which the company promises or does something itself
+    ("Suppliers must sign our code and we audit every supplier each year") keeps the sentence."""
+    if not _V9811_SUPPLIER_REQUIREMENT_RE.search(c) or _V9811_COMPLETION_RE.search(c):
+        return False
+    for clause in re.split(r"[;:,]|\band\b|\bbut\b|\bwhile\b|\bwhereas\b|\ben\b|\bmaar\b|\bterwijl\b|\bet\b|\bmais\b",c):
+        if not _V9811_SUPPLIER_REQUIREMENT_RE.search(clause) and _v9811_own_claim(clause):
+            return False
+    return True
+
+def _v9811_probably_translation(a, b):
+    """Two findings of one page in two languages are one claim when they have the same concept (rewrite_key), a similar length and the same
+    numbers. Two different claims of one type stay two findings."""
+    if str(a.get('rewrite_key') or '')!=str(b.get('rewrite_key') or ''):
+        return False
+    ta=str(a.get('full_claim_text') or a.get('claim') or ''); tb=str(b.get('full_claim_text') or b.get('claim') or '')
+    if not ta or not tb or not (0.55<=len(ta)/max(1,len(tb))<=1.8):
+        return False
+    return set(re.findall(r"\d+",ta))==set(re.findall(r"\d+",tb))
 
 def _v9811_social_gate(excerpt, typ, trig):
     """A reason (str) why this candidate sentence is no social claim, or '' when it may stay. See the v98.11 note above."""
@@ -11244,18 +11274,19 @@ def _v9811_social_gate(excerpt, typ, trig):
     body=re.sub(r"^(?:[a-z]\.|\(?[0-9a-z]{1,2}[\.\)])\s+",'',c)          # list label "h." / "2)" in front of the sentence
     words=body.split(); n=len(words)
     # (4) heading, menu, table of contents, link title, truncated sentence
-    if _V9811_CTA_RE.match(body):
+    own=_v9811_own_claim(c)
+    if _V9811_CTA_RE.match(body) and not own:
         return 'call to action / link title'
     if n<=6 and not _V9811_FINITE_RE.search(body):
         return 'heading'
     if re.match(r"^\d{1,3}(?:\.\d{1,2})*\s+[A-Z\u00c0-\u00dd]",raw) and ((n<=14 and not _V9811_FINITE_RE.search(body)) or re.match(r"^\d{1,3}(?:\.\d{1,2})*\s+[A-Z][A-Z\u00c0-\u00dd ]{5,}",raw)):
         return 'numbered heading'
     letters=[w for w in re.findall(r"[A-Za-z\u00c0-\u00ff]{3,}",raw)]
-    if len(letters)>=5 and sum(1 for w in letters if w.isupper())>=0.6*len(letters):
+    if len(letters)>=5 and sum(1 for w in letters if w.isupper())>=0.6*len(letters) and not _V9811_LOCAL_OWN_RE.search(c):
         return 'heading in capitals'
     toks=raw.split()
     jumps=sum(1 for a,b in zip(toks,toks[1:]) if a[:1].islower() and b[:1].isupper() and not re.search(r"[.!?:;]$",a))
-    if len(toks)>=8 and ((jumps>=4 and jumps>=0.22*len(toks)) or (jumps>=5 and jumps>=0.08*len(toks))):
+    if len(toks)>=8 and ((jumps>=4 and jumps>=0.22*len(toks)) or (jumps>=5 and jumps>=0.08*len(toks))) and not _V9811_LOCAL_OWN_RE.search(c):
         return 'table of contents / menu'
     if raw.count(' | ')>=3 or raw.count(' · ')>=3 or raw.count(' • ')>=3:
         return 'menu or footer links'
@@ -11275,7 +11306,7 @@ def _v9811_social_gate(excerpt, typ, trig):
     if _V9811_RISK_STATEMENT_RE.search(c) and not _V9811_ASSERT_VERB_RE.search(c.replace('non-respect',' ')):
         return 'risk statement'
     # requirements placed on suppliers are no claims of the company
-    if _V9811_SUPPLIER_REQUIREMENT_RE.search(c) and not _V9811_COMPLETION_RE.search(c):
+    if _v9811_supplier_requirement_only(c):
         return 'requirement for suppliers'
     # (1) safety needs a workplace / worker context
     if t.startswith('health'):
@@ -11344,7 +11375,8 @@ def _v9811_wording_score(f):
     delta=0
     if _V9811_ABSOLUTE_RE.search(c): delta+=8
     if _V9811_HEDGE_RE.search(c): delta-=6
-    if _V9811_EVIDENCE_RE.search(c): delta-=6
+    if _V9811_EVIDENCE_RE.search(c): delta-=6            # a measured result (a percentage, a count)
+    elif _V9811_REFERENCE_RE.search(c): delta-=3         # only a reference to an audit or certificate: a smaller discount (a year or the word report gives none)
     if len(c.split())<9: delta-=3
     top=40 if base<=40 else 90                    # a Medium wording stays Medium: only a stronger type of claim may rise
     return max(20,min(top,base+delta))
@@ -11396,15 +11428,16 @@ def _v9811_page_filter(social_fs, page_segments=None):
             if seg and len(seg)<4000 and _V9811_BLOCK_RE.search(_v9811_fold(seg[:2500])):
                 continue
             if re.search(r"(?:supplier|vendor|leverancier|fournisseur)[a-z-]*(?:code|conduct|handbook|requirements|policy|beleid|politique|manual)|(?:code|conduct|handbook|requirements)[a-z-]*(?:supplier|vendor)",str(url).lower().replace('_','-')):
-                if not _V9811_COMPLETION_RE.search(_v9811_fold(f.get('full_claim_text') or f.get('claim') or '')):
+                _ft=_v9811_fold(f.get('full_claim_text') or f.get('claim') or '')
+                if not _V9811_COMPLETION_RE.search(_ft) and not _v9811_own_claim(_ft):
                     continue
             lk=(re.sub(r"\W+",'',_V9811_LANG_TOKEN_RE.sub('x',str(url).lower())), str(f.get('type','')).lower().replace(' / ',' or '))
-            prev=seen_lang.get(lk)
-            if prev is not None and prev.get('source_url')!=url:
-                if int(f.get('claim_score',0) or 0)>int(prev.get('claim_score',0) or 0):
-                    kept[kept.index(prev)]=f; seen_lang[lk]=f
+            twin=next((g for g in seen_lang.get(lk,[]) if g.get('source_url')!=url and _v9811_probably_translation(g,f)),None)
+            if twin is not None:
+                if int(f.get('claim_score',0) or 0)>int(twin.get('claim_score',0) or 0):
+                    kept[kept.index(twin)]=f; seen_lang[lk][seen_lang[lk].index(twin)]=f
                 continue
-            seen_lang[lk]=f
+            seen_lang.setdefault(lk,[]).append(f)
         kept.append(f)
     if not kept:
         return detect_claims('')
