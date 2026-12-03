@@ -53,3 +53,7 @@ services:
         sync: false
       - key: HISTORY_ADMIN_PASSWORD
         sync: false
+      # v100.0: AI second reader for website scans. Off while this is empty. Set the key in the Render dashboard only;
+      # never write it in this (public) file. Optional: AI_CLAIMS_DAILY_MAX_USD (default 3), AI_CLAIMS_MODEL.
+      - key: AI_CLAIMS_API_KEY
+        sync: false

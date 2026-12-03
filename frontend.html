@@ -208,6 +208,7 @@
         <h2>Website scan &mdash; public sources</h2>
         <p id="scanModeNote" class="small hidden" style="margin:-4px 0 8px;font-weight:600"></p>
         <p class="muted">Enter a company name or website (e.g. <strong>Inditex</strong>, <strong>inditex.com</strong>). The scan finds the official site and reviews its public pages &mdash; sustainability, policies, product/campaign pages, press and investor pages &mdash; plus public external signals (media, NGO, regulator, union) when configured. Only public material is checked.</p>
+        <p class="{{AI_NOTICE_CLASS}}" style="margin:-2px 0 10px;color:var(--muted)">An AI model (Anthropic) also reads the text of the public pages to find passages the fixed rules miss. Uploaded documents are never sent to it.</p>
         <label for="url">Company name or website</label>
         <input id="url" type="text" autocomplete="organization" spellcheck="false" placeholder="e.g. Inditex, inditex.com or www.inditex.com" />
         <label for="companyNumber" style="margin-top:8px">Company number (KBO/BTW, optional)</label>
@@ -281,6 +282,12 @@
       <h2>Key sustainability claim signals</h2>
       <p class="muted">Claims are grouped by regulatory relevance and claim theme. The classification indicates which legal or substantiation lens may be relevant; it is not a legal finding. Each row shows the key wording, source, audience and main evidence gap. Open a row to review the exact passage and recommended improvement.</p>
       <div id="claimSignals"></div>
+    </div>
+
+    <div class="card section hidden" id="ai-section">
+      <h2>Further passages found by AI &mdash; to check</h2>
+      <p class="muted" id="aiIntro"></p>
+      <div id="aiFindings"></div>
     </div>
 
     <div class="card section" id="external-section">
@@ -542,7 +549,18 @@ let rw=$('reliabilityWarning');if(d.data_reliability_warning){let cd=d.crawl_dia
   rw.textContent='Note on data reliability: '+plainLanguage(d.data_reliability_warning)+(cd.pages_attempted&&!alreadyCoversPages?` (${cd.pages_failed||0} of ${cd.pages_attempted} page fetches failed.)`:'');
   rw.classList.remove('hidden')}else{rw.classList.add('hidden')}
 let cb=$('confidenceBadge'),conf=d.confidence;if(conf&&conf.level){let lvl=String(conf.level);let colour=lvl==='High'?'#205b31':lvl==='Medium'?'#68470f':'#842424';let reasonsText=arr(conf.reasons).map(plainLanguage).join('; ');cb.innerHTML=`<strong style="color:${colour}">Coverage of this scan: ${esc(lvl)}</strong>`+(reasonsText?' — '+esc(reasonsText):'');cb.classList.remove('hidden')}else{cb.classList.add('hidden')}
-renderScores(d);renderCoverage(d);renderDrivers(d);renderClaims(d);renderRedFlags(d);renderExternal(d);renderActions(d);window.scrollTo({top:$('results').offsetTop-10,behavior:'smooth'});}
+renderScores(d);renderCoverage(d);renderDrivers(d);renderClaims(d);renderAiReview(d);renderRedFlags(d);renderExternal(d);renderActions(d);window.scrollTo({top:$('results').offsetTop-10,behavior:'smooth'});}
+// v100.0: passages proposed by the AI reader that passed the rule checks. Shown apart from the findings: no score effect.
+function renderAiReview(d){let r=d.ai_review,box=$('ai-section');if(!r){box.classList.add('hidden');return}
+  box.classList.remove('hidden');let items=arr(r.findings),left=Object.entries(r.left_out||{}).map(([reason,n])=>n+' '+reason);
+  if(r.not_found_on_page)left.push(r.not_found_on_page+' not found literally on a page');
+  if(r.status==='skipped'||r.status==='failed'){$('aiIntro').textContent=d.ai_note||'The AI second reader did not run.';$('aiFindings').innerHTML='';return}
+  $('aiIntro').textContent=(d.ai_note||'')+' The AI proposed '+r.proposed+' passage(s).'+(left.length?' Left out by the checks: '+left.join('; ')+'.':'')+' Check each passage by hand before drawing a conclusion: this is not a legal finding.';
+  let card=i=>{let link=/^https?:\/\//i.test(i.source_url||'')?`<a href="${esc(i.source_url)}" target="_blank" rel="noopener">${esc(i.source_label||i.source_url)}</a>`:esc(i.source_label||'');
+    return `<div class="claim-card"><p style="margin:0 0 6px"><strong>${esc(i.type)}</strong> · ${i.dimension==='social'?'Social':'Environmental'} · To check${i.annex_i?' · <strong>wording resembles a UCPD Annex I practice</strong>':''}</p><p style="margin:0 0 8px">&ldquo;${esc(i.claim)}&rdquo;</p><p class="small" style="margin:0 0 4px"><strong>Substantiation:</strong> ${esc(i.substantiation_note)}</p><p class="small" style="margin:0 0 4px"><strong>Rule check:</strong> ${esc(i.rule_check)}</p>${i.ai_check?`<p class="small" style="margin:0 0 4px"><strong>What to verify (AI):</strong> ${esc(i.ai_check)}</p>`:''}<p class="small" style="margin:0"><strong>Source:</strong> ${link}</p></div>`};
+  let group=(title,list)=>list.length?`<details class="source-register" open><summary>${title} (${list.length})</summary><div class="source-register-body">${list.map(card).join('')}</div></details>`:'';
+  let more=r.total_to_check>items.length?`<p class="small">Showing ${items.length} of ${r.total_to_check} passages, the most sensitive first.</p>`:'';
+  $('aiFindings').innerHTML=items.length?group('Clear claims without substantiation',items.filter(i=>i.category==='clear_claim'))+group('Policies and commitments presented to the public',items.filter(i=>i.category!=='clear_claim'))+more:'<p class="empty">No further passage remained after the rule checks.</p>';}
 function sourceTypeLabel(item){return item?.source_type||'Reviewed source'}
 function methodLabel(method){let m=String(method||'direct').toLowerCase();if(m==='reader_fallback')return 'Public text fallback';if(m==='uploaded')return 'Uploaded';if(m==='direct_thin')return 'Direct (limited text)';return 'Direct fetch'}
 // v93.77: the "Pages attempted but not accessed" table showed the internal discovery-source

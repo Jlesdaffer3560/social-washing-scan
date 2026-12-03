@@ -181,7 +181,7 @@ def esc(value) -> str:
 
 
 def clean_text(value) -> str:
-    return re.sub(r"\s+", " ", str(value or "")).strip()
+    return re.sub(r"\s+", " ", str(value or "").replace(chr(0x2011), "-")).strip()   # the PDF font has no non-breaking hyphen
 
 
 _DANGLING_TRAIL_WORDS = {
@@ -1038,6 +1038,11 @@ def summary_box(data, clusters):
     else:
         lead = "We did not find a sustainability claim that needs clearer wording or stronger evidence, based on the material reviewed."
         detail = ""
+    ai_count = (data.get("ai_review") or {}).get("total_to_check") or 0     # the same figure as in the scope note
+    if ai_count:     # v100.0: page 1 must not read as "nothing else to look at"
+        if not clusters:
+            lead = "The fixed rules found no claim that needs review."
+        detail = f"{detail} The AI reader lists {ai_count} further passage(s) to check at the end of this report; they are not in the score.".strip()
     if inconclusive and not clusters:
         lead = "This scan is inconclusive."
         detail = "Too little of the website could be read, and no claim was found in the part that could. Please run the scan again or upload the relevant documents."
@@ -1155,6 +1160,33 @@ def scope_panel(data):
     t = Table([[p]], colWidths=[CONTENT_W])
     t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), .6, GREY_300), ("LINEBEFORE", (0, 0), (0, 0), 3, NAVY), ("LEFTPADDING", (0, 0), (-1, -1), 8), ("RIGHTPADDING", (0, 0), (-1, -1), 8), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
     return t
+
+
+def ai_review_flow(data):
+    """v100.0: passages found by the AI reader that passed the rule checks; listed apart, never part of the score."""
+    review = data.get("ai_review") or {}
+    items = [i for i in (review.get("findings") or []) if isinstance(i, dict)]
+    if not items:
+        return []
+    intro = (clean_text(data.get("ai_note")) + " Only passages without substantiation that passed the rule checks are listed. "
+             "Check each one by hand; this is not a legal finding.")
+    rows = [[Paragraph(h, ST["table_head"]) for h in ("#", "TYPE", "PASSAGE", "SUBSTANTIATION AND SOURCE")]]
+    for number, item in enumerate(items, 1):
+        kind = "Clear claim" if item.get("category") == "clear_claim" else "Policy or commitment"
+        annex = "<br/><b>Resembles Annex I practice</b>" if item.get("annex_i") else ""
+        rows.append([
+            Paragraph(str(number), ST["table"]),
+            Paragraph(f'<b>{esc(clean_text(item.get("type")))}</b><br/><font color="#6B7398">{kind} · To check</font>{annex}', ST["table_dark"]),
+            Paragraph(esc(bounded_text(item.get("claim"), 300)), ST["table"]),
+            Paragraph(f'{esc(bounded_text(item.get("substantiation_note"), 220))}<br/><font color="#6B7398">{esc(claim_source(item, 40))}</font>', ST["table"]),
+        ])
+    table = Table(rows, colWidths=[8*mm, 46*mm, CONTENT_W-8*mm-46*mm-50*mm, 50*mm], repeatRows=1)
+    table.setStyle(TableStyle([("LINEBELOW", (0, 0), (-1, 0), 1.3, NAVY), ("BOX", (0, 0), (-1, -1), .6, GREY_300), ("INNERGRID", (0, 1), (-1, -1), .4, GREY_300), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5), ("TOPPADDING", (0, 0), (-1, -1), 3.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5)]))
+    flow = [Spacer(1, 3.6*mm), section_title("Further passages found by AI — to check"), Paragraph(esc(intro), ST["source"]), Spacer(1, 1.6*mm), table]
+    total = review.get("total_to_check") or len(items)
+    if total > len(items):
+        flow += [Spacer(1, 1.6*mm), Paragraph(f"Showing {len(items)} of {total} passages, the most sensitive first.", ST["source"])]
+    return flow
 
 
 def risk_driver_table(selected):
@@ -1883,6 +1915,8 @@ def _build_once(data, additional_limit=2, external_limit=2, excerpt_chars=220, s
         if ext_panel is not None:
             flow.append(section_title("External concerns identified")); flow.append(ext_panel); flow.append(Spacer(1, 2.6*mm))
         flow.append(section_title("Next step")); flow.append(actions_table(data, has_material_claims=False))
+        if include_inventory:
+            flow += ai_review_flow(data)
         doc.build(flow, onFirstPage=draw_footer, onLaterPages=draw_footer)
         return buf.getvalue()
     material = clusters[0] if clusters else _no_findings_placeholder(data)
@@ -2064,6 +2098,7 @@ def _build_once(data, additional_limit=2, external_limit=2, excerpt_chars=220, s
         # mapping here so a matching appendix row can point back to the right card.
         _ref_lookup = {claim_title(c["representative"]).lower(): n for n, c in enumerate(top_selected, 1)}
         flow += full_claim_inventory_table(data, max_rows=inventory_limit, ref_lookup=_ref_lookup)
+        flow += ai_review_flow(data)
         # v99.0: here it follows the findings list instead of overflowing the context page
         flow.append(Spacer(1, 3.6*mm))
         flow.append(KeepTogether([section_title("How scores and findings are determined"),

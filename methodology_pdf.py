@@ -347,6 +347,14 @@ def build_methodology_pdf():
         'results is therefore not proof that a company&rsquo;s communication is free of social-washing risk. It only means that no '
         'wording matched the scan&rsquo;s criteria.', STY['body']))
 
+    flow.append(Spacer(1, 5))
+    flow.append(Paragraph(
+        '<b>AI second reader (when switched on).</b> On website scans an AI model (Claude, by Anthropic) also reads the public page '
+        'text and proposes passages the rules miss; uploaded documents are never sent. A proposal must quote the page literally, pass '
+        'the rules&rsquo; filters and lack substantiation (on the page: in the sentence, or seen by both the AI and the rules). What '
+        'remains is listed apart as <i>to check</i> and never changes a score.',
+        STY['body']))
+
     flow.append(Paragraph('5. What the report shows for each claim', STY['h2']))
     flow.append(Spacer(1, 3))
     field_rows = [
@@ -510,9 +518,7 @@ def build_methodology_pdf():
         'Both are why a person has to check every result.', STY['body']))
     flow.append(Spacer(1, 5))
     flow.append(Paragraph(
-        'The tool is most useful before publication, a campaign launch, a website update, a packaging change, the release of a '
-        'sustainability report, or the reuse of a supplier claim. It helps teams find claim passages that should be made more specific, '
-        'supported with evidence, reworded or escalated.', STY['body']))
+        'The tool is most useful before a publication, campaign, website or packaging change, or the reuse of a supplier claim.', STY['body']))
 
     flow.append(Paragraph('11. Abbreviations and terms explained', STY['h2']))
     gloss_rows = [

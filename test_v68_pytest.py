@@ -4,7 +4,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v99_0_right_company_right_pages'
+    assert app.APP_VERSION == 'hostable_v100_0_ai_second_reader'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -10117,3 +10117,219 @@ def test_v99_when_every_green_hit_is_doubtful_the_first_action_is_to_check_it():
     actions = app.build_green_social_actions(findings, [], {'audience': 'Mixed or unclear audience', 'group': 'mixed'}, 'Acme')
     assert 'Check the marked green wording by hand' in [a['title'] for a in actions]
     assert all('EmpCo risk:' not in f['issue'] for f in findings)
+
+
+# ---- v100.0: AI second reader. No test calls the API: a stand-in answers. -----------------------------------
+
+import contextlib as _v100_contextlib
+import types as _v100_types
+import ai_layer as _v100_ai
+
+_V100_TEXT = ('About us. At Acme, we are committed to acting responsibly in all that we do. '
+              'Our packaging is eco-friendly. '
+              'Suppliers must sign the code of conduct before delivery. '
+              'We will reduce our carbon footprint to net zero by 2040.')
+
+
+def _v100_claim(quote, claim_type='Generic environmental claim', **extra):
+    claim = {'page': 1, 'quote': quote, 'key_words': '', 'dimension': 'green', 'claim_type': claim_type, 'category': 'clear_claim',
+             'substantiation': 'none', 'substantiation_quote': '', 'check': 'Check it.', 'page_index': 0, 'url': 'https://acme.example/about'}
+    claim.update(extra)
+    return claim
+
+
+class _V100Fake:
+    def __init__(self, claims=(), stop_reason='end_turn', error=None):
+        self.claims, self.stop_reason, self.error, self.calls = list(claims), stop_reason, error, []
+        self.messages = self
+
+    @_v100_contextlib.contextmanager
+    def stream(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.error:
+            raise self.error
+        answer = [{k: v for k, v in c.items() if k not in ('page_index', 'url')} for c in self.claims]
+        response = _v100_types.SimpleNamespace(
+            stop_reason=self.stop_reason, content=[_v100_types.SimpleNamespace(type='text', text=json.dumps({'claims': answer}))],
+            usage=_v100_types.SimpleNamespace(input_tokens=1000, output_tokens=100))
+        yield _v100_types.SimpleNamespace(get_final_message=lambda: response)
+
+
+def _v100_run(claims, page, rules=(), customers=''):
+    return app._v100_validate([dict(c) for c in claims], [{'url': 'https://acme.example/about', 'text': page}], list(rules), customers)
+
+
+def test_v100_off_without_a_key(monkeypatch):
+    monkeypatch.delenv('AI_CLAIMS_API_KEY', raising=False)
+    assert not _v100_ai.enabled()
+    assert app._v100_start('Acme', [{'url': 'https://acme.example', 'text': _V100_TEXT}], {}) is None
+
+
+def test_v100_only_quotes_that_stand_on_the_page_are_kept():
+    pages = [{'url': 'u1', 'text': 'We protect "nature" - every\nday. Read our nature report for the figures.'},
+             {'url': 'u2', 'text': 'Another page with an audit report of 2025.'}]
+    kept, invented = _v100_ai.verify([
+        _v100_claim('We  protect “nature” – every day.', key_words='protect "nature"', substantiation='refers_elsewhere',
+                    substantiation_quote='Read our nature report', page=2),
+        _v100_claim('This sentence was invented and stands on no page.'),
+        _v100_claim('We protect "nature" - every day.'),                                   # repeat
+    ], pages)
+    assert len(kept) == 1 and invented == 1
+    assert kept[0]['url'] == 'u1' and kept[0]['key_words'] == 'protect "nature"' and kept[0]['substantiation_quote'] == 'Read our nature report'
+    kept, _ = _v100_ai.verify([_v100_claim('We protect "nature" - every day.', key_words='planet', substantiation_quote='an audit report of 2025')], pages)
+    assert kept[0]['key_words'] == '' and kept[0]['substantiation_quote'] == ''          # not in the quote / on another page
+
+
+def test_v100_no_page_text_is_lost_in_the_batches_and_the_limit_is_reported():
+    segments = [{'url': 'a.pdf', 'text': 'Sentence number one. ' * 4000}, {'url': 'b', 'text': 'Short page.'}]
+    pages, cut = _v100_ai.choose_pages(segments, 200000)
+    assert [p['url'] for p in pages] == ['b', 'a.pdf'] and not cut                        # web pages first
+    batches = _v100_ai.make_batches(pages)
+    assert sum(len(t) for batch in batches for _, _, t in batch) == sum(len(p['text']) for p in pages)
+    assert all(sum(len(t) for _, _, t in batch) <= _v100_ai.BATCH_CHARS for batch in batches)
+    pages, cut = _v100_ai.choose_pages(segments, 1000)
+    assert cut and sum(len(p['text']) for p in pages) <= 1000
+
+
+def test_v100_a_failing_or_refusing_ai_never_fails_the_scan(monkeypatch):
+    monkeypatch.setenv('AI_CLAIMS_API_KEY', 'test-value')
+    segments = [{'url': 'https://acme.example/about', 'text': _V100_TEXT}]
+    for fake in (_V100Fake(error=RuntimeError('refused key')), _V100Fake(stop_reason='refusal')):
+        review, note = app._v100_finish(_v100_ai.Job('Acme', segments, client=fake), [])
+        assert review['status'] == 'failed' and review['findings'] == [] and 'did not run' in note
+    monkeypatch.setenv('AI_CLAIMS_DAILY_MAX_USD', '0')
+    fake = _V100Fake()
+    review, note = app._v100_finish(_v100_ai.Job('Acme', segments, client=fake), [])
+    assert review['status'] == 'skipped' and fake.calls == [] and 'daily limit' in note
+
+
+def test_v100_the_rules_decide_what_is_shown():
+    page = _V100_TEXT
+    rules = app.detect_green_claims(page)
+    reported = next(f for f in rules if not app.is_placeholder_finding(f.get('type', '')))
+    items, left = _v100_run([
+        _v100_claim(reported.get('full_claim_text') or reported['claim']),
+        _v100_claim('At Acme, we are committed to acting responsibly in all that we do.', 'Broad social-impact claim', dimension='social'),
+        _v100_claim('Suppliers must sign the code of conduct before delivery.', 'Supply-chain or supplier-responsibility claim', dimension='social'),
+    ], page, rules)
+    assert left.get(app._V100_ALREADY) == 1 and left.get(app._V100_NO_CLAIM) == 1
+    # "responsible" wording without a people topic is a generic claim (EmpCo recital 9), kept as "to check" without an automatic rating
+    assert [(i['type'], i['status'], i['found_by']) for i in items] == [('Generic environmental claim', 'To check', 'ai')]
+    assert 'blacklisted_practice_indicator' not in items[0]
+
+
+def test_v100_only_claims_without_substantiation_stay():
+    quote = 'We are committed to protecting the planet around us.'
+    pointer = 'Read more in our sustainability report.'
+    page = quote + ' ' + pointer
+    items, _ = _v100_run([_v100_claim(quote, substantiation='refers_elsewhere', substantiation_quote=pointer)], page)
+    assert len(items) == 1 and 'does not count for a generic environmental claim' in items[0]['substantiation_note']
+    # a concrete measure: the pointer counts when the AI and the rules both see it
+    action = 'We replaced the lighting in our offices to save energy.'
+    page = action + ' ' + pointer
+    claim = _v100_claim(action, 'Specific environmental action or result', substantiation='refers_elsewhere', substantiation_quote=pointer)
+    items, left = _v100_run([claim], page)
+    assert items == [] and left == {app._V100_BACKED: 1}
+    items, _ = _v100_run([dict(claim, substantiation='none', substantiation_quote='')], page)
+    assert len(items) == 1 and 'check whether they belong to this claim' in items[0]['substantiation_note']
+    # a figure in the claim sentence itself is enough
+    figure = 'We reduced the energy use of our offices by 31% since 2019.'
+    assert _v100_run([_v100_claim(figure, 'Specific environmental action or result')], figure)[0] == []
+    # "100 %" is the claim, not its evidence
+    absolute = 'All our shop bags are 100% green.'
+    assert len(_v100_run([_v100_claim(absolute, 'Absolute or purity environmental wording')], absolute)[0]) == 1
+    # a year is no plan for a future goal
+    goal = 'We will reduce our carbon footprint to net zero by 2040.'
+    assert len(_v100_run([_v100_claim(goal, 'Future environmental-performance claim')], goal)[0]) == 1
+
+
+def test_v100_backing_the_rules_do_not_accept_is_shown_to_the_reviewer():
+    quote = 'Our whole company is a force for a green future.'
+    other = 'Our teams meet every month in Brussels.'
+    items, _ = _v100_run([_v100_claim(quote, substantiation='on_same_page', substantiation_quote=other)], quote + ' ' + other)
+    assert len(items) == 1 and other in items[0]['substantiation_note']
+
+
+def test_v100_offsetting_stays_and_business_audiences_get_no_rating():
+    quote = 'Our product is carbon neutral through offsetting, see our climate report.'
+    claim = _v100_claim(quote, 'Climate-neutrality or offsetting claim', substantiation='refers_elsewhere', substantiation_quote='see our climate report')
+    items, _ = _v100_run([claim], quote)
+    assert len(items) == 1 and items[0]['annex_i'] and 'Annex I' in items[0]['substantiation_note']
+    items, _ = _v100_run([claim], quote, customers='b2b')
+    assert not items[0]['annex_i'] and 'Business audience' in items[0]['rule_check']
+
+
+def test_v100_short_labels_stay_and_ambiguous_word_filters_do_not_apply():
+    items, _ = _v100_run([_v100_claim('Eco-rating A', 'Sustainability label / certification claim')], 'Eco-rating A')
+    assert len(items) == 1
+    sentence = 'We also work together with a foundation for the people who make our clothes.'
+    items, left = _v100_run([_v100_claim(sentence, 'Human-rights or labour-rights claim', dimension='social')], sentence)
+    assert app._V100_NO_CLAIM not in left
+
+
+def test_v100_in_a_scan_the_ai_adds_a_separate_list_and_changes_no_score(monkeypatch):
+    url = 'https://www.acme.example/about'
+    crawl = ('PAGE: ' + url + '\n' + _V100_TEXT, [url], [], [], None)
+    monkeypatch.setattr(app, 'resolve_scan_input', lambda value: ('https://www.acme.example', None))
+    monkeypatch.setattr(app, 'crawl_with_related_sites', lambda *a, **k: crawl)
+    monkeypatch.delenv('AI_CLAIMS_API_KEY', raising=False)
+    without = app.analyse_url('https://www.acme.example')
+    assert 'ai_review' not in without and without['ai_used'] is False
+    monkeypatch.setenv('AI_CLAIMS_API_KEY', 'test-value')
+    fake = _V100Fake([_v100_claim('At Acme, we are committed to acting responsibly in all that we do.'),
+                      _v100_claim('An invented sentence that is on no page at all.')])
+    monkeypatch.setattr(_v100_ai, '_client', lambda: fake)
+    result = app.analyse_url('https://www.acme.example')
+    review = result['ai_review']
+    assert review['status'] == 'done' and review['not_found_on_page'] == 1 and result['ai_used'] is True
+    assert [i['claim'] for i in review['findings']] == ['At Acme, we are committed to acting responsibly in all that we do.']
+    for key in ('global_score', 'green_score', 'social_score', 'screening_conclusion', 'empco_blacklist_floor_applied'):
+        assert result[key] == without[key], key
+    assert len(result['findings']) == len(without['findings'])
+    assert any('AI second reader' in n for n in result['scope_notes'])
+    sent = fake.calls[0]
+    assert sent['model'] == 'claude-opus-5-5' and 'PAGE:' not in sent['messages'][0]['content']
+    from report_pdf import build_company_report_pdf
+    from pypdf import PdfReader
+    import io
+    text = ' '.join(p.extract_text() for p in PdfReader(io.BytesIO(build_company_report_pdf(result))).pages)
+    assert 'further passages found by ai' in text.lower() and 'acting responsibly' in ' '.join(text.split())
+
+
+def test_v100_uploaded_documents_are_never_sent(monkeypatch):
+    monkeypatch.setenv('AI_CLAIMS_API_KEY', 'test-value')
+    monkeypatch.setattr(_v100_ai, 'Job', lambda *a, **k: (_ for _ in ()).throw(AssertionError('a document reached the AI')))
+    result = app.analyse_uploaded_document('note.txt', _V100_TEXT)
+    assert 'ai_review' not in result
+
+
+def test_v100_the_page_says_so_only_when_switched_on():
+    page = Path('frontend.html').read_text(encoding='utf-8')
+    assert page.count('{{AI_NOTICE_CLASS}}') == 1 and 'renderAiReview(d)' in page
+    assert 'AI_CLAIMS_API_KEY' not in page
+
+
+def test_v100_annex_flag_only_for_explicit_generic_wording():
+    vague = 'We believe in a sustainable way of running our whole company.'
+    explicit = 'All our shop bags are eco-friendly.'
+    assert [i['annex_i'] for i in _v100_run([_v100_claim(vague)], vague)[0]] == [False]
+    assert [i['annex_i'] for i in _v100_run([_v100_claim(explicit)], explicit)[0]] == [True]
+
+
+def test_v100_reporting_remarks_and_fragments_are_no_claims():
+    for quote in ('We are actively working to improve data completeness in future reporting cycles.',
+                  'In our Annual Report, we report on the environmental added value we create.',
+                  'For laptops, this is included in the lease agreement for a greener office.',
+                  'Planned from 2028 with defined scope and assurance levels.'):
+        assert _v100_run([_v100_claim(quote)], quote) == ([], {app._V100_NO_CLAIM: 1}), quote
+
+
+def test_v100_the_rules_correct_the_type_the_ai_chose():
+    quote = 'We are lowering emissions and protecting ecosystems, also by working with our suppliers.'
+    assert app._v100_type(_v100_claim(quote, 'Supply-chain or supplier-responsibility claim'))[0] == 'green'
+    people = 'We check the working hours and wages of workers at our suppliers to limit emissions.'
+    assert app._v100_type(_v100_claim(people, 'Supply-chain or supplier-responsibility claim'))[0] == 'social'
+    soy = 'We compensate all soy in animal feed by buying certificates for responsible soy.'
+    assert app._v100_type(_v100_claim(soy, 'Climate-neutrality or offsetting claim'))[1] != 'Climate-neutrality or offsetting claim'
+    trees = 'By planting trees we want to capture our remaining emissions.'
+    assert app._v100_type(_v100_claim(trees, 'Climate-neutrality or offsetting claim'))[1] == 'Climate-neutrality or offsetting claim'
