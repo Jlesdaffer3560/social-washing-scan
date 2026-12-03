@@ -98,9 +98,9 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v98_12_social_filters_less_strict"
-APP_RELEASE_LABEL="v98.12"
-APP_RELEASE_DATE="2026-11-30"
+APP_VERSION="hostable_v99_0_right_company_right_pages"
+APP_RELEASE_LABEL="v99.0"
+APP_RELEASE_DATE="2026-12-03"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
 # 40 pages), so long annual/ESG reports were analysed only in part. Analysis time grows linearly (about 24 s for
@@ -1580,9 +1580,11 @@ def discover_sitemap_urls(base_url,limit=160,deadline=None):
         for word,weight in [('sustainab',65),('esg',60),('responsib',55),('human-right',55),('modern-slavery',55),('climate',45),('environment',42),('supplier',38),('annual-report',38),('report',25),('people',22),('planet',22),('impact',20),('governance',18)]:
             if word in low: s+=weight
         if any(low.endswith(ext) for ext in ['.jpg','.jpeg','.png','.gif','.svg','.webp','.mp4']): s-=200
+        s+=_v99_page_priority(u)+_v99_locale_score(u)
         return -s,len(u)
     found.sort(key=score)
-    relevant_found=[u for u in found if relevant(u) or u.lower().split('?')[0].endswith('.pdf')]
+    relevant_found=[u for u in found if (relevant(u) or u.lower().split('?')[0].endswith('.pdf') or _v99_page_priority(u)>0)
+                    and not _v99_url_conflicts(u,_v99_pref())]
     return relevant_found[:limit]
 
 
@@ -1754,7 +1756,7 @@ def _is_timeout_error(err):
 def _candidate_score(item):
     url,source=item
     low=url.lower(); score=0
-    if source=='language_alternate': score+=120
+    if source=='language_alternate': score+=210          # v99.0: still ahead of the own-page bonus below
     elif source=='linked': score+=35
     elif source=='sitemap': score+=25
     elif source=='common_path': score-=5
@@ -1773,6 +1775,9 @@ def _candidate_score(item):
         ('duurzaam',55),('verantwoord',45),('mensenrecht',45),('moderne-slavernij',45),('klimaat',38),('milieu',35),('leverancier',32),('jaarverslag',25),('mensen',18),('planeet',18),('bestuur',15),
         ('compliance',30),('durabilite',55),('durable',55),('responsab',45),('droits-humain',45),('esclavage-moderne',45),('climat',38),('environnement',35),('fournisseur',32),('annuel',25),('rapport',24),('personnes',18),('planete',18),('gouvernance',15)]:
         if word in low: score+=weight
+    priority=_v99_page_priority(url)
+    if source=='common_path': priority=min(priority,0)          # a guessed path gets no bonus: it often does not exist
+    score+=priority+_v99_locale_score(url)          # v99.0: own impact pages first, news and services last, chosen market first
     return -score,len(url)
 
 
@@ -1844,6 +1849,17 @@ def _v96_alternate_language_urls(html,base_url,links,max_alternates=2):
 
 SLOW_SITE_SECONDS=5.0
 
+def _v99_www_variant(url, error):
+    """"tmf-group.com" refused the secure connection while "www.tmf-group.com" works: the www address to try once, or ''."""
+    parsed=urlparse(str(url or ''))
+    host=(parsed.hostname or '').lower()
+    labels=host.split('.')
+    bare=len(labels)==2 or (len(labels)==3 and labels[1] in ('co','com','org') and len(labels[2])==2)
+    message=str(error).lower()
+    if not bare or host.startswith('www.') or not any(x in message for x in ('connection error','ssl','certificate','tlsv1')):
+        return ''
+    return parsed._replace(netloc='www.'+host).geturl()
+
 def crawl(url,max_extra_pages=None,deadline=None,log=None,candidate_source='primary'):
     """Crawl the homepage and continue through a ranked candidate queue until the target
     number of usable extra pages is reached. Individual failures no longer consume the whole
@@ -1864,8 +1880,16 @@ def crawl(url,max_extra_pages=None,deadline=None,log=None,candidate_source='prim
             # v96.23: delhaize.be needs 9-19 s for its homepage; the 7 s attempt timed out, the Reader fallback was then the only
             # way in (or nothing) and the scan ended Inconclusive. A timeout (not a refusal) is retried ONCE with a longer limit.
             if not _is_timeout_error(first_error) and 'handshake' not in str(first_error).lower() or remaining()<14:
-                raise
-            html,homepage_final_url=fetch_html(url,timeout=min(22,remaining()-5))
+                www=_v99_www_variant(url,first_error)
+                if not www or remaining()<8:
+                    raise
+                try:
+                    html,homepage_final_url=fetch_html(www,timeout=min(9,remaining()-3))
+                    homepage_final_url=homepage_final_url or www
+                except Exception:
+                    raise first_error
+            else:
+                html,homepage_final_url=fetch_html(url,timeout=min(22,remaining()-5))
         homepage_html=html
         text,links,base_href=parse_html(html)
         homepage_link_base=_link_resolution_base(url,homepage_final_url,base_href)
@@ -1925,6 +1949,7 @@ def crawl(url,max_extra_pages=None,deadline=None,log=None,candidate_source='prim
         candidate=_canonical_url(candidate.split('#')[0])
         if not candidate or candidate in seen: return
         if not allow_cross_domain and not same_domain(candidate,host): return
+        if _v99_url_conflicts(candidate,_v99_pref()): return          # v99.0: another country or language than the one chosen
         seen.add(candidate); candidates.append((candidate,source))
 
     for href in links:
@@ -1935,8 +1960,10 @@ def crawl(url,max_extra_pages=None,deadline=None,log=None,candidate_source='prim
         # itself. It is fetched read-only for text extraction, not crawled further (a PDF
         # never yields further link candidates), so trusting a PDF link placed on the
         # company's own page carries the same risk as any other page content review.
-        if relevant(full) or is_pdf:
+        if relevant(full) or is_pdf or _v99_page_priority(full)>0:
             add_candidate(full,'linked',allow_cross_domain=is_pdf)
+    for alt in _v99_market_alternates(homepage_html,homepage_link_base,_v99_pref()):
+        add_candidate(alt,'language_alternate')
     for alt in _v96_alternate_language_urls(homepage_html,homepage_link_base,links):
         add_candidate(alt,'language_alternate')
     linked_count=len(candidates)
@@ -2939,7 +2966,10 @@ def build_confidence(pages,ext,findings,crawl_log=None,analysed_page_count=None,
     if ext_search_partially_failed:
         reasons.append(f"external public-source search partially failed ({ext.get('search_attempts_ok',0)}/{ext.get('search_attempts_ok',0)+ext.get('search_attempts_failed',0)} attempts succeeded)")
     no_findings=not findings or is_placeholder_finding(findings[0].get("type",""))
-    if not no_findings: pts+=1; reasons.append("claim-level signals were detected")
+    # v99.0: "nothing found" means no claim in EITHER dimension; looking at the social findings only gave "No claims were detected" next
+    # to a retained green finding.
+    nothing_found=no_findings if no_claims_at_all is None else bool(no_claims_at_all)
+    if not nothing_found: pts+=1; reasons.append("claim-level signals were detected")
 
     # v56: fold crawl reliability into confidence instead of leaving it as a silent side-channel.
     # A scan that mostly failed or returned thin/blocked pages should not read the same as a
@@ -3003,9 +3033,9 @@ def build_confidence(pages,ext,findings,crawl_log=None,analysed_page_count=None,
                               "attempts succeeded, the rest errored on a rate limit or usage quota). Any 'no external "
                               "negative signal' conclusion in this scan reflects incomplete search coverage, not a full "
                               "check. " + (reliability_warning or ""))
-    if no_findings and (blocked or thin):
+    if nothing_found and (blocked or thin):
         reliability_warning=reliability_warning or ("No claims were detected, and part of the crawl did not return usable content. "
-                                                      "This scan result should be treated as inconclusive rather than 'low risk'.")
+                                                      "Finding nothing here is not proof that there is nothing.")
     # v57p: distinguish "Insufficient coverage" from an ordinary "Low" confidence result. "Low"
     # can also mean a small, genuinely reachable site with little to say; "Insufficient coverage"
     # specifically flags that most of the crawl failed outright, so there usually isn't enough
@@ -3014,7 +3044,6 @@ def build_confidence(pages,ext,findings,crawl_log=None,analysed_page_count=None,
     # numbers are only the fixed baseline (reported live: delhaize.be, whose pages answer in 8-20 s, lost 3 of 6 pages
     # to time-outs and was shown as a confident "Low 14/100", where an earlier scan that read more of the site was
     # "High"). Such a result is flagged `inconclusive` and shown as "Inconclusive" instead of a risk level.
-    nothing_found=no_findings if no_claims_at_all is None else bool(no_claims_at_all)
     # pages that could only be read through the public text-extraction fallback count as unreliable too: the same company
     # site gave 68/100 on one run and 14/100 on the next (mediacenter.lidl.com) when its pages came back through that
     # fallback and the claims were no longer in the extracted text.
@@ -5070,7 +5099,12 @@ def build_green_social_actions(green_findings, social_findings, audience, compan
     social_types=list(dict.fromkeys([f.get('type','') for f in (social_findings or []) if f.get('type') and not is_placeholder_finding(f.get('type',''))]))[:3]
     green_terms=list(dict.fromkeys([t for f in high_green for t in (f.get('problematic_terms') or [])]))[:5]
     social_terms=list(dict.fromkeys([t for f in high_social for t in (f.get('problematic_terms') or [])]))[:5]
-    if client_facing or high_green:
+    material_green=[f for f in green_findings or [] if not is_placeholder_finding(f.get('type',''))]
+    if material_green and all(f.get('needs_check') for f in material_green):
+        actions.append({'priority':'Priority 1','title':'Check the marked green wording by hand','action':f"Decide for each green passage marked 'to check' whether it is a claim about {who} or its offer. Only then does it need substantiation as an environmental claim."})
+    elif audience.get('group')=='b2b':
+        actions.append({'priority':'Priority 1','title':'Substantiate green wording used towards business customers','action':f"Confirm the scope, methodology, current evidence and limitations of {who}'s green wording, and check which of it consumers can also see: for that part the EmpCo consumer rules apply."})
+    elif client_facing or high_green:
         wording=f' Specific wording to check: {", ".join(green_terms)}.' if green_terms else ''
         areas='; '.join(green_types) or 'environmental claims'
         # External code review, visually confirmed on a live report: this sentence used to put
@@ -5102,7 +5136,10 @@ def build_green_social_actions(green_findings, social_findings, audience, compan
     if any(('label' in f.get('type','').lower() or 'certification' in f.get('type','').lower()) for f in green_findings or []):
         actions.append({'priority':'Priority 4','title':'Verify labels and certifications','action':f"Name the scheme owner, criteria, certification scope, verification body and validity period for any green/social label or certification {who} references."})
     actions.append({'priority':'Priority 5','title':'Align reporting and marketing language','action':f"Use {who}'s reports as supporting evidence, but only reuse wording in consumer-facing communication when it is specific, current, substantiated and appropriate for that audience."})
-    return actions[:6]
+    actions=actions[:6]
+    for number,action in enumerate(actions,1):
+        action['priority']=f'Priority {number}'          # v99.0: skipped actions gave "1, 3, 5"
+    return actions
 
 
 
@@ -5222,7 +5259,7 @@ def score_driver_details(green_score, social_score, green_fs, social_fs, green_s
                 f'Claim wording — {material_count(green_fs)} relevant occurrence(s) across {len(gnames)} claim type(s).',
                 f'Evidence support — {gap_label(green_splits.get("substantiation_risk",0))} visible evidence gap ({green_splits.get("substantiation_risk",0)}/100).',
                 f'External context — {external_line(g_ext_n)}',
-                ('Audience — consumer-facing wording increases EmpCo relevance.' if client_facing else 'Audience — reporting/internal wording is treated mainly as evidence context.')
+                ('Audience — consumer-facing wording increases EmpCo relevance.' if client_facing else 'Audience — business customers only (stated by you): substantiation check, no automatic EmpCo rating.' if audience.get('group')=='b2b' else 'Audience — reporting/internal wording is treated mainly as evidence context.')
             ]
         },
         'social': {
@@ -5818,8 +5855,10 @@ def _analyse_uploaded_document_impl(filename, text, company_name_hint='', compan
     documents_checked=[{'name':filename or 'uploaded document','url':source,'document_type':'Uploaded internal document','audience_assessment':audience.get('audience','Internal document'),'audience_group':audience.get('group','internal'),'empco_relevance':audience.get('empco_relevance','Indirect'),'interpretation':'User-uploaded internal company document scanned for claim wording and substantiation gaps.'}]
     scan_inventory=build_scan_inventory([source],documents_checked,[],full_text=text)
     page_segments=[{'url':source,'text':text}]
-    social_fs=detect_claims(text)
-    green_fs=detect_green_claims(text)
+    document_language=_v99_unsupported_language(text)
+    social_fs=_v99_drop_unsupported_findings(detect_claims('' if document_language else text),detect_claims)
+    green_fs=_v99_drop_unsupported_findings(detect_green_claims('' if document_language else text),detect_green_claims)
+    doubtful=_v99_review_green_findings(green_fs)
     green_fs=assign_sources_to_findings(green_fs,page_segments,documents_checked)
     social_fs=assign_sources_to_findings(social_fs,page_segments,documents_checked)
     social_fs=_v9811_page_filter(social_fs,page_segments)       # v98.11: wrong pages, foreign domains, bot-block pages, language duplicates
@@ -5892,6 +5931,362 @@ def _describe_fetch_error(err):
     return str(err)
 
 
+# -----------------------------------------------------------------------------------------------
+# v99.0: findings of an external consultant who tested TMF Group and Deloitte: the right company, the
+# right pages, one market, and no automatic rating on doubtful or business-to-business wording.
+# -----------------------------------------------------------------------------------------------
+
+# 1) Terms of art. "Sustainable finance" and "sustainable development" are names of a field, not an environmental claim.
+_V99_TERM_OF_ART_RE=re.compile(
+    r"\bsustainable\s+(?:finance|development(?:\s+goals?)?)\b(?!\s+(?:products?|loans?|funds?|accounts?|cards?|bonds?))"
+    r"|\bduurzame\s+(?:ontwikkeling(?:sdoelen|sdoelstellingen)?|financiering)\b"
+    r"|\bd[\u00e9e]veloppement\s+durable\b|\b(?:finance|financement)\s+durable\b")
+
+def _v99_only_term_of_art(sentence, trig):
+    """True when the trigger word occurs in this sentence only as part of such a term."""
+    low=_normalize_apostrophes(str(sentence or '').lower())
+    masked=_V99_TERM_OF_ART_RE.sub(' ',low)
+    return masked!=low and not _trigger_present(str(trig or '').lower(), masked)
+
+_V99_TABLE_WORDING_RE=re.compile(r"\b(?:inclusion\s*(?:/|and|or)\s*exclusion|exclusion\s*(?:/|and|or)\s*inclusion|inclusion\s+criteria)\b")
+
+def _v99_only_table_wording(sentence, trig):
+    low=str(sentence or '').lower()
+    masked=_V99_TABLE_WORDING_RE.sub(' ',low)
+    return masked!=low and not _trigger_present(str(trig or '').lower(), masked)
+
+# 2) Languages the scan cannot judge.
+_V99_OTHER_LANGUAGE_WORDS={
+    'German':{'und','der','das','ist','nicht','f\u00fcr','mit','wir','unsere','unser','werden','sowie','zur','zum','eine','einer','auch','bei','oder','\u00fcber','sich','durch','auf','von'},
+    'Spanish':{'el','los','las','una','para','por','nuestro','nuestra','y','m\u00e1s','como','sus','del','nos','esta','tambi\u00e9n'},
+    'Italian':{'il','gli','della','delle','che','sono','nostro','nostra','anche','nel','alla','degli','dei','per','questo'},
+    'Portuguese':{'n\u00e3o','uma','com','nosso','nossa','os','mais','s\u00e3o','tamb\u00e9m','pela','pelo','das','dos','em'},
+    'Polish':{'si\u0119','oraz','jest','dla','naszych','kt\u00f3re','przez','nie','w','z','do','na'},
+    'Swedish':{'och','att','f\u00f6r','v\u00e5ra','som','\u00e4r','inte','med','ett'},
+    'Danish or Norwegian':{'og','til','af','vores','v\u00e5r','ikke','er','med','et'},
+}
+
+def _v99_unsupported_language(text):
+    """The name of the language when the text is clearly not English, Dutch or French, else ''."""
+    words=re.findall(r"[a-z\u00df-\u00ff\u0105\u0119\u0142\u0144\u015b\u017a\u017c\u0107']+",str(text or '').lower())[:4000]
+    if len(words)<8:
+        return ''
+    supported=max(sum(1 for w in words if w in vocab) for vocab in _LANG_WORDS.values())
+    best,count='',0
+    for name,vocab in _V99_OTHER_LANGUAGE_WORDS.items():
+        n=sum(1 for w in words if w in vocab)
+        if n>count:
+            best,count=name,n
+    return best if count>=3 and count>supported*1.3 and count/len(words)>=0.08 else ''
+
+def _v99_unsupported_pages(page_segments):
+    """{page address: language} for the pages that are in a language the scan cannot judge."""
+    out={}
+    for seg in page_segments or []:
+        text=seg.get('text','') or ''
+        if len(text)>200:
+            language=_v99_unsupported_language(text)
+            if language:
+                out[seg.get('url','')]=language
+    return out
+
+def _v99_without_pages(text, page_segments, urls):
+    for seg in page_segments or []:
+        if seg.get('url','') in urls and seg.get('text'):
+            text=text.replace(seg['text'],' ',1)
+    return text
+
+def _v99_drop_unsupported_findings(findings, empty):
+    """Leaves out findings whose own sentence is in an unsupported language (a German paragraph on an English page)."""
+    kept=[f for f in findings if is_placeholder_finding(f.get('type',''))
+          or not _v99_unsupported_language(f.get('full_claim_text') or f.get('claim') or '')]
+    return kept if kept else empty('')
+
+# 3) Country and language of a page address, and the market chosen by the user.
+_V99_LANG_CODES={'en','nl','fr','de','es','it','pt','pl','sv','da','no','fi','cs','hu','ro','el','tr','ru','ja','zh','ko'}
+_V99_SUPPORTED_LANG_CODES={'en','nl','fr'}
+_V99_COUNTRY_CODES={'be','nl','fr','lu','uk','gb','ie','de','at','ch','es','it','pt','pl','se','dk','no','fi','us','ca','au','nz','in','cn','jp','kr',
+                    'br','mx','ar','cl','za','ae','sa','sg','hk','tr','ru','cz','hu','ro','gr','il'}
+_V99_COUNTRY_NAMES={'be':'Belgium','nl':'the Netherlands','fr':'France','lu':'Luxembourg','uk':'the United Kingdom','ie':'Ireland','global':'the global site'}
+_V99_LANGUAGE_NAMES={'en':'English','nl':'Dutch','fr':'French'}
+_V99_PREF=threading.local()
+
+def _v99_pref():
+    return getattr(_V99_PREF,'value',None) or {}
+
+def _v99_clean_options(options):
+    options=options or {}
+    country=str(options.get('country') or '').strip().lower()
+    language=str(options.get('language') or '').strip().lower()
+    customers=str(options.get('customers') or '').strip().lower()
+    out={}
+    if country in _V99_COUNTRY_NAMES: out['country']=country
+    if language in _V99_SUPPORTED_LANG_CODES: out['language']=language
+    if customers in ('b2c','b2b'): out['customers']=customers
+    return out
+
+def _v99_url_locale(url):
+    """(country, language) that a page address states in its path or subdomain; '' for what it does not state."""
+    try:
+        parsed=urlparse(str(url or ''))
+        segments=[re.sub(r'\.(?:html?|aspx|php)$','',x) for x in parsed.path.lower().split('/') if x]
+        first=segments[0] if segments else ''
+        second=segments[1] if len(segments)>1 else ''
+        pair=re.fullmatch(r'([a-z]{2})[-_]([a-z]{2})',first)
+        country=language=''
+        if pair and pair.group(1) in _V99_LANG_CODES and pair.group(2) in _V99_COUNTRY_CODES:
+            language,country=pair.group(1),pair.group(2)
+        elif pair and pair.group(1) in _V99_COUNTRY_CODES and pair.group(2) in _V99_LANG_CODES:
+            country,language=pair.group(1),pair.group(2)
+        elif first in ('global','int','international'):
+            country='global'; language=second if second in _V99_LANG_CODES else ''
+        elif first in _V99_COUNTRY_CODES and second in _V99_LANG_CODES:
+            country,language=first,second
+        elif first in _V99_LANG_CODES:
+            language=first; country=second if second in _V99_COUNTRY_CODES and second!=first else ''
+        elif first in _V99_COUNTRY_CODES:
+            country=first
+        if not country and not language:
+            labels=(parsed.hostname or '').lower().split('.')
+            if len(labels)>=3:
+                if labels[0] in _V99_LANG_CODES: language=labels[0]
+                elif labels[0] in _V99_COUNTRY_CODES: country=labels[0]
+        return ('uk' if country=='gb' else country), language
+    except Exception:
+        return '',''
+
+def _v99_url_conflicts(url, pref):
+    """True when the address clearly belongs to another country or language than the one the user chose."""
+    if not pref.get('country') and not pref.get('language'):
+        return False
+    country,language=_v99_url_locale(url)
+    if not country:
+        suffix=(urlparse(str(url or '')).hostname or '').rsplit('.',1)[-1].lower()
+        country={'uk':'uk'}.get(suffix, suffix if suffix in _V99_COUNTRY_CODES else '')
+    wanted_language=pref.get('language'); wanted_country=pref.get('country')
+    if wanted_language and language and language!=wanted_language:
+        return True
+    if wanted_country and country and country!='global':
+        return wanted_country=='global' or country!=wanted_country
+    return False
+
+def _v99_market_alternates(html, base_url, pref, max_alternates=3):
+    """The home page versions of the chosen market that the site itself announces with hreflang."""
+    if not pref.get('country') and not pref.get('language'):
+        return []
+    out=[]
+    for tag in re.findall(r'<link\b[^>]*>',html or '',re.I):
+        if not re.search(r'rel=["\']alternate["\']',tag,re.I): continue
+        code=re.search(r'hreflang=["\']([a-zA-Z]{2})(?:[-_]([a-zA-Z]{2}))?["\']',tag); href=re.search(r'href=["\']([^"\']+)["\']',tag,re.I)
+        if not code or not href: continue
+        language=code.group(1).lower(); country=(code.group(2) or '').lower().replace('gb','uk')
+        if pref.get('language') and language!=pref['language']: continue
+        if not pref.get('language') and language not in _V99_SUPPORTED_LANG_CODES: continue
+        if pref.get('country') not in (None,'','global') and country!=pref['country']: continue
+        full=urljoin(base_url,href.group(1))
+        if same_domain(full,urlparse(base_url).hostname or '') and full not in out:
+            out.append(full)
+    return out[:max_alternates]
+
+# 4) Which pages to read first: the company's own impact and sustainability pages before news and service pages.
+_V99_OWN_PAGE_RE=re.compile(r"^(?:our[-_])?(?:impact|sustainability|sustainable[-_](?:development|business)|responsibility|corporate[-_](?:social[-_])?responsibility|"
+                            r"corporate[-_]sustainability|csr|esg|duurzaamheid|duurzaam[-_]ondernemen|mvo|onze[-_]impact|d[e\u00e9]veloppement[-_]durable|durabilit[e\u00e9]|rse|"
+                            r"notre[-_]impact|nos[-_]engagements|engagements)(?:\.html?|\.aspx)?$")
+_V99_NEWS_SEGMENTS={'news','newsroom','nieuws','actualites','actualite','blog','blogs','insights','insight','articles','article','press','press-releases',
+                    'pers','presse','events','stories','case-studies','publications','news-and-insights','news-insights'}
+_V99_SERVICE_SEGMENTS={'services','service','solutions','what-we-do','our-services','diensten','industries','expertise'}
+
+def _v99_page_priority(url):
+    path=urlparse(str(url or '').lower()).path
+    if path.endswith('.pdf'):
+        return 0
+    segments=[x for x in path.split('/') if x]
+    if any(x in _V99_NEWS_SEGMENTS or x in _V99_SERVICE_SEGMENTS for x in segments):
+        return -90
+    if len(segments)<=4 and any(_V99_OWN_PAGE_RE.match(x) for x in segments):
+        return 80
+    return 0
+
+def _v99_locale_score(url):
+    country,language=_v99_url_locale(url); pref=_v99_pref()
+    if language and language not in _V99_SUPPORTED_LANG_CODES:
+        return -200
+    if (pref.get('country') and country==pref['country']) or (pref.get('language') and language==pref['language']):
+        return 40
+    return 0
+
+# 5) The right company: a domain that leaves out part of the name ("tmf.org" for "TMF Group") is a doubtful match.
+_V99_LEGAL_FORMS={'nv','sa','bv','bvba','srl','sprl','inc','ltd','limited','plc','llc','ag','se','gmbh','corp','corporation','co','sarl','sas','the'}
+_V99_ARTICLES={'le','la','les','de','het'}
+_V99_PAGE_INFO={}
+
+def _v99_name_words(name):
+    words=_v64_norm(name).split()
+    return [w for w in words if w not in _V99_LEGAL_FORMS] or words
+
+def _v99_label_covers_name(label, name):
+    label=_v64_compact(label); words=_v99_name_words(name)
+    if not label or not words:
+        return False
+    forms={_v64_compact(name),''.join(words)}
+    if words[0] in _V99_ARTICLES and len(words)>1:
+        forms.add(''.join(words[1:]))
+    if label in forms:
+        return True
+    suffixes=set(V65_CORPORATE_SUFFIXES)|_V60_CORPORATE_WORDS
+    if any(form and label.startswith(form) and label[len(form):] in suffixes for form in forms):
+        return True
+    return _v66_label_abbreviates_brand(label,name)
+
+def _v99_url_covers_name(url, name):
+    return _v99_label_covers_name(_v64_root_label((urlparse(str(url or '')).hostname or '').lower()),name)
+
+def _v99_remember_page_info(url, html):
+    """Title and description of a checked home page, shown in the "which website is it?" menu."""
+    from html import unescape
+    host=(urlparse(url).hostname or '').lower().removeprefix('www.')
+    meta=(re.search(r'<meta[^>]+(?:name|property)=["\'](?:og:)?description["\'][^>]*content=["\']([^"\']{10,400})["\']',html or '',re.I)
+          or re.search(r'<meta[^>]+content=["\']([^"\']{10,400})["\'][^>]*(?:name|property)=["\'](?:og:)?description["\']',html or '',re.I))
+    if len(_V99_PAGE_INFO)>500:
+        _V99_PAGE_INFO.clear()
+    _V99_PAGE_INFO[host]=(unescape(_v72_extract_title(html))[:120], re.sub(r'\s+',' ',unescape(meta.group(1))).strip()[:200] if meta else '')
+
+def _v99_validate_many(urls, name, budget):
+    """Checks the guessed domains side by side: [(guess, hit)] in the order given, within `budget` seconds."""
+    if not urls:
+        return []
+    pool=ThreadPoolExecutor(max_workers=8)
+    try:
+        futures=[(u,pool.submit(_v72_validate_guessed_domain,u,name)) for u in urls]
+        end=time.time()+budget
+        out=[]
+        for url,future in futures:
+            try:
+                hit=future.result(timeout=max(0.05,end-time.time()))
+            except Exception:
+                hit=None
+            if hit:
+                out.append((url,hit))
+        return out
+    finally:
+        pool.shutdown(wait=False,cancel_futures=True)
+
+def _v99_display_name(name, text):
+    """A name typed in lower case ("deloitte") is written as the company writes it on its own pages."""
+    name=str(name or '')
+    if not name or name!=name.lower():
+        return name
+    found={}
+    for m in re.finditer(r'(?<![A-Za-z0-9./@\-])'+re.escape(name)+r'(?![A-Za-z0-9./@\-])',str(text or ''),re.I):
+        if m.group(0)!=m.group(0).lower():
+            found[m.group(0)]=found.get(m.group(0),0)+1
+    if found:
+        return max(found,key=found.get)
+    return ' '.join(w[:1].upper()+w[1:] for w in name.split())
+
+# 6) Doubtful hits and business-to-business wording get no automatic rating.
+_V99_ADVICE_RE=re.compile(r"\b(?:your|their|clients'?|uw|votre|vos)\s+(?:[\w\-]+\s+){0,2}?(?:sustainab\w*|green\w*|duurza\w+|durables?)(?:\s+[\w\-]+){0,3}?\s+"
+                          r"(?:capabilit\w+|strateg\w+|transformation|agenda|journey|goals|ambitions|performance|reporting|businesse?s?|organi[sz]ation\w*|operations|supply\s+chains?)\b")
+_V99_SOCIETY_RE=re.compile(r"\b(?:sustainable|greener|green|duurzame|duurzamere)\s+(?:economy|economies|future|world|society|societies|(?:food|energy|financial)\s+systems?|economie|toekomst|wereld|samenleving|maatschappij)\b"
+                           r"|\b(?:\u00e9conomie|economie|avenir|monde|soci\u00e9t\u00e9)\s+(?:plus\s+)?(?:durable|verte?)\b")
+
+def _v99_doubt_reason(f):
+    text=_normalize_apostrophes(str(f.get('full_claim_text') or f.get('claim') or '').lower())
+    trig=str(f.get('matched_phrase') or '').lower()
+    if not text or not trig or not _trigger_present(trig,text):
+        return ''
+    for rx,reason in ((_V99_ADVICE_RE,'the sentence is about the reader\'s own business, such as an advisory service'),
+                      (_V99_SOCIETY_RE,'the sentence is about the economy, society or the future in general')):
+        masked=rx.sub(' ',text)
+        if masked!=text and not _trigger_present(trig,masked):
+            return reason
+    return ''
+
+def _v99_review_green_findings(findings, customers=''):
+    """Takes the automatic Annex I rating away from a doubtful hit and from wording aimed at businesses only. Returns the number of doubtful hits."""
+    doubtful=0
+    for f in findings or []:
+        if is_placeholder_finding(f.get('type','')):
+            continue
+        reason=_v99_doubt_reason(f)
+        if reason:
+            doubtful+=1
+            f.update({'needs_check':reason,'blacklisted_practice_indicator':False,'risk':'Medium','claim_score':min(int(f.get('claim_score',0) or 0),45),
+                      'legal_basis_category':'problematic','legal_basis_label':'To check: possibly not a claim about the company itself',
+                      'legal_basis_short':f'Check by hand first: {reason}. The scan gives no automatic Annex I rating for such wording.',
+                      'regulatory_signal':'To check by hand','pre_publication_decision':'Check whether this is a claim about the company or its offer.'})
+            issue=re.sub(r'^EmpCo risk:\s*','',str(f.get('issue') or ''))
+            f['issue']=f'To check: {reason}. Only if it is a claim about the company or its offer: '+issue[:1].lower()+issue[1:]
+            f['why_flagged']=f['issue']
+        elif customers=='b2b':
+            f.update({'blacklisted_practice_indicator':False,'legal_basis_category':'problematic',
+                      'legal_basis_label':'Business audience: no automatic prohibition',
+                      'legal_basis_short':('You indicated business customers only, so there is no automatic Annex I rating (EmpCo covers business-to-consumer practices). '
+                                           'Misleading business advertising is still regulated (Directive 2006/114/EC).'),
+                      'regulatory_signal':'Business audience: substantiation check'})
+            issue=re.sub(r'^EmpCo risk:\s*','',str(f.get('issue') or ''))
+            f['issue']='Business audience (check also whether consumers see this): '+issue[:1].lower()+issue[1:]
+            f['why_flagged']=f['issue']
+    return doubtful
+
+def _v99_business_audience():
+    return {'audience':'Business-to-business communication (stated by the user)','group':'b2b','empco_relevance':'Indirect (consumer law)',
+            'note':('You indicated that the company sells to businesses only. EmpCo/UCPD cover business-to-consumer practices, so the green findings are a '
+                    'substantiation check, not an EmpCo rating. Misleading business-to-business advertising is still regulated.'),'channel_counts':{}}
+
+# 7) The company's own announcement of a service or report is not an external concern, even when its subject is greenwashing.
+_V99_ANNOUNCE_VERBS=r"(?:launch(?:es|ed)?|unveil(?:s|ed)?|introduc(?:es|ed)|announc(?:es|ed)|releas(?:es|ed)|rolls? out|rolled out|expands?|opens?|lanza|lance|lanceert|presents?|presenta|presente|presenteert)"
+_V99_OFFER_NOUNS=r"(?:solutions?|tools?|service|platform|offering|practice|capability|software|app|framework|index|report|survey|study|research|cent(?:re|er)|herramienta|solucion|solution|outil|oplossing|dienst)"
+_V99_ADVERSE_TITLE_RE=re.compile(r"\b(?:lawsuit|sued|sues|fine[ds]?|accus\w*|alleg\w*|investigat\w*|court|complaint|penalt\w*|sanction\w*|probe|scandal|violat\w*|misled|boete|amende)\b")
+
+def _v99_is_own_announcement(result, company_name):
+    title=_v64_norm((result or {}).get('title',''))
+    if not title or _V99_ADVERSE_TITLE_RE.search(title):
+        return False
+    for alias in _v64_brand_aliases(company_name):
+        if re.search(r'\b'+re.escape(alias)+r'\b(?:\s+\w+){0,2}?\s+'+_V99_ANNOUNCE_VERBS+r'\b(?:\s+\w+){0,9}?\s+'+_V99_OFFER_NOUNS+r'\b',title):
+            return True
+    return False
+
+# 8) What the reader must know about the scope of this scan.
+def _v99_scope_notes(pages, unsupported, pref, doubtful=0, green_findings=None):
+    notes=[]
+    customers=pref.get('customers','')
+    if unsupported:
+        languages=', '.join(sorted(set(unsupported.values())))
+        notes.append(f'{len(unsupported)} page(s) in {languages} were not assessed. GreenCheck assesses English, Dutch and French only.')
+    if pref.get('country') or pref.get('language'):
+        chosen=', '.join(x for x in (_V99_COUNTRY_NAMES.get(pref.get('country'),''),_V99_LANGUAGE_NAMES.get(pref.get('language'),'')) if x)
+        notes.append(f'You chose: {chosen}. Linked pages that clearly belong to another country or language were left out.')
+    if not pref.get('country'):
+        countries=sorted({c for c in (_v99_url_locale(u)[0] for u in pages or []) if c})
+        if len(countries)>=2:
+            shown=', '.join('global' if c=='global' else c.upper() for c in countries)
+            notes.append(f'The pages come from more than one country version ({shown}). Choose a market and scan again to keep them apart.')
+    if customers=='b2b':
+        notes.append(_v99_business_audience()['note'])
+    elif not customers and any(f.get('blacklisted_practice_indicator') for f in green_findings or []):
+        notes.append('The rating assumes that consumers can see this wording. If the company sells to businesses only, choose that option and scan again.')
+    if doubtful:
+        notes.append(f'{doubtful} finding(s) are marked "to check": they may not be claims about the company itself and carry no automatic rating.')
+    return notes
+
+def _v99_not_rated(result, reason):
+    """No score text anywhere when the result is inconclusive."""
+    name=(result.get('company') or {}).get('company') or 'this company'
+    summary=f'GreenCheck could not rate {name}: {reason} No score is given. Read this scan as incomplete, not as low risk.'
+    result['inconclusive_reason']=reason
+    result['assessment_summary_specific']=summary
+    result.setdefault('report',{})['summary']=summary
+    why=result.get('why_score') or {}
+    why.update({'global':f'Not rated: {reason}','green':'Not rated.','social':'Not rated.'})
+    for dimension in (result.get('score_driver_details') or {}).values():
+        dimension['summary']=f'Not rated: {reason}'
+        dimension['key_drivers']=[]
+    result['green_conclusion']=result['social_conclusion']='Not rated (inconclusive)'
+    return result
+
+
 def analyse_url_v27(raw, company_number='', chosen_url=''):
     kbo_info=_v93_lookup_kbo_company(company_number) if company_number else None
     # v93.21: a company number is enough on its own to run a scan -- the name/website
@@ -5950,6 +6345,8 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     except Exception as first_error:
         raise ValueError(f'Could not scan {original_url}: {_describe_fetch_error(first_error)} No country-domain substitution was attempted; verify the exact official URL and try again.'+_v96_did_you_mean(original_url,first_error))
     comp=infer_company(url,txt,company_name_hint)
+    comp['company']=_v99_display_name(comp.get('company',''),txt)
+    pref=_v99_pref()
     company_identity_check=None
     if kbo_info:
         company_identity_check=_v93_company_number_identity_check(kbo_info, txt)
@@ -5970,12 +6367,20 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     if investor_internal_text:
         txt=(txt+'\n'+investor_internal_text)[:110000]
     page_segments=extract_page_segments(txt,pages)
+    if pref.get('customers')=='b2b':
+        audience=_v99_business_audience()
+    unsupported=_v99_unsupported_pages(page_segments)
+    detection_txt=_v99_without_pages(txt,page_segments,unsupported) if unsupported else txt
+    for _item in (scan_inventory.get('website_pages') or [])+(scan_inventory.get('documents') or []):
+        if _item.get('url') in unsupported:
+            _item['analysis_status']=f"Not assessed: {unsupported[_item['url']]} is not supported"
     channel_analysis=build_channel_analysis(documents_checked)
     # v45 fix: detect claim findings before assigning sources. In v44, source assignment
     # was called before green_fs/social_fs existed, which caused the scan to fail for
     # some websites with: cannot access local variable 'green_fs'.
-    social_fs=detect_claims(txt)
-    green_fs=detect_green_claims(txt)
+    social_fs=_v99_drop_unsupported_findings(detect_claims(detection_txt),detect_claims)
+    green_fs=_v99_drop_unsupported_findings(detect_green_claims(detection_txt),detect_green_claims)
+    doubtful=_v99_review_green_findings(green_fs,pref.get('customers',''))
     green_fs=assign_sources_to_findings(green_fs,page_segments,documents_checked)
     social_fs=assign_sources_to_findings(social_fs,page_segments,documents_checked)
     social_fs=_v9811_page_filter(social_fs,page_segments)       # v98.11: wrong pages, foreign domains, bot-block pages, language duplicates
@@ -6047,6 +6452,8 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
             c['source_label']=page_name_from_url(url) if url and str(url).lower().startswith(('http://','https://')) else (url or 'Reviewed website / document')
         c.setdefault('audience_lens', audience.get('audience','Mixed or unclear'))
         c.setdefault('audience_group', 'mixed')
+        if audience.get('group')=='b2b':
+            c['audience_lens']='Business-to-business (stated by you)'; c['audience_group']='b2b'
     attach_claim_counts_to_inventory(scan_inventory, all_claims)
     # v93.30: build_confidence() used to reason about coverage purely via len(pages) -- how
     # many pages the crawler successfully FETCHED, regardless of whether their text actually
@@ -6061,6 +6468,8 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     _no_social=(not social_fs) or is_placeholder_finding(social_fs[0].get('type',''))
     confidence_result=build_confidence(pages,social_ext,social_fs,crawl_log,analysed_page_count=analysed_page_count,duplicate_content_info=duplicate_content_info,no_claims_at_all=(_no_green and _no_social))
     result_inconclusive=bool(confidence_result.get('inconclusive'))
+    language_inconclusive=bool(unsupported and _no_green and _no_social and len(unsupported)*2>=len(page_segments))
+    result_inconclusive=result_inconclusive or language_inconclusive
     reliability_warning=confidence_result.get('reliability_warning')
     # Use the same expected-guess-filtered counts the warning text itself is based on (see
     # build_confidence), so the "(X/Y pages failed)" prefix never disagrees with the warning
@@ -6110,7 +6519,12 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
         screening_conclusion=f'UCPD Annex I wording match (as amended by EmpCo): automatic {level(green_score)} | '+screening_conclusion
     if reliability_warning:
         screening_conclusion=f'⚠ Low confidence ({crawl_pages_failed}/{crawl_pages_attempted} pages failed) | '+screening_conclusion
-    if result_inconclusive:
+    inconclusive_reason=''
+    if language_inconclusive:
+        inconclusive_reason=f"most pages are in a language the scan does not assess ({', '.join(sorted(set(unsupported.values())))}), and no claim was found in the rest."
+        screening_conclusion=f'Inconclusive: {inconclusive_reason} | '+screening_conclusion
+    elif result_inconclusive:
+        inconclusive_reason=f'too little of the site could be read ({crawl_pages_failed}/{crawl_pages_attempted} pages failed) and no claim was found.'
         screening_conclusion=f'Inconclusive: too little of the site could be read ({crawl_pages_failed}/{crawl_pages_attempted} pages failed) and no claim was found | '+screening_conclusion
     entity_context_indicator=build_entity_context_indicator(sec, ctx, green_targeted, social_targeted, external_verification_status)
     # v93.31: green_fs/social_fs are the FULL analysis lists (scoring, red flags, the action
@@ -6119,7 +6533,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     # report's "Key sustainability claim signals" table get a display-only top-12 selection,
     # already sorted by severity from detect_green_claims()/detect_claims().
     green_findings_display=green_fs[:12]; social_findings_display=social_fs[:12]
-    return {'version':APP_VERSION,'source_label':url,'original_url':original_url,'fallback_note':fallback_note,'company_identity_check':company_identity_check,'analysis_date':datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'),
+    result={'version':APP_VERSION,'scan_options':dict(pref),'scope_notes':_v99_scope_notes(pages,unsupported,pref,doubtful,green_fs),'source_label':url,'original_url':original_url,'fallback_note':fallback_note,'company_identity_check':company_identity_check,'analysis_date':datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'),
         'overall_score':overall,'overall_risk':level(overall),'global_score':overall,'global_risk':level(overall),
         'green_score':green_score,'green_risk':level(green_score),'green_conclusion':green_conclusion,
         'social_score':social_score,'social_risk':level(social_score),'social_conclusion':social_conclusion,
@@ -6149,6 +6563,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
         'confidence':confidence_result,'external_verification_status':external_verification_status,'entity_context_indicator':entity_context_indicator,'disclaimer':'Indicative first-pass sustainability claims assessment only. This tool does not provide legal advice, does not establish a violation of EmpCo, the Forced Labour Regulation or any other law, and does not make a definitive greenwashing or social-washing finding. Results should be verified by legal, compliance and subject-matter experts before external use. External search results are review signals that require manual verification.',
         'analysed_text_excerpt':txt[:2200],'quality_improvements':['Maintain a sustainability claims register distinguishing green and social claims, claim owner, evidence file and review date.','Classify each claim by audience: consumer-facing marketing vs investor reporting.','For forced-labour and modern-slavery claims, link wording to product/supplier traceability, risk assessment, remediation and Regulation (EU) 2024/3015 readiness.','Attach objective evidence, same-medium specification, methodology, limitations and approval owner to each claim.','Check public-source context for contradiction signals and keep company-owned evidence separate from external stakeholder sources.'],
         'ai_used':False,'ai_note':''}
+    return _v99_not_rated(result,inconclusive_reason) if result_inconclusive else result
 
 
 
@@ -6201,7 +6616,7 @@ def has_regulatory_green_signal(findings, audience):
     if not consumer:
         return False
     for f in findings or []:
-        if is_placeholder_finding(f.get('type','')):
+        if is_placeholder_finding(f.get('type','')) or f.get('needs_check'):
             continue
         t=(f.get('type','')+' '+f.get('claim','')+' '+f.get('regulatory_signal','')).lower()
         if any(x in t for x in ['generic environmental','climate-neutrality','offsetting','comparative environmental','future environmental','sustainability label','absolute or purity','legal requirement']):
@@ -6225,8 +6640,12 @@ def green_negative_compact_sources(results, limit=5):
     return compact_sources([r for r in results if is_green_negative_source(r)], limit)
 
 # Override v26 endpoint implementation with v27 implementation.
-def analyse_url(raw, company_number='', chosen_url=''):
-    return analyse_url_v27(raw, company_number, chosen_url)
+def analyse_url(raw, company_number='', chosen_url='', scan_options=None):
+    _V99_PREF.value=_v99_clean_options(scan_options)          # v99.0: market and customers, for this scan (this thread) only
+    try:
+        return analyse_url_v27(raw, company_number, chosen_url)
+    finally:
+        _V99_PREF.value=None
 
 
 # -----------------------------
@@ -9402,7 +9821,9 @@ class Handler(BaseHTTPRequestHandler):
                         # name/url was given either.
                         if not u and not company_number: return self._json({'error':'No company name, website or company number provided'},400)
                         chosen_url=str(data.get('chosen_url','') or '').strip()
-                        result=analyse_url(u,company_number,chosen_url) if chosen_url else analyse_url(u,company_number)
+                        options=_v99_clean_options({'country':data.get('market_country'),'language':data.get('market_language'),'customers':data.get('customer_type')})
+                        extra={'scan_options':options} if options else {}
+                        result=analyse_url(u,company_number,chosen_url,**extra) if chosen_url else analyse_url(u,company_number,**extra)
                         _v92_save_scan_history(result,'url',client)
                     else:
                         filename=data.get('filename','uploaded_document'); content=data.get('content_base64','')
@@ -11491,6 +11912,10 @@ def _v55_add_finding(fs, seen, text, trig, typ, risk, issue, rewrite, dimension,
             break                                 # v98.5: at most 200 distinct sentences per trigger are examined
         if dimension == 'social' and _v9811_social_gate(cleaned, typ, trig):
             continue                              # v98.11: heading, menu, wrong topic, supplier requirement ... (see _v9811_social_gate)
+        if dimension == 'social' and _v99_only_table_wording(cleaned, trig):
+            continue                              # v99.0: "rationale for inclusion/exclusion" in a table is no diversity claim
+        if dimension == 'green' and _v99_only_term_of_art(cleaned, trig):
+            continue                              # v99.0: "sustainable finance" is a field, not a claim
         if extra_check is not None and not extra_check(cleaned):
             continue
         if not _v55_claim_context_ok(cleaned, trig, dimension):
@@ -12610,6 +13035,7 @@ def targeted_negative_sources(results,company_name,limit=5,reviewed_pages=None,n
     eligible=[]
     for r in results or []:
         if is_company_owned_source(r,company_name,reviewed_pages): continue
+        if _v99_is_own_announcement(r,company_name): continue          # v99.0: "<company> launches an anti-greenwashing tool"
         if not entity_match_details(r,company_name,reviewed_pages)['matched']: continue
         if not (negative_fn or is_negative_external_source)(r): continue
         eligible.append(r)
@@ -12997,7 +13423,13 @@ def _v72_guess_domain_bases(name):
         short=''.join(_v64_compact(t) for t in tokens[:-1])+_v64_compact(tokens[-1])[:4]
         if len(_v64_compact(tokens[-1]))>4 and short not in bases:
             bases.insert(1,short)
-    return bases[:5]
+    # v99.0: "TMF Group" is on tmf-group.com; the hyphenated name was never tried
+    words=_v99_name_words(name)
+    if len(words)>=2:
+        hyphenated='-'.join(words)
+        if hyphenated not in bases:
+            bases.insert(1,hyphenated)
+    return bases[:6]
 
 def _v72_guess_domain_candidates(name):
     bases=_v72_guess_domain_bases(name)
@@ -13005,7 +13437,7 @@ def _v72_guess_domain_candidates(name):
     for base in bases:
         for tld in _V72_DOMAIN_GUESS_TLDS:
             out.append(f'https://www.{base}{tld}')
-    return out[:14]
+    return out[:30]
 
 def _v72_validate_guessed_domain(url, name):
     """Fetch a guessed domain and confirm the company name actually appears on it, in the
@@ -13039,6 +13471,7 @@ def _v72_validate_guessed_domain(url, name):
     title_count,_=_v64_alias_occurrences(title,aliases)
     body_count,_=_v64_alias_occurrences(html[:6000],aliases)
     if title_count or body_count:
+        _v99_remember_page_info(final_url or url, html)
         return (final_url or url), len(html)
     return None
 
@@ -13167,34 +13600,38 @@ def resolve_company_candidates(name, max_candidates=5):
         host=(urlparse(known).hostname or known).lower()
         return {'confident':True,'candidates':[{'url':f'https://{host}','host':host.removeprefix('www.'),'title':'','score':120,'reason':'Verified official website'}]}
     by_root={}
-    def consider(url,title,score,reason):
+    multi=len(_v99_name_words(name))>=2
+    def consider(url,title,score,reason,description=''):
         host=(urlparse(url).hostname or '').lower()
         if not host: return
         root=_root_domain(host)
+        covers=_v99_url_covers_name(url,name)
+        if multi and not covers:
+            score=min(score,65); reason='Matches only part of the name'
+        info=_V99_PAGE_INFO.get(host.removeprefix('www.'),('',''))
+        title=title or info[0]; description=info[1] or description
         cur=by_root.get(root)
         if cur is None or score>cur['score']:
-            by_root[root]={'url':f'https://{host}','host':host.removeprefix('www.'),'title':re.sub(r'\s+',' ',str(title or '')).strip()[:90],'score':int(score),'reason':reason}
+            by_root[root]={'url':f'https://{host}','host':host.removeprefix('www.'),'title':re.sub(r'\s+',' ',str(title or '')).strip()[:90],
+                           'description':re.sub(r'\s+',' ',str(description or '')).strip()[:160],'score':int(score),'reason':reason,'covers':covers}
     for r in _v66_company_search_results(name):
         score=_v65_official_candidate_score(r,name)
-        if score>=40: consider(r.get('url',''),r.get('title',''),score,'Found by web search')
-    if not any(c['score']>=70 for c in by_root.values()):
-        # No strong search match (or no search provider): confirm plausible domain guesses live,
-        # within a short budget, exactly like resolve_company_website() does.
-        deadline=time.time()+12
-        for cand in _v72_guess_domain_candidates(name):
-            if time.time()>=deadline: break
-            hit=_v72_validate_guessed_domain(cand,name)
-            if hit:
-                final_url,_len=hit
-                consider(final_url,'',75,'Domain guess confirmed by the page content')
-    ranked=sorted(by_root.values(),key=lambda c:(-c['score'],len(c['host'])))
+        if score>=40: consider(r.get('url',''),r.get('title',''),score,'Found by web search',r.get('content',''))
+    if not any(c['score']>=70 and (c['covers'] or not multi) for c in by_root.values()):
+        # No strong search match for the whole name (or no search provider): confirm plausible domain guesses live,
+        # side by side, within a short budget.
+        for _cand,(final_url,_len) in _v99_validate_many(_v72_guess_domain_candidates(name),name,12):
+            consider(final_url,'',75,'Domain guess confirmed by the page content')
+    ranked=sorted(by_root.values(),key=lambda c:(multi and not c['covers'],-c['score'],
+                                                 _V72_TLD_PREFERENCE.get('.'+c['host'].rsplit('.',1)[-1],len(_V72_TLD_PREFERENCE)),len(c['host'])))
     # The menu lists plausible websites, not every page that mentions the name: weak hits (stock-quote
     # pages, news, directories score ~45-55) are dropped unless nothing stronger exists.
     ranked=([c for c in ranked if c['score']>=60] or ranked[:3])[:max_candidates]
     # A rival only blocks confidence when it is itself a strong brand/domain match (>=80): company
     # registries, directories and news pages that merely mention the name score ~50-65 and are not
     # alternative official websites ("Gaasch Packaging" also hits Companies House and a trade directory).
-    confident=bool(ranked) and ranked[0]['score']>=100 and not any(c['score']>=80 for c in ranked[1:])
+    confident=(bool(ranked) and ranked[0]['score']>=100 and (ranked[0]['covers'] or not multi)
+               and not any(c['score']>=80 for c in ranked[1:]))
     return {'confident':confident,'candidates':ranked}
 
 
@@ -13224,6 +13661,16 @@ def resolve_company_website(name):
         return known, f'Company name "{name}" was resolved to the verified official domain {host}. Related official sustainability/group sites may also be checked when coverage is limited.'
     results=_v66_company_search_results(name)
     ranked=sorted(((_v65_official_candidate_score(r,name),r) for r in results),key=lambda x:x[0],reverse=True)
+    multi=len(_v99_name_words(name))>=2
+    partial_search_url=''
+    if multi and ranked and ranked[0][0]>=70:
+        # v99.0: a strong hit that leaves out part of the name ("tmf.org" for "TMF Group") is only used when nothing better exists
+        covering=[x for x in ranked if x[0]>=70 and _v99_url_covers_name(x[1].get('url',''),name)]
+        if covering:
+            ranked=covering
+        else:
+            partial_search_url='https://'+(urlparse(ranked[0][1].get('url','')).hostname or '').lower()
+            ranked=[]
     if ranked and ranked[0][0]>=70:
         host=(urlparse(ranked[0][1].get('url','')).hostname or '').lower()
         search_url=f'https://{host}'
@@ -13288,24 +13735,24 @@ def resolve_company_website(name):
     # resolution -- a scan can hang here before the crawl budget is ever reached. Cap the whole
     # guessing loop to a fixed deadline and stop trying further candidates once it's spent,
     # using whatever validated so far.
-    domain_guess_deadline=time.time()+22
     validated=[]
-    for candidate_url in _v72_guess_domain_candidates(name):
-        if time.time()>=domain_guess_deadline:
-            break
-        result=_v72_validate_guessed_domain(candidate_url,name)
-        if result:
-            final_url,content_length=result
-            tld='.'+urlparse(final_url).hostname.rsplit('.',1)[-1].lower()
-            pref=_V72_TLD_PREFERENCE.get(tld,len(_V72_TLD_PREFERENCE))
-            validated.append((pref,-content_length,final_url))
+    for _cand,(final_url,content_length) in _v99_validate_many(_v72_guess_domain_candidates(name),name,22):
+        tld='.'+urlparse(final_url).hostname.rsplit('.',1)[-1].lower()
+        pref=_V72_TLD_PREFERENCE.get(tld,len(_V72_TLD_PREFERENCE))
+        validated.append((bool(multi and not _v99_url_covers_name(final_url,name)),pref,-content_length,final_url))
     if validated:
         validated.sort()
-        best_url=validated[0][2]
+        partial,best_url=validated[0][0],validated[0][3]
         host=(urlparse(best_url).hostname or '').lower()
         extra=f' ({len(validated)} domain(s) matched; the flagship/highest-content one was preferred.)' if len(validated)>1 else ''
+        if partial:
+            extra+=' WARNING: this domain matches only part of the name and may belong to another organisation.'
         return f'https://{host}', (f'Company name "{name}" was resolved to {host} by matching a guessed domain against its live '
                                      f'page content (no confident search-provider match was available).{extra} Verify the entity before relying on the result.')
+    if partial_search_url:
+        host=urlparse(partial_search_url).hostname or ''
+        return partial_search_url, (f'Company name "{name}" was resolved to {host}. WARNING: this domain matches only part of the name and may belong '
+                                    'to another organisation. Verify the entity before relying on the result.')
 
     # Last resort: an unverified best-guess domain. The scan still proceeds -- a clearly
     # flagged low-confidence guess is more useful than blocking the scan outright -- but the
@@ -13333,6 +13780,12 @@ def infer_company(url,text,company_name_hint=''):
         host=(urlparse(url).hostname or '').lower()
         label=_v64_root_label(host)
         base=_v65_strip_corporate_suffix(label) or _v64_compact(label)
+        full=_v64_compact(label)
+        if base!=full and full:
+            # v99.0: "baloise" ends in "se" but is one word; keep the whole name when the pages write it more often than the cut form
+            words=str(text or '').lower()
+            if len(re.findall(r'\b'+re.escape(full)+r'\b',words))>len(re.findall(r'\b'+re.escape(base)+r'\b',words)):
+                base=full
         display={'hm':'H&M','shein':'SHEIN'}.get(base,base.replace('-',' ').title()) if base else ''
         for k,p in PROFILES.items():
             if _v64_compact(k) and _v64_compact(k)==base:
@@ -13689,6 +14142,8 @@ def crawl_with_related_sites(original_url,overall_deadline=None,company_name_hin
     for candidate,pre_verified in candidates:
         if time.time()>=overall_deadline-2:
             break
+        if _v99_url_conflicts(candidate,_v99_pref()):
+            continue
         try:
             remaining_slots=max(2,min(4,CRAWL_TARGET_EXTRA_PAGES-max(0,len(all_pages)-1)))
             rt,rpages,rchunks=crawl(candidate,max_extra_pages=remaining_slots,deadline=overall_deadline,log=crawl_log,candidate_source='related_domain')
@@ -13749,8 +14204,9 @@ def crawl_with_related_sites(original_url,overall_deadline=None,company_name_hin
     # ~100% containment against a page that is just the bare shell.
     duplicate_content_info=None
     if len(all_pages)>=3:
-        _norm_chunks=[re.sub(r'\s+',' ',(_c or ''))[:4000].strip() for _c in all_chunks]
-        _eligible=[_c for _c in _norm_chunks if len(_c)>=200]
+        _full_chunks=[re.sub(r'\s+',' ',(_c or '')).strip() for _c in all_chunks]
+        _full_eligible=[_c for _c in _full_chunks if len(_c)>=200]
+        _eligible=[_c[:4000] for _c in _full_eligible]
         if len(_eligible)>=3:
             _n=len(_eligible)
             _parent=list(range(_n))
@@ -13768,6 +14224,12 @@ def crawl_with_related_sites(original_url,overall_deadline=None,company_name_hin
                     _matcher=difflib.SequenceMatcher(None,_shorter,_longer,autojunk=False)
                     _matched=sum(_block.size for _block in _matcher.get_matching_blocks())
                     if _shorter and _matched/len(_shorter)>=0.9:
+                        # v99.0: on long pages the first 4000 characters can be nothing but the menu (deloitte.com); compare the middle too
+                        _fa,_fb=_full_eligible[_i],_full_eligible[_j]
+                        if min(len(_fa),len(_fb))>8000:
+                            _ma,_mb=(_t[len(_t)//2-2000:len(_t)//2+2000] for _t in (_fa,_fb))
+                            if sum(_block.size for _block in difflib.SequenceMatcher(None,_ma,_mb,autojunk=False).get_matching_blocks())<0.9*len(_ma):
+                                continue
                         _dup_union(_i,_j)
             _cluster_sizes={}
             for _i in range(_n):

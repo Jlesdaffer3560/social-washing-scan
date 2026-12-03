@@ -1146,6 +1146,17 @@ def reliability_panel(data):
     return t
 
 
+def scope_panel(data):
+    """v99.0: market, language and audience of this scan, and what was left unassessed."""
+    notes = [clean_text(n) for n in (data.get("scope_notes") or []) if clean_text(n)]
+    if not notes:
+        return None
+    p = Paragraph('<b>SCOPE OF THIS SCAN</b><br/>' + '<br/>'.join(esc(n) for n in notes), ST["small_dark"])
+    t = Table([[p]], colWidths=[CONTENT_W])
+    t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), .6, GREY_300), ("LINEBEFORE", (0, 0), (0, 0), 3, NAVY), ("LEFTPADDING", (0, 0), (-1, -1), 8), ("RIGHTPADDING", (0, 0), (-1, -1), 8), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
+    return t
+
+
 def risk_driver_table(selected):
     """v93.61: this used to receive the FULL clusters list and always take clusters[:3] --
     the raw top-3 by group_priority, ignoring the dimension-balancing swap _build_once() can
@@ -1863,6 +1874,9 @@ def _build_once(data, additional_limit=2, external_limit=2, excerpt_chars=220, s
         rp_panel = reliability_panel(data)
         if rp_panel is not None:
             flow.append(rp_panel); flow.append(Spacer(1, 3.2*mm))
+        scope = scope_panel(data)
+        if scope is not None:
+            flow.append(scope); flow.append(Spacer(1, 3.2*mm))
         flow.append(section_title("Coverage and limitations"))
         flow.append(coverage_sources_methodology(data, source_limit)); flow.append(Spacer(1, 2.6*mm))
         ext_panel = external_panel(data, external_limit)
@@ -1937,6 +1951,9 @@ def _build_once(data, additional_limit=2, external_limit=2, excerpt_chars=220, s
         # can make the very conclusion above less certain, so the reader needs to see it
         # immediately, not after already having acted on the headline result.
         flow.append(rp); flow.append(Spacer(1, 3.2*mm))
+    scope = scope_panel(data)
+    if scope is not None:
+        flow.append(scope); flow.append(Spacer(1, 3.2*mm))
     flow.append(section_title("What needs attention"))
     # v93.37-v93.64: this sentence went through several rounds of disclosing exactly how
     # findings were grouped/selected and how many appear where (see git history for the prior
@@ -2007,10 +2024,6 @@ def _build_once(data, additional_limit=2, external_limit=2, excerpt_chars=220, s
     # short pointer stays there (see above); the full text lives here instead, as plain
     # full-width paragraphs rather than packed into the narrower METHODOLOGY card, which keeps
     # that card's own height predictable regardless of how long this text is.
-    flow.append(Spacer(1, 2.6*mm))
-    flow.append(section_title("How scores and findings are determined"))
-    flow.append(Paragraph(esc(_SCORE_WEIGHTING_METHODOLOGY_NOTE), ST["source"])); flow.append(Spacer(1, 1.6*mm))
-    flow.append(Paragraph(esc(_FINDING_SELECTION_METHODOLOGY_NOTE), ST["source"]))
 
     if include_inventory:
         # v93.34/v93.35: option 4 -- the narrative above only ever details the top 3 claim
@@ -2051,6 +2064,11 @@ def _build_once(data, additional_limit=2, external_limit=2, excerpt_chars=220, s
         # mapping here so a matching appendix row can point back to the right card.
         _ref_lookup = {claim_title(c["representative"]).lower(): n for n, c in enumerate(top_selected, 1)}
         flow += full_claim_inventory_table(data, max_rows=inventory_limit, ref_lookup=_ref_lookup)
+        # v99.0: here it follows the findings list instead of overflowing the context page
+        flow.append(Spacer(1, 3.6*mm))
+        flow.append(KeepTogether([section_title("How scores and findings are determined"),
+                                  Paragraph(esc(_SCORE_WEIGHTING_METHODOLOGY_NOTE), ST["source"]), Spacer(1, 1.6*mm),
+                                  Paragraph(esc(_FINDING_SELECTION_METHODOLOGY_NOTE), ST["source"])]))
     doc.build(flow, onFirstPage=draw_footer, onLaterPages=draw_footer)
     return buf.getvalue()
 

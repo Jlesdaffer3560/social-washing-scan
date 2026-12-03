@@ -4,7 +4,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v98_12_social_filters_less_strict'
+    assert app.APP_VERSION == 'hostable_v99_0_right_company_right_pages'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -3310,7 +3310,7 @@ def test_second_hop_links_do_not_jump_queue_ahead_of_better_first_hop_candidates
 
     def fake_fetch_html(url, timeout=7):
         html = ('<html><body><a href="/supplier-code">Supplier code</a>'
-                '<a href="/report">Report</a><a href="/impact">Impact</a></body></html>')
+                '<a href="/report">Report</a><a href="/annual">Annual</a></body></html>')
         return html, url
     fetch_order = []
     def fake_fetch_page_content(url, timeout=8):
@@ -3318,19 +3318,19 @@ def test_second_hop_links_do_not_jump_queue_ahead_of_better_first_hop_candidates
         content = ('Content for ' + url + '. ') * 15
         # /supplier-code discovers a weak second-hop link (only the lowest-weighted keyword,
         # 'governance', and no source-type score bonus) that must NOT outrank the still-queued
-        # better first-hop candidates "report" and "impact".
+        # better first-hop candidates "annual" and "report".
         links = ['/governance-weak'] if 'supplier-code' in url else []
         return (content, 'html', 'direct', links, url, url)
     monkeypatch.setattr(app, 'fetch_html', fake_fetch_html)
     monkeypatch.setattr(app, 'fetch_page_content', fake_fetch_page_content)
     app.crawl('https://example.com', max_extra_pages=10, deadline=None)
     urls = [u.rsplit('/', 1)[-1] for u in fetch_order]
-    assert urls == ['supplier-code', 'report', 'impact', 'governance-weak'], fetch_order
+    assert urls == ['supplier-code', 'annual', 'report', 'governance-weak'], fetch_order
 
     # sanity: a genuinely BETTER-scoring second-hop link must still be prioritised correctly
     # ahead of a worse still-queued first-hop candidate (no over-correction the other way)
     def fake_fetch_html2(url, timeout=7):
-        html = '<html><body><a href="/supplier-code">Supplier code</a><a href="/impact">Impact</a></body></html>'
+        html = '<html><body><a href="/supplier-code">Supplier code</a><a href="/annual">Annual</a></body></html>'
         return html, url
     fetch_order2 = []
     def fake_fetch_page_content2(url, timeout=8):
@@ -3342,7 +3342,7 @@ def test_second_hop_links_do_not_jump_queue_ahead_of_better_first_hop_candidates
     monkeypatch.setattr(app, 'fetch_page_content', fake_fetch_page_content2)
     app.crawl('https://example.com', max_extra_pages=10, deadline=None)
     urls2 = [u.rsplit('/', 1)[-1] for u in fetch_order2]
-    assert urls2 == ['supplier-code', 'sustainability-report', 'impact'], fetch_order2
+    assert urls2 == ['supplier-code', 'sustainability-report', 'annual'], fetch_order2
 
 
 def test_frontend_claim_sources_are_labelled_and_linked():
@@ -9938,3 +9938,182 @@ def test_v9812_a_table_of_contents_with_respect_and_our_in_it_is_still_a_table_o
     toc = ('Respect des règles et politiques internes Respect du droit de la concurrence Relation de confiance avec les clients Approvisionnement responsable '
            'et partenariats commerciaux Lutte contre le blanchiment Protection de nos données Respect des droits humains Nos engagements Notre culture.')
     assert _v9811_types(toc) == []
+
+
+# ---- v99.0: findings of the ESG consultant (TMF Group, Deloitte) ----------------------------------
+
+def _v99_green(text):
+    return [f for f in app.detect_green_claims(text) if not app.is_placeholder_finding(f['type'])]
+
+
+def test_v99_terms_of_art_are_not_environmental_claims():
+    for text in ['Our Sustainable Finance team advises banks and insurers.',
+                 'We support the United Nations Sustainable Development Goals.',
+                 'Wij werken rond duurzame ontwikkelingsdoelstellingen.',
+                 'Nous contribuons au developpement durable.']:
+        assert _v99_green(text) == [], (text, _v99_green(text))
+    # a product with such a name, and a second use of the word in the same sentence, are still judged
+    assert _v99_green('Open our sustainable finance account today.')
+    assert _v99_green('Our sustainable development team makes sustainable packaging for you.')
+
+
+def test_v99_german_is_reported_as_unsupported_and_dutch_french_english_are_not():
+    german = ('Wir unterstützen unsere Kunden bei der Transformation und sorgen für eine nachhaltige Zukunft der '
+              'Wirtschaft. Sustainable Finance ist für uns und für die Banken ein Thema.')
+    assert app._v99_unsupported_language(german) == 'German'
+    for text in ['We help our clients with the transition and we report on our own emissions every year.',
+                 'Wij helpen onze klanten met de omschakeling en wij rapporteren elk jaar over onze uitstoot.',
+                 'Nous aidons nos clients dans la transition et nous publions chaque année un rapport sur nos émissions.']:
+        assert app._v99_unsupported_language(text) == '', text
+    segments = [{'url': 'https://x.com/de/de', 'text': german * 3}, {'url': 'https://x.com/en', 'text': 'We make green products for you. ' * 20}]
+    assert app._v99_unsupported_pages(segments) == {'https://x.com/de/de': 'German'}
+    assert german not in app._v99_without_pages('A ' + german * 3 + ' B', segments, {'https://x.com/de/de'})
+
+
+def test_v99_own_announcement_is_not_an_external_concern_but_an_allegation_is():
+    for title in ['Deloitte Launches New Solution to Help Companies Avoid Greenwashing',
+                  'Deloitte launches AI-powered compliance tool to curb corporate greenwashing',
+                  '¿Adiós al greenwashing? Deloitte lanza una nueva herramienta']:
+        assert app._v99_is_own_announcement({'title': title}, 'Deloitte'), title
+    for title in ['Deloitte did not respond to allegation of greenwashing',
+                  'Deloitte fined after audit of green claims',
+                  'Deloitte launches new tool amid lawsuit over greenwashing',
+                  'Court rules Deloitte misled investors']:
+        assert not app._v99_is_own_announcement({'title': title}, 'Deloitte'), title
+
+
+def test_v99_advice_and_society_wording_gets_no_automatic_blacklist_rating():
+    def review(text, customers=''):
+        findings = app.detect_green_claims(text)
+        doubtful = app._v99_review_green_findings(findings, customers)
+        return doubtful, [f for f in findings if not app.is_placeholder_finding(f['type'])]
+    doubtful, findings = review('Advance your sustainable technology capabilities and grow.')
+    assert all(not f['blacklisted_practice_indicator'] for f in findings)
+    assert findings and all(f.get('needs_check') for f in findings) and doubtful == len(findings)
+    # a product claim stays firm, also when it addresses the reader
+    for text in ['We offer you sustainable products.', 'Our products are 100% sustainable and eco-friendly.']:
+        doubtful, findings = review(text)
+        assert doubtful == 0 and any(f['blacklisted_practice_indicator'] for f in findings), text
+    # business customers only: no automatic rating, and it says why
+    doubtful, findings = review('Our products are 100% sustainable and eco-friendly.', 'b2b')
+    assert findings and all(not f['blacklisted_practice_indicator'] for f in findings)
+    assert all(f['issue'].startswith('Business audience') for f in findings)
+    # a headline about the world's food system is to be checked, not an automatic hit
+    doubtful, findings = review('A global sustainable food system could feed millions of people.')
+    assert findings and doubtful == len(findings)
+
+
+def test_v99_the_domain_must_cover_the_whole_name():
+    assert 'tmf-group' in app._v72_guess_domain_bases('TMF Group')
+    assert any('www.tmf-group.com' in u for u in app._v72_guess_domain_candidates('TMF Group'))
+    assert app._v99_url_covers_name('https://www.tmf-group.com', 'TMF Group')
+    assert not app._v99_url_covers_name('https://www.tmf.org', 'TMF Group')
+    assert app._v99_url_covers_name('https://deloitte.com', 'Deloitte')
+    assert app._v99_url_covers_name('https://gaaschpack.eu', 'Gaasch Packaging')
+    assert app._v99_url_covers_name('https://www.colruyt.be', 'Colruyt NV')
+
+
+def test_v99_partial_name_match_asks_for_confirmation_and_ranks_below_the_full_name(monkeypatch):
+    monkeypatch.setattr(app, '_v66_company_search_results',
+                        lambda name: [{'url': 'https://www.tmf.org/', 'title': 'TMF Health Quality Institute', 'content': 'Health quality in Texas'}])
+    monkeypatch.setattr(app, '_v65_official_candidate_score', lambda r, name: 130)
+    monkeypatch.setattr(app, '_v72_validate_guessed_domain',
+                        lambda url, name: ('https://www.tmf-group.com/', 5000) if 'tmf-group.com' in url else None)
+    res = app.resolve_company_candidates('TMF Group')
+    assert res['confident'] is False
+    assert [c['host'] for c in res['candidates']][:2] == ['tmf-group.com', 'tmf.org']
+    assert res['candidates'][1]['reason'] == 'Matches only part of the name'
+    url, note = app.resolve_company_website('TMF Group')
+    assert url == 'https://www.tmf-group.com' and 'Verify the entity' in note
+
+
+def test_v99_own_impact_pages_come_before_news_and_services():
+    urls = ['https://www.tmf-group.com/en/news-insights/articles/esg-reporting',
+            'https://www.tmf-group.com/en/services/esg-services',
+            'https://www.tmf-group.com/en/about-us/our-impact/']
+    ranked = sorted(((u, 'linked') for u in urls), key=app._candidate_score)
+    assert ranked[0][0].endswith('/our-impact/'), ranked
+
+
+def test_v99_the_chosen_market_leaves_out_other_country_and_language_versions():
+    assert app._v99_url_locale('https://www.deloitte.com/be/en/about.html') == ('be', 'en')
+    assert app._v99_url_locale('https://www.deloitte.com/de/de/x.html') == ('de', 'de')
+    assert app._v99_url_locale('https://example.com/nl/duurzaamheid') == ('', 'nl')
+    assert app._v99_url_locale('https://example.com/en-gb/impact') == ('uk', 'en')
+    assert app._v99_url_locale('https://example.com/about/sustainability') == ('', '')
+    pref = app._v99_clean_options({'country': 'be', 'language': 'en', 'customers': 'nonsense'})
+    assert pref == {'country': 'be', 'language': 'en'}
+    assert app._v99_url_conflicts('https://www.deloitte.com/de/de/x.html', pref)
+    assert app._v99_url_conflicts('https://www.deloitte.com/ch/en/x.html', pref)
+    assert not app._v99_url_conflicts('https://www.deloitte.com/be/en/x.html', pref)
+    assert not app._v99_url_conflicts('https://www.deloitte.com/global/en/x.html', pref)
+    assert not app._v99_url_conflicts('https://www.deloitte.com/about/sustainability', pref)
+    assert not app._v99_url_conflicts('https://www.deloitte.com/ch/en/x.html', {})
+
+
+def test_v99_options_hold_for_one_scan_only(monkeypatch):
+    seen = {}
+    def fake(raw, company_number='', chosen_url=''):
+        seen['pref'] = dict(app._v99_pref())
+        return {}
+    monkeypatch.setattr(app, 'analyse_url_v27', fake)
+    app.analyse_url('example.com', scan_options={'country': 'be', 'customers': 'b2b'})
+    assert seen['pref'] == {'country': 'be', 'customers': 'b2b'}
+    assert app._v99_pref() == {}
+
+
+def test_v99_actions_are_numbered_without_gaps_and_nothing_found_needs_both_dimensions():
+    actions = app.build_green_social_actions([], [], {'audience': 'Mixed or unclear audience', 'group': 'mixed'}, 'Acme')
+    assert [a['priority'] for a in actions] == [f'Priority {i}' for i in range(1, len(actions) + 1)]
+    findings = app.detect_green_claims('Our products are eco-friendly.')
+    actions = app.build_green_social_actions(findings, [], app._v99_business_audience(), 'Acme')
+    assert [a['priority'] for a in actions] == [f'Priority {i}' for i in range(1, len(actions) + 1)]
+    assert 'business customers' in actions[0]['title']
+
+
+def test_v99_lower_case_name_is_written_as_on_the_site():
+    assert app._v99_display_name('deloitte', 'Work at Deloitte. Deloitte is a network. www.deloitte.com') == 'Deloitte'
+    assert app._v99_display_name('tmf group', 'nothing here') == 'Tmf Group'
+    assert app._v99_display_name('H&M', 'x') == 'H&M'
+
+
+def test_v99_not_rated_result_shows_no_score_text():
+    result = {'company': {'company': 'Acme'}, 'why_score': {'global': 'Global score is 12/100', 'green': '12/100', 'social': '0/100'},
+              'score_driver_details': {'green': {'summary': 'Green risk is 12/100', 'key_drivers': ['x']}},
+              'report': {'summary': 'x 12/100'}, 'assessment_summary_specific': 'x 12/100'}
+    out = app._v99_not_rated(result, 'too little could be read.')
+    assert '/100' not in str(out) and 'Acme' in out['assessment_summary_specific']
+
+
+def test_v99_a_name_ending_in_a_legal_form_is_not_cut():
+    assert app.infer_company('https://www.baloise.be', 'Baloise insurance. At Baloise we care.')['company'] == 'Baloise'
+
+
+def test_v99_the_www_address_is_tried_when_the_bare_domain_refuses_the_connection():
+    error = ValueError('a connection error occurred ([SSL: TLSV1_ALERT_INTERNAL_ERROR] tlsv1 alert internal error).')
+    assert app._v99_www_variant('https://tmf-group.com', error) == 'https://www.tmf-group.com'
+    assert app._v99_www_variant('https://example.co.uk', error) == 'https://www.example.co.uk'
+    assert app._v99_www_variant('https://www.tmf-group.com', error) == ''
+    assert app._v99_www_variant('https://shop.example.com', error) == ''
+    assert app._v99_www_variant('https://tmf-group.com', ValueError('the website returned HTTP 403.')) == ''
+
+
+def test_v99_of_two_domains_with_the_whole_name_the_com_domain_is_offered_first(monkeypatch):
+    monkeypatch.setattr(app, '_v66_company_search_results', lambda name: [])
+    monkeypatch.setattr(app, '_v72_validate_guessed_domain',
+                        lambda url, name: (url, 100) if url in ('https://www.tmfgroup.co', 'https://www.tmf-group.com') else None)
+    assert [c['host'] for c in app.resolve_company_candidates('TMF Group')['candidates']] == ['tmf-group.com', 'tmfgroup.co']
+
+
+def test_v99_inclusion_and_exclusion_in_a_table_is_no_diversity_claim():
+    assert _v9811_types('Our report explains the rationale for inclusion/exclusion of the categories for our employees.') == []
+    assert app._v99_only_table_wording('the inclusion criteria for suppliers', 'inclusion')
+    assert not app._v99_only_table_wording('we champion inclusion and publish inclusion criteria with inclusion at heart', 'inclusion')
+
+
+def test_v99_when_every_green_hit_is_doubtful_the_first_action_is_to_check_it():
+    findings = app.detect_green_claims('Advance your sustainable technology capabilities and grow.')
+    app._v99_review_green_findings(findings)
+    actions = app.build_green_social_actions(findings, [], {'audience': 'Mixed or unclear audience', 'group': 'mixed'}, 'Acme')
+    assert 'Check the marked green wording by hand' in [a['title'] for a in actions]
+    assert all('EmpCo risk:' not in f['issue'] for f in findings)
