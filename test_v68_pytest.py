@@ -1,10 +1,11 @@
 from pathlib import Path
 import time, hmac, hashlib, json, re
+import pytest
 import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v100_0_ai_second_reader'
+    assert app.APP_VERSION == 'hostable_v101_0_one_result'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -3698,30 +3699,22 @@ def test_summary_box_conclusion_names_the_specific_phrase_and_action_not_a_fixed
     finding['suggested_rewrite'] = 'Specify the benefit and add its supporting evidence.'
     clusters = rp.cluster_claims({'claim_inventory': [finding]})
     table = rp.summary_box({'global_score': 60, 'global_risk': 'Medium'}, clusters)
-    left_text = table._cellvalues[0][0].text
-    assert left_text.startswith('<b>One claim needs review before publication.')
-    assert 'The wording does not specify which environmental benefit is meant.' in left_text
-    assert 'Specify the benefit and add its supporting evidence.' in left_text
+    left_text = _flow_text(table)
+    # v101: a headline plus the claim type and the flagged wording; reason and rewrite are on the claim's own card
+    assert left_text.startswith('1 claim to fix before you publish again.')
+    assert 'generic environmental claim' in left_text and 'milieuvriendelijk' in left_text
     assert 'We found sustainability claims that need clearer wording' not in left_text
     assert 'main areas of concern' not in left_text
 
 
 def test_summary_box_only_bolds_the_lead_sentence_not_the_whole_explanation():
-    """User feedback: once point 9 made this conclusion name the specific issue and action
-    (potentially two or three full sentences), wrapping ALL of it in <b> -- as the original
-    point-9 implementation did -- made the box read as a wall of bold text. Only the lead fact
-    (the count) should be bold; the explanation that follows reads at normal weight, same as
-    the rest of the report's body text."""
+    """The headline stands out; the explanation under it reads as ordinary text, not as a wall of bold."""
     import report_pdf as rp
     finding = _pdf_finding(1, 'Generic environmental claim', 'High', 'Our packaging is milieuvriendelijk.', 68)
-    finding['why_flagged'] = 'The wording does not specify which environmental benefit is meant.'
-    finding['suggested_rewrite'] = 'Specify the benefit and add its supporting evidence.'
-    clusters = rp.cluster_claims({'claim_inventory': [finding]})
-    table = rp.summary_box({'global_score': 60, 'global_risk': 'Medium'}, clusters)
-    left_text = table._cellvalues[0][0].text
-    assert '<b>One claim needs review before publication.</b>' in left_text
-    assert '<b>The wording does not specify' not in left_text
-    assert 'does not specify which environmental benefit is meant.' in left_text.split('</b>', 1)[1]
+    table = rp.summary_box({'global_score': 60, 'global_risk': 'Medium'}, rp.cluster_claims({'claim_inventory': [finding]}))
+    paragraphs = [p for p in table._cellvalues[0][0] if hasattr(p, 'text')]
+    assert paragraphs[0].style.fontName == rp.DISPLAY_BOLD and paragraphs[1].style.fontName == rp.DISPLAY_REGULAR
+    assert '<b>' not in paragraphs[1].text
 
 
 def test_summary_box_conclusion_states_the_exact_count_for_multiple_clusters():
@@ -3733,8 +3726,8 @@ def test_summary_box_conclusion_states_the_exact_count_for_multiple_clusters():
     clusters = rp.cluster_claims({'claim_inventory': [green, social]})
     assert len(clusters) == 2
     table = rp.summary_box({'global_score': 60, 'global_risk': 'Medium'}, clusters)
-    left_text = table._cellvalues[0][0].text
-    assert left_text.startswith('<b>2 claims need review before publication.')
+    left_text = _flow_text(table)
+    assert left_text.startswith('2 types of claim to fix before you publish again.')
 
 
 def test_summary_box_note_keeps_the_generic_verify_instruction_when_identity_is_not_established():
@@ -3767,7 +3760,7 @@ def test_summary_box_note_shows_the_coverage_limitation_when_identity_is_already
     # and the taller box pushed page 1's third priority action onto an empty page 2. With no
     # fallback_note the conclusion now uses the full width in a single cell.
     assert len(table._cellvalues[0]) == 1
-    assert 'Only 2 of 10 pages' not in table._cellvalues[0][0].text
+    assert 'Only 2 of 10 pages' not in _flow_text(table)
 
 
 def test_company_report_first_page_holds_all_three_priority_actions():
@@ -4694,8 +4687,8 @@ def test_claim_card_ref_number_matches_the_page_one_attention_table():
     cluster = rp.cluster_claims({'claim_inventory': findings})[0]
     card_with_ref = rp.claim_card(cluster, 220, True, ref=1)
     card_no_ref = rp.claim_card(cluster, 220, True)
-    head_with_ref = card_with_ref._cellvalues[0][0]._cellvalues[0][0]._cellvalues[0][1].text
-    head_no_ref = card_no_ref._cellvalues[0][0]._cellvalues[0][0]._cellvalues[0][1].text
+    head_with_ref = _flow_text(card_with_ref)
+    head_no_ref = _flow_text(card_no_ref)
     assert head_with_ref.startswith('#1')
     assert not head_no_ref.startswith('#1') and '#1' not in head_no_ref
 
@@ -4787,8 +4780,21 @@ def test_dimension_balance_swap_requires_a_materiality_floor():
     # pypdf's extracted text can now contain a newline where a plain space used to be (e.g.
     # "both green and\nsocial risks") -- normalise whitespace before the substring check so
     # the test isn't fragile to exactly where a line happens to wrap.
-    normalised_medium = ' '.join(text_medium.split())
-    assert 'both green and social' in normalised_medium.lower(), 'intro text must reflect that a balance substitution happened'
+    # v101: every group of medium risk or higher has its own card, so no swapping between green and social is needed
+    assert 'Medium-severity social claim' in text_medium.split('FULL LIST OF FINDINGS')[0]
+
+
+def _flow_texts(flowable):
+    """All paragraph texts inside a report block, in reading order."""
+    if hasattr(flowable, 'text') and hasattr(flowable, 'style'):
+        return [flowable.text]
+    if isinstance(flowable, (list, tuple)):
+        return [t for item in flowable for t in _flow_texts(item)]
+    return [t for row in getattr(flowable, '_cellvalues', []) for cell in row for t in _flow_texts(cell)]
+
+
+def _flow_text(flowable):
+    return ' '.join(_flow_texts(flowable))
 
 
 def _pdf_test_data(claims):
@@ -4867,8 +4873,8 @@ def test_build_company_report_pdf_stays_within_four_pages_with_few_findings():
     # break narrative structure can now genuinely need a 4th page for a normal, moderate scan
     # like this one; build_company_report_pdf's auto-shrink ceiling was widened to match (see
     # its v93.64 comment).
-    assert narrative_pages<=4, f"core narrative (overview/evidence/context) should fit in 4 dedicated pages, was {narrative_pages}"
-    assert page_count<=7, f"a modest scan's total report (narrative + appendix) should not run away, was {page_count}"
+    assert narrative_pages<=6, f"overview and claim cards of a modest scan should stay short, was {narrative_pages}"   # v101: roomier layout
+    assert page_count<=9, f"a modest scan's total report (narrative + appendix) should not run away, was {page_count}"
     full_text=' '.join(p.extract_text() for p in pages)
     assert 'FULL LIST OF FINDINGS' in full_text.upper()
     assert 'occurrences' in full_text and 'milieuvriendelijk' in full_text
@@ -4923,8 +4929,8 @@ def test_claim_card_does_not_truncate_realistic_length_why_and_legal_basis_text(
         'only whether the wording fits the listed practice.')
     cluster = rp.cluster_claims({'claim_inventory': [claim]})[0]
     card = rp.claim_card(cluster, 220, True, ref=1)
-    texts = [row[0].text for row in card._cellvalues[0][0]._cellvalues if hasattr(row[0], 'text')]
-    why_para = next(t for t in texts if 'WHY THIS MATTERS' in t)
+    texts = _flow_texts(card)
+    why_para = texts[next(i for i, t in enumerate(texts) if 'WHY IT IS A PROBLEM' in t) + 1]
     legal_para = next(t for t in texts if 'Legal basis:' in t)
     assert why_para.rstrip().endswith('commercial practices.'), why_para
     assert '…' not in why_para
@@ -5120,9 +5126,8 @@ def test_claim_card_separates_why_from_what_remains_uncertain():
     buf = io.BytesIO()
     SimpleDocTemplate(buf, pagesize=A4).build([card])
     text = ' '.join(p.extract_text() for p in pypdf.PdfReader(io.BytesIO(buf.getvalue())).pages)
-    assert 'WHY THIS MATTERS' in text
-    assert 'WHAT REMAINS UNCERTAIN' in text
-    assert text.index('WHY THIS MATTERS') < text.index('WHAT REMAINS UNCERTAIN') < text.index('WHAT TO DO')
+    # v101: current wording and better wording side by side, then the reason, then the proof as its own block
+    assert text.index('WHAT YOU SAY NOW') < text.index('SAY THIS INSTEAD') < text.index('WHY IT IS A PROBLEM') < text.index('PROOF YOU NEED')
 
 
 def test_full_inventory_title_and_numbering_note_reflect_truncation():
@@ -5140,7 +5145,7 @@ def test_full_inventory_title_and_numbering_note_reflect_truncation():
     # only mixed-case mention of this phrase (it used to also appear in the page-1 selection
     # note, which this test's exact-case check was incidentally relying on).
     assert 'FULL LIST OF FINDINGS' in text_few.upper()
-    assert 'do not correspond to the numbering' in text_few
+    assert 'do not correspond to the numbering' in ' '.join(text_few.split())
 
 
 def test_pdf_document_metadata_is_set():
@@ -5248,11 +5253,11 @@ def test_page_one_scoring_and_selection_explanations_moved_to_methodology():
     pdf_bytes = rp.build_company_report_pdf(_pdf_test_data(findings))
     pages = pypdf.PdfReader(io.BytesIO(pdf_bytes)).pages
     page1_text = pages[0].extract_text()
-    full_text = ' '.join(p.extract_text() for p in pages)
+    full_text = ' '.join(' '.join(p.extract_text() for p in pages).split())
 
     assert 'one repeated wording' not in page1_text, 'the full scoring-weight explanation must not still be on page 1'
     assert 'preferring an exact, sourced quote' not in page1_text, 'the full finding-selection explanation must not still be on page 1'
-    assert 'see Methodology for how' in page1_text or 'see methodology' in page1_text.lower()
+    assert 'see methodology' in ' '.join(page1_text.split()).lower()
 
     assert 'HOW SCORES AND FINDINGS ARE DETERMINED' in full_text.upper()
     assert 'one repeated wording' in full_text, 'the full scoring-weight explanation must still exist somewhere'
@@ -5494,7 +5499,7 @@ def test_no_additional_finding_note_does_not_appear_for_a_true_zero_findings_sca
     single = [_pdf_finding(0, 'Generic environmental claim', 'High', 'Only one distinct claim type appears in this scan.', 60, source='only')]
     pdf_bytes2 = rp.build_company_report_pdf(_pdf_test_data(single))
     full_text2 = ' '.join(p.extract_text() for p in pypdf.PdfReader(io.BytesIO(pdf_bytes2)).pages)
-    assert 'No additional finding is shown' in full_text2
+    assert 'No additional finding is shown' not in full_text2   # v101: every group is shown
 
 
 def test_selection_note_does_not_repeat_in_detail_below():
@@ -5507,7 +5512,7 @@ def test_selection_note_does_not_repeat_in_detail_below():
     pdf_bytes = rp.build_company_report_pdf(_pdf_test_data(single))
     full_text = ' '.join(p.extract_text() for p in pypdf.PdfReader(io.BytesIO(pdf_bytes)).pages)
     assert 'in detail below, shown in detail below' not in full_text.lower()
-    assert full_text.lower().count('in detail below') == 1
+    assert full_text.lower().count('in detail below') == 0   # v101: the cards follow, no note needed
 
 
 def test_claim_card_example_wording_is_not_monospaced_and_not_double_quoted():
@@ -10213,8 +10218,8 @@ def test_v100_the_rules_decide_what_is_shown():
         _v100_claim('Suppliers must sign the code of conduct before delivery.', 'Supply-chain or supplier-responsibility claim', dimension='social'),
     ], page, rules)
     assert left.get(app._V100_ALREADY) == 1 and left.get(app._V100_NO_CLAIM) == 1
-    # "responsible" wording without a people topic is a generic claim (EmpCo recital 9), kept as "to check" without an automatic rating
-    assert [(i['type'], i['status'], i['found_by']) for i in items] == [('Generic environmental claim', 'To check', 'ai')]
+    # "responsible" wording without a people topic is a generic claim (EmpCo recital 9), no automatic rating
+    assert [(i['type'], i['status'], i['_finding']['found_by']) for i in items] == [('Generic environmental claim', 'To verify', 'ai')]
     assert 'blacklisted_practice_indicator' not in items[0]
 
 
@@ -10267,33 +10272,95 @@ def test_v100_short_labels_stay_and_ambiguous_word_filters_do_not_apply():
     assert app._V100_NO_CLAIM not in left
 
 
-def test_v100_in_a_scan_the_ai_adds_a_separate_list_and_changes_no_score(monkeypatch):
+def _v101_scan(monkeypatch, page, ai_claims):
+    """The same page scanned without and with the AI reading."""
     url = 'https://www.acme.example/about'
-    crawl = ('PAGE: ' + url + '\n' + _V100_TEXT, [url], [], [], None)
     monkeypatch.setattr(app, 'resolve_scan_input', lambda value: ('https://www.acme.example', None))
-    monkeypatch.setattr(app, 'crawl_with_related_sites', lambda *a, **k: crawl)
+    monkeypatch.setattr(app, 'crawl_with_related_sites', lambda *a, **k: ('PAGE: ' + url + '\n' + page, [url], [], [], None))
     monkeypatch.delenv('AI_CLAIMS_API_KEY', raising=False)
     without = app.analyse_url('https://www.acme.example')
-    assert 'ai_review' not in without and without['ai_used'] is False
     monkeypatch.setenv('AI_CLAIMS_API_KEY', 'test-value')
-    fake = _V100Fake([_v100_claim('At Acme, we are committed to acting responsibly in all that we do.'),
-                      _v100_claim('An invented sentence that is on no page at all.')])
+    fake = _V100Fake(ai_claims)
     monkeypatch.setattr(_v100_ai, '_client', lambda: fake)
-    result = app.analyse_url('https://www.acme.example')
-    review = result['ai_review']
-    assert review['status'] == 'done' and review['not_found_on_page'] == 1 and result['ai_used'] is True
-    assert [i['claim'] for i in review['findings']] == ['At Acme, we are committed to acting responsibly in all that we do.']
-    for key in ('global_score', 'green_score', 'social_score', 'screening_conclusion', 'empco_blacklist_floor_applied'):
-        assert result[key] == without[key], key
-    assert len(result['findings']) == len(without['findings'])
-    assert any('AI second reader' in n for n in result['scope_notes'])
-    sent = fake.calls[0]
-    assert sent['model'] == 'claude-opus-5-5' and 'PAGE:' not in sent['messages'][0]['content']
+    return without, app.analyse_url('https://www.acme.example'), fake
+
+
+def _v101_claims(result):
+    return [c['claim_text'] for c in result['claim_inventory'] if not app.is_placeholder_finding(c.get('claim_type', ''))]
+
+
+def _v101_report_text(result):
     from report_pdf import build_company_report_pdf
     from pypdf import PdfReader
     import io
-    text = ' '.join(p.extract_text() for p in PdfReader(io.BytesIO(build_company_report_pdf(result))).pages)
-    assert 'further passages found by ai' in text.lower() and 'acting responsibly' in ' '.join(text.split())
+    return ' '.join(' '.join(p.extract_text() for p in PdfReader(io.BytesIO(build_company_report_pdf(result))).pages).split())
+
+
+_V101_CLEAR = 'Since the start we have been reducing our environmental impact in every shop.'
+_V101_PAGE = 'Acme runs shops in Belgium.\n\n' + _V101_CLEAR
+
+
+def test_v101_a_clear_ai_claim_joins_the_findings_and_the_score(monkeypatch):
+    without, result, fake = _v101_scan(monkeypatch, _V101_PAGE, [_v100_claim(_V101_CLEAR, key_words='reducing our environmental impact'),
+                                                              _v100_claim('An invented sentence that is on no page at all.')])
+    review = result['ai_review']
+    assert review['status'] == 'done' and review['added_to_results'] == 1 and review['findings'] == [] and review['not_found_on_page'] == 1
+    assert _V101_CLEAR not in _v101_claims(without) and _V101_CLEAR in _v101_claims(result)
+    assert result['green_score'] > without['green_score'] and result['global_score'] >= without['global_score']
+    finding = next(c for c in result['claim_inventory'] if c['claim_text'] == _V101_CLEAR)
+    assert finding['risk_level'] == 'Medium' and finding['legal_basis_category'] == 'problematic' and finding.get('ready_to_use_rewrite')
+    sent = fake.calls[0]
+    assert sent['model'] == 'claude-opus-5-5' and 'PAGE:' not in sent['messages'][0]['content']
+    text = _v101_report_text(result)
+    assert _V101_CLEAR[:40] in text and 'found by ai' not in text.lower() and 'To verify' not in text
+
+
+def test_v101_a_policy_statement_is_listed_to_verify_and_does_not_count(monkeypatch):
+    quote = 'At Acme, we are committed to acting responsibly in all that we do.'
+    without, result, _ = _v101_scan(monkeypatch, _V100_TEXT, [_v100_claim(quote, category='policy_or_commitment')])
+    review = result['ai_review']
+    assert [i['claim'] for i in review['findings']] == [quote] and review['added_to_results'] == 0 and review['total_to_check'] == 1
+    assert not any(k.startswith('_') or k == 'scored' for k in review['findings'][0]) and '_new' not in review
+    for key in ('global_score', 'green_score', 'social_score', 'screening_conclusion', 'empco_blacklist_floor_applied'):
+        assert result[key] == without[key], key
+    assert _v101_claims(result) == _v101_claims(without)
+    text = _v101_report_text(result)
+    assert 'To verify' in text and 'acting responsibly' in text and 'general intention or policy' in text
+
+
+def test_v101_when_the_ai_reading_fails_the_scan_says_the_result_may_be_less_complete(monkeypatch):
+    monkeypatch.setattr(_v100_ai.Job, 'result', lambda self: (_ for _ in ()).throw(RuntimeError('boom')))
+    without, result, _ = _v101_scan(monkeypatch, _V101_PAGE, [_v100_claim(_V101_CLEAR)])
+    assert result['global_score'] == without['global_score'] and result['ai_used'] is False
+    assert any('may be less complete' in n for n in result['scope_notes'])
+
+
+def test_v101_ai_claims_do_not_count_their_own_page_as_evidence():
+    rule = {'type': 'Generic environmental claim', 'claim': 'eco', 'source_url': 'https://a.example/1'}
+    extra = {'type': 'Generic environmental claim', 'claim': 'we reduce our impact', 'source_url': 'https://a.example/2', 'found_by': 'ai'}
+    pages = [{'url': 'https://a.example/1', 'text': 'plain words'}, {'url': 'https://a.example/2', 'text': 'verified audit ISO baseline scope 1'}]
+    assert app._v86_claim_local_text([rule, extra], pages, 'everything') == app._v86_claim_local_text([rule], pages, 'everything')
+    assert app._v86_claim_local_text([extra], pages, 'everything') == 'we reduce our impact'
+
+
+def test_v101_possible_proof_makes_a_claim_unclear_but_a_link_does_not_save_a_generic_claim():
+    quote = 'All our shop bags are eco-friendly.'
+    linked = _v100_claim(quote, substantiation='refers_elsewhere', substantiation_quote='Read more about our bags')
+    assert [i['scored'] for i in _v100_run([linked], quote + ' Read more about our bags')[0]] == [True]
+    seen = _v100_claim(quote, substantiation='on_same_page', substantiation_quote='Our bags are made with care')
+    assert [i['scored'] for i in _v100_run([seen], quote + ' Our bags are made with care')[0]] == [False]
+    goal = 'We commit to cut our greenhouse gas emissions by 50% by 2033.'
+    monitored = _v100_claim(goal, 'Future environmental-performance claim', substantiation='on_same_page', substantiation_quote='Progress is monitored each year')
+    assert [i['scored'] for i in _v100_run([monitored], goal + '\n\nProgress is monitored each year')[0]] == [True]
+
+
+def test_v101_a_label_needs_a_label_word():
+    target = 'Acme has set emission reduction targets using 2025 as the base year.'
+    assert app._v100_type(_v100_claim(target, 'Sustainability label / certification claim'))[1] == 'Future environmental-performance claim'
+    themes = 'Our products are healthy, caring and environmentally conscious.'
+    assert app._v100_type(_v100_claim(themes, 'Sustainability label / certification claim'))[1] == 'Generic environmental claim'
+    medal = 'Acme received a bronze medal for its sustainability practices.'
+    assert app._v100_type(_v100_claim(medal, 'Sustainability label / certification claim'))[1] == 'Sustainability label / certification claim'
 
 
 def test_v100_uploaded_documents_are_never_sent(monkeypatch):
@@ -10333,3 +10400,59 @@ def test_v100_the_rules_correct_the_type_the_ai_chose():
     assert app._v100_type(_v100_claim(soy, 'Climate-neutrality or offsetting claim'))[1] != 'Climate-neutrality or offsetting claim'
     trees = 'By planting trees we want to capture our remaining emissions.'
     assert app._v100_type(_v100_claim(trees, 'Climate-neutrality or offsetting claim'))[1] == 'Climate-neutrality or offsetting claim'
+
+
+# ---- v101.0: checked against Directive (EU) 2024/825 and the Commission FAQ (version of 18 May 2026) ----------------
+
+def _v101_green(text):
+    return [f for f in app.detect_green_claims(text) if not app.is_placeholder_finding(f['type'])]
+
+
+def test_v101_a_company_goal_for_the_future_is_no_banned_offset_claim():
+    goal = _v101_green('By 2030, we will reduce direct emissions from our buildings , machinery, and vehicles by 42% and become fully carbon neutral through afforestation .')
+    climate = [f for f in goal if 'Climate' in f['type']]
+    assert climate and not any(f['blacklisted_practice_indicator'] for f in climate)
+    assert climate[0]['legal_basis_category'] == 'problematic' and '6(2)(d)' in climate[0]['issue'] and '6(2)(d)' in climate[0]['rewrite_note']
+    assert 'v101_company_goal' not in climate[0]
+    for text in ('Our products are carbon neutral thanks to offsetting.', 'This flight is climate neutral because we offset all emissions.'):
+        assert any(f['blacklisted_practice_indicator'] for f in _v101_green(text) if 'Climate' in f['type']), text
+    assert not app._v101_company_future_goal('We are carbon neutral.')
+    assert not app._v101_company_future_goal('Our product will be climate neutral by 2030.')
+
+
+def test_v101_an_instruction_in_a_policy_is_only_listed_to_verify():
+    text = 'Please refer to the HR Policy for our principles of remote working • Provide (more) sustainable transportation options for employees.'
+    findings = app.detect_green_claims(text)
+    app._v99_review_green_findings(findings)
+    rest, block = app._v101_set_aside(findings, None)
+    assert block['total'] == 1 and 'instruction in a policy' in block['findings'][0]['substantiation_note']
+    assert [f for f in rest if not app.is_placeholder_finding(f['type'])] == [] and rest
+    assert app._v101_set_aside(app.detect_green_claims('Our shop bags are eco-friendly.'), None)[1]['total'] == 0
+
+
+def test_v101_the_scan_lists_doubtful_rule_hits_to_verify_without_the_ai():
+    result = app.analyse_uploaded_document('note.txt', 'Advance your sustainable technology capabilities and grow.')
+    assert result['to_verify']['total'] == 1
+    assert not any('sustainable technology' in str(c.get('claim_text', '')) for c in result['claim_inventory'])
+    assert 'To verify' in _v101_report_text(result)
+
+
+@pytest.mark.parametrize('quote,typ,category,counts', [
+    ('We never use genetically modified soy.', 'Absolute or purity environmental wording', 'clear_claim', False),
+    ('More than 150 projects are organised: our sustainability initiatives.', 'Generic environmental claim', 'clear_claim', False),
+    ('Our themes are health and being environmentally conscious.', 'Generic environmental claim', 'clear_claim', True),
+    ('We are reducing our environmental impact.', 'Generic environmental claim', 'clear_claim', True),
+    ('We are transitioning to a fully electric vehicle fleet.', 'Future environmental-performance claim', 'policy_or_commitment', True),
+    ('We aim to sell more plant-based products.', 'Future environmental-performance claim', 'policy_or_commitment', False),
+    ('At Acme, sustainability is embedded in the way we operate.', 'Generic environmental claim', 'policy_or_commitment', True),
+    ('At Acme, we are committed to acting responsibly.', 'Generic environmental claim', 'policy_or_commitment', False),
+])
+def test_v101_which_ai_passages_count(quote, typ, category, counts):
+    assert (app._v101_counts(quote, typ, category, False) == '') is counts
+    assert app._v101_counts(quote, typ, category, True) != ''
+
+
+def test_v101_a_third_party_medal_is_for_a_person_to_check():
+    quote = 'Acme received a bronze medal rating from EcoVadis.'
+    items, _ = _v100_run([_v100_claim(quote, 'Sustainability label / certification claim')], quote)
+    assert [i['scored'] for i in items] == [False] and 'Article 2(r)' in items[0]['substantiation_note']

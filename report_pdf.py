@@ -1,4 +1,4 @@
-"""Readable native Durably company claim-risk report (v93).
+"""Readable native Durably company claim-risk report (v101: see the layout block below).
 
 v93.73 visual identity -- "Signal": replaces v93.72's "The Ledger" after direct user feedback
 that its muted sage/ink palette read as "grey and dull" and that text throughout felt too
@@ -40,7 +40,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
-    Flowable, KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle,
+    CondPageBreak, Flowable, KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle,
 )
 
 PAGE_W, PAGE_H = A4
@@ -376,10 +376,9 @@ _SCORE_WEIGHTING_METHODOLOGY_NOTE = (
     "pattern cannot dominate it. The same quoted passage can appear under more than one claim category when it "
     "raises more than one distinct issue — this is not double-counted evidence of a single wording problem.")
 _FINDING_SELECTION_METHODOLOGY_NOTE = (
-    "Similar claims are grouped together; the highest-priority groups are shown in detail on page 1/2, each with "
-    "the clearest example found — the most serious occurrence, preferring an exact, sourced quote when there's a "
-    "choice. Every other retained finding still appears, with a short excerpt and its source, in the full list of "
-    "findings at the end of this report.")
+    "Similar claims are grouped together. Every group of medium risk or higher is shown in detail with the clearest example found — the most "
+    "serious occurrence, preferring an exact, sourced quote when there's a choice. Every retained finding also appears, with a short excerpt and "
+    "its source, in the full list of findings.")
 
 
 def score_relationship_text(data, max_chars=320):
@@ -970,18 +969,6 @@ def inventory_source_label(item, max_chars=72):
         label=f"{label} - {status}"
     return bounded_text(label,max_chars)
 
-def header_block(data, subtitle):
-    meta = metadata(data)
-    left = [Paragraph("DURABLY SUSTAINABILITY CLAIMS RISK SCAN", ST["brand"]), Spacer(1, 1.6 * mm), Paragraph(esc(company_name(data)), ST["title"]), Paragraph(esc(subtitle), ST["subtitle"])]
-    right = [Paragraph("REVIEWED SOURCE", ST["meta_b"]), Paragraph(esc(bounded_text(meta["source"], 70)), ST["meta"]), Paragraph(f'{esc(meta["date"])} · {esc(meta["assessment"])}', ST["meta"]), Paragraph(esc(meta["coverage"]), ST["meta"]), Paragraph(f'Confidence: <b>{esc(meta["confidence"])}</b>', ST["meta"])]
-    t = Table([[left, right]], colWidths=[CONTENT_W * .64, CONTENT_W * .36])
-    t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LINEBELOW", (0, 0), (-1, -1), 1.2, NAVY), ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 7)]))
-    return [t, Spacer(1, 3 * mm)]
-
-
-def section_title(text):
-    return Paragraph(esc(text.upper()), ST["section"])
-
 
 def _pluralize_claim_area(label):
     """claim_title() returns a claim-TYPE name in its singular catalog form (e.g. "Generic
@@ -1012,261 +999,6 @@ def _joined_areas(types):
     if len(types) == 2:
         return f"{types[0]} and {types[1]}"
     return ", ".join(types[:-1]) + f" and {types[-1]}"
-
-
-def summary_box(data, clusters):
-    # v93.40: lead with a short, plain-language conclusion an executive reader can act on in
-    # the time it takes to read three sentences, per explicit user/reviewer feedback -- the
-    # score used to come first, which foregrounds a number ("74/100") ahead of what it means.
-    # The score is still shown, but as a supporting line under the conclusion, not the opener.
-    # External code review, point 9: that conclusion used to be one fixed sentence ("We found
-    # sustainability claims that need clearer wording or stronger evidence...") that read
-    # almost the same on every scan with at least one finding -- "past op vrijwel elk
-    # resultaat" (fits almost any result). Name the actual count, the specific flagged phrase
-    # and why it's flagged (claim.get("why_flagged"), already scan-specific -- see why_text()),
-    # and the concrete first action (rewrite_text()), instead of a generic area-of-concern list.
-    global_score = data.get("global_score", data.get("overall_score", "—"))
-    global_risk = data.get("global_risk", data.get("overall_risk", "Not assessed"))
-    inconclusive = bool(data.get("result_inconclusive"))
-    if clusters:
-        top = clusters[0]["representative"]
-        count_word = "One claim needs" if len(clusters) == 1 else f"{len(clusters)} claims need"
-        lead = f"{count_word} review before publication."
-        # Same budgets as claim_card()'s material WHY THIS MATTERS/WHAT TO DO text, so the
-        # conclusion and the detail card below never disagree on where a sentence gets cut.
-        detail = f"{why_text(top, 300)} {rewrite_text(top, 200)}"
-    else:
-        lead = "We did not find a sustainability claim that needs clearer wording or stronger evidence, based on the material reviewed."
-        detail = ""
-    ai_count = (data.get("ai_review") or {}).get("total_to_check") or 0     # the same figure as in the scope note
-    if ai_count:     # v100.0: page 1 must not read as "nothing else to look at"
-        if not clusters:
-            lead = "The fixed rules found no claim that needs review."
-        detail = f"{detail} The AI reader lists {ai_count} further passage(s) to check at the end of this report; they are not in the score.".strip()
-    if inconclusive and not clusters:
-        lead = "This scan is inconclusive."
-        detail = "Too little of the website could be read, and no claim was found in the part that could. Please run the scan again or upload the relevant documents."
-    score_line = (f'Overall score: {esc(global_score)}/100 — {esc(global_risk)} claim risk. '
-                  f"This reflects the wording and evidence gaps found — not a share of unlawful claims, and not a rating of the company's overall sustainability performance.")
-    # External review: wrapping the WHOLE multi-sentence conclusion in <b> made this box read
-    # as a wall of bold text once point 9 made it name the specific issue and action instead of
-    # a single short templated line. Bold only the lead fact (the count); the explanation that
-    # follows reads at normal weight, same as any other paragraph in the report.
-    if inconclusive:
-        score_line = 'Overall score: not rated (inconclusive), because too little of the site could be read.'
-    conclusion_html = f'<b>{esc(lead)}</b>' + (f' {esc(detail)}' if detail else '')
-    left = Paragraph(f'{conclusion_html}<br/><font color="#4A5578" size="8">{score_line}</font>', ST["body_dark"])
-    # External code review, point 9: the side note always told the reader to "verify the
-    # reviewed entity and source scope", even when that was already confirmed -- a generic
-    # instruction that fit every scan. Keep it only when identity/source genuinely isn't
-    # established (data["fallback_note"] is non-empty exactly then -- see app.py's
-    # resolve_scan_input()); otherwise show the scan's most material limitation
-    # (reliability_warning(), e.g. limited crawl coverage) or, absent one, a concrete first
-    # step instead of an instruction that has nothing left to verify.
-    # Regression found on a live report after v95.6/v95.11: showing reliability_warning() here
-    # duplicated the DATA RELIABILITY panel directly below (the exact duplication v94.9 had
-    # removed), and with the longer conclusion the box pushed page 1's third priority action
-    # onto an otherwise empty page 2. The side note now exists ONLY when identity/source is
-    # genuinely uncertain; otherwise the conclusion simply uses the full width.
-    fallback = clean_text(data.get("fallback_note") or "")
-    if fallback:
-        note = Paragraph(esc(bounded_text(fallback, 170)), ST["small"])
-        t = Table([[left, note]], colWidths=[CONTENT_W * .73, CONTENT_W * .27])
-    else:
-        t = Table([[left]], colWidths=[CONTENT_W])
-    # v93.41: the opening conclusion is shown regardless of how severe the findings are (it
-    # says plainly when nothing of concern was found, too), so an amber "warning" wash behind
-    # it was misleading in the good-outcome case and, in the bad-outcome case, one more red/
-    # amber surface in a report a reviewer already found "made every finding look like an
-    # alarm." A calm navy accent line on a neutral background keeps this box looking like the
-    # report's lead conclusion, not a risk signal in itself -- actual risk is communicated by
-    # the score cards and finding badges below, in colours reserved for that purpose.
-    t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), .6, GREY_300), ("BACKGROUND", (0, 0), (0, 0), GREY_100), ("LINEBEFORE", (0, 0), (0, 0), 2.8, NAVY), ("BACKGROUND", (-1, 0), (-1, 0), GREY_100), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 8), ("RIGHTPADDING", (0, 0), (-1, -1), 8), ("TOPPADDING", (0, 0), (-1, -1), 8), ("BOTTOMPADDING", (0, 0), (-1, -1), 8)]))
-    return t
-
-
-def score_card(label, value, risk, note="", card_width=None):
-    risk_col = risk_color(risk)
-    card_width = card_width or (CONTENT_W * .25 - 4)
-    inner_width = card_width - 14
-    rows = [[Paragraph(esc(label.upper()), ST["card_label"])], [Paragraph(f'{esc(value)}<font size="7.5" color="#6B7398">/100</font>' if isinstance(value, (int, float)) else esc(value), ST["card_num"])], [Paragraph(f'<font color="{risk_col.hexval()}"><b>{esc(risk)}</b></font>', ST["small_dark"])]]
-    if note:
-        rows.append([Paragraph(esc(bounded_text(note, 115)), ST["source"])])
-    inner = Table(rows, colWidths=[inner_width])
-    inner.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1)]))
-    card = Table([[inner]], colWidths=[card_width])
-    card.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), .6, GREY_300), ("LINEBEFORE", (0, 0), (0, 0), 2.6, risk_col), ("LEFTPADDING", (0, 0), (-1, -1), 7), ("RIGHTPADDING", (0, 0), (-1, -1), 7), ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
-    return card
-
-
-
-def entity_context_bar(data):
-    """v93.64: this used to render as a fourth card in the same row and visual style as the
-    three numeric 0-100 risk scores, implying it was another score of the same kind and directly
-    comparable to them. It is now a distinct, full-width strip below the score row, so it can't
-    be mistaken for a fourth risk score.
-
-    External UX review: the label and this docstring previously described this field as entity
-    identification confidence ("Direct" / "Ambiguous" / "Not assessed"). That is not what
-    app.py's build_entity_context_indicator() actually computes -- it combines sector-level
-    structural risk, narrative-context keyword risk, and the volume of retained external
-    signals into a Low/Elevated/High/Very high label, none of which says anything about which
-    company was identified. Reproduced live: a scan with several external signals showed
-    "ENTITY CONTEXT: High" with a note only about those signals, reading as if the wrong
-    company might have been scanned. Relabelled "CONTEXT SIGNALS" to match what is actually
-    shown; the underlying value and its computation are unchanged."""
-    ctx = data.get("entity_context_indicator") or {}
-    level = clean_text(ctx.get("level") or "Not assessed")
-    note = clean_text(ctx.get("note") or "")
-    left = Paragraph(f'<b>CONTEXT SIGNALS</b>&nbsp;&nbsp;<font color="{risk_color(level).hexval()}"><b>{esc(level)}</b></font>', ST["card_label"])
-    right = Paragraph(esc(bounded_text(note, 230)) if note else "No additional context-signal note.", ST["source"])
-    t = Table([[left, right]], colWidths=[CONTENT_W * .28, CONTENT_W * .72])
-    t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), .6, GREY_300), ("BACKGROUND", (0, 0), (-1, -1), GREY_100), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 8), ("RIGHTPADDING", (0, 0), (-1, -1), 8), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
-    return t
-
-def score_row(data):
-    column_width = CONTENT_W / 3
-    card_width = column_width - 4
-    if data.get("result_inconclusive"):
-        # only the fixed baseline was computed (too little of the site could be read, no claim found): no number, no risk colour
-        note = "Too little of the site could be read to rate it."
-        cards = [score_card(label, "\u2014", "Inconclusive", note=note, card_width=card_width)
-                 for label in ("Overall claims risk", "Green claims risk", "Social claims risk")]
-        row = Table([cards], colWidths=[column_width] * 3)
-        row.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 2), ("RIGHTPADDING", (0, 0), (-1, -1), 2), ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
-        return row
-    cards = [score_card("Overall claims risk", data.get("global_score", data.get("overall_score", "—")), data.get("global_risk", data.get("overall_risk", "Not assessed")), card_width=card_width), score_card("Green claims risk", data.get("green_score", "—"), data.get("green_risk", "Not assessed"), card_width=card_width), score_card("Social claims risk", data.get("social_score", "—"), data.get("social_risk", "Not assessed"), card_width=card_width)]
-    t = Table([cards], colWidths=[column_width] * 3)
-    t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 2), ("RIGHTPADDING", (0, 0), (-1, -1), 2), ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
-    return t
-
-
-def reliability_panel(data):
-    warning = reliability_warning(data)
-    if not warning:
-        return None
-    p = Paragraph(f'<b>DATA RELIABILITY</b><br/>{esc(warning)}', ST["small_dark"])
-    t = Table([[p]], colWidths=[CONTENT_W])
-    t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), AMBER_SOFT), ("BOX", (0, 0), (-1, -1), .7, AMBER), ("LINEBEFORE", (0, 0), (0, 0), 3, AMBER), ("LEFTPADDING", (0, 0), (-1, -1), 8), ("RIGHTPADDING", (0, 0), (-1, -1), 8), ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7)]))
-    return t
-
-
-def scope_panel(data):
-    """v99.0: market, language and audience of this scan, and what was left unassessed."""
-    notes = [clean_text(n) for n in (data.get("scope_notes") or []) if clean_text(n)]
-    if not notes:
-        return None
-    p = Paragraph('<b>SCOPE OF THIS SCAN</b><br/>' + '<br/>'.join(esc(n) for n in notes), ST["small_dark"])
-    t = Table([[p]], colWidths=[CONTENT_W])
-    t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), .6, GREY_300), ("LINEBEFORE", (0, 0), (0, 0), 3, NAVY), ("LEFTPADDING", (0, 0), (-1, -1), 8), ("RIGHTPADDING", (0, 0), (-1, -1), 8), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
-    return t
-
-
-def ai_review_flow(data):
-    """v100.0: passages found by the AI reader that passed the rule checks; listed apart, never part of the score."""
-    review = data.get("ai_review") or {}
-    items = [i for i in (review.get("findings") or []) if isinstance(i, dict)]
-    if not items:
-        return []
-    intro = (clean_text(data.get("ai_note")) + " Only passages without substantiation that passed the rule checks are listed. "
-             "Check each one by hand; this is not a legal finding.")
-    rows = [[Paragraph(h, ST["table_head"]) for h in ("#", "TYPE", "PASSAGE", "SUBSTANTIATION AND SOURCE")]]
-    for number, item in enumerate(items, 1):
-        kind = "Clear claim" if item.get("category") == "clear_claim" else "Policy or commitment"
-        annex = "<br/><b>Resembles Annex I practice</b>" if item.get("annex_i") else ""
-        rows.append([
-            Paragraph(str(number), ST["table"]),
-            Paragraph(f'<b>{esc(clean_text(item.get("type")))}</b><br/><font color="#6B7398">{kind} · To check</font>{annex}', ST["table_dark"]),
-            Paragraph(esc(bounded_text(item.get("claim"), 300)), ST["table"]),
-            Paragraph(f'{esc(bounded_text(item.get("substantiation_note"), 220))}<br/><font color="#6B7398">{esc(claim_source(item, 40))}</font>', ST["table"]),
-        ])
-    table = Table(rows, colWidths=[8*mm, 46*mm, CONTENT_W-8*mm-46*mm-50*mm, 50*mm], repeatRows=1)
-    table.setStyle(TableStyle([("LINEBELOW", (0, 0), (-1, 0), 1.3, NAVY), ("BOX", (0, 0), (-1, -1), .6, GREY_300), ("INNERGRID", (0, 1), (-1, -1), .4, GREY_300), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5), ("TOPPADDING", (0, 0), (-1, -1), 3.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5)]))
-    flow = [Spacer(1, 3.6*mm), section_title("Further passages found by AI — to check"), Paragraph(esc(intro), ST["source"]), Spacer(1, 1.6*mm), table]
-    total = review.get("total_to_check") or len(items)
-    if total > len(items):
-        flow += [Spacer(1, 1.6*mm), Paragraph(f"Showing {len(items)} of {total} passages, the most sensitive first.", ST["source"])]
-    return flow
-
-
-def risk_driver_table(selected):
-    """v93.61: this used to receive the FULL clusters list and always take clusters[:3] --
-    the raw top-3 by group_priority, ignoring the dimension-balancing swap _build_once() can
-    apply to the [material]+additional set used for the page-2 detail cards. That let the
-    page-1 overview table and the page-2 detail cards disagree on which 3 findings are "top"
-    (confirmed by inspection). Callers now pass that same already-selected list directly, so
-    the two pages always show the same set."""
-    headers = [Paragraph("#", ST["table_head"]), Paragraph("CLAIM AREA", ST["table_head"]), Paragraph("WORDING FOUND", ST["table_head"]), Paragraph("SOURCE", ST["table_head"])]
-    rows = [headers]
-    for idx, c in enumerate(selected[:3], 1):
-        claim = c["representative"]
-        title = claim_title(claim) + occurrence_count_label(c, compact=True)
-        sources = sources_line(c["occurrences"], 58)
-        # v93.36/v93.38/v93.39: was trigger_phrase(claim) -- the REPRESENTATIVE occurrence's
-        # own matched phrase only, not the cluster's actual wording distribution, which can
-        # have two or more wordings tied for most common (see wording_distribution_text()).
-        # compact=True shows only the single top phrase plus a short "+N more" count instead
-        # of the full "phrase N · phrase N · + N other wordings" form used on the detail card
-        # -- that longer form routinely got cut mid-phrase by this column's ~42-char budget,
-        # leaving a dangling, meaningless "+." or "+ 1." (reported live). The full distribution
-        # is always shown in full on the detail card below.
-        flagged_wording = wording_distribution_text(c, compact=True) or trigger_phrase(claim) or "Review retained wording"
-        rows.append([Paragraph(str(idx), ST["table"]), Paragraph(f'<b>{esc(bounded_text(title, 62))}</b><br/><font color="#6B7398">{esc(claim_risk(claim))}</font>', ST["table_dark"]), Paragraph(esc(bounded_text(flagged_wording, 42)), ST["table"]), Paragraph(esc(sources), ST["table"])])
-    if len(rows) == 1:
-        rows.append([Paragraph("—", ST["table"]), Paragraph("No material signal", ST["table"]), Paragraph("—", ST["table"]), Paragraph("Reviewed material", ST["table"])])
-    t = Table(rows, colWidths=[9*mm, 67*mm, 47*mm, CONTENT_W-123*mm], repeatRows=1)
-    # v93.72: The Ledger avoids filled colour bands (a coloured header bar read as a dashboard
-    # widget, not a register page) -- a heavier ink rule under the header row and thin rules
-    # between body rows do the same job of separating header from data.
-    t.setStyle(TableStyle([("LINEBELOW", (0, 0), (-1, 0), 1.3, NAVY), ("BOX", (0, 0), (-1, -1), .6, GREY_300), ("INNERGRID", (0, 1), (-1, -1), .4, GREY_300), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6), ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
-    return t
-
-
-def full_claim_inventory_table(data, max_rows=60, ref_lookup=None):
-    """v93.34: option 4 -- the narrative pages only ever detail the top 3 claim clusters, one
-    representative example each; every other retained finding was previously invisible in the
-    PDF (only present in the online scan's full list). A compact appendix table lists every
-    materially retained finding for full traceability, without repeating the full why/gap/
-    rewrite commentary already given for the top clusters above. max_rows is a pathological-
-    input safety bound (a scan with hundreds of findings would otherwise blow the page budget
-    in build_company_report_pdf's auto-shrink ladder); it is not expected to bind in practice."""
-    rows_data = [r for r in (data.get("claim_inventory") or data.get("findings") or []) if isinstance(r, dict) and is_material(r)]
-    if not rows_data:
-        rows_data = [r for r in (list(data.get("green_findings") or []) + list(data.get("social_findings") or [])) if isinstance(r, dict) and is_material(r)]
-    rows_data.sort(key=lambda c: (risk_rank(c), float(c.get("claim_score") or 0)), reverse=True)
-    total_count = len(rows_data)
-    truncated = total_count > max_rows
-    rows_data = rows_data[:max_rows]
-    headers = [Paragraph("#", ST["table_head"]), Paragraph("CLAIM AREA", ST["table_head"]), Paragraph("EXCERPT", ST["table_head"]), Paragraph("SOURCE", ST["table_head"])]
-    rows = [headers]
-    for idx, claim in enumerate(rows_data, 1):
-        # External code review, point 12: tie a row back to its numbered detail card above
-        # (ref_lookup maps the claim-type key cluster_claims() groups by to that card's #N), so
-        # a reader who spotted a finding on page 1/2 can confirm it's the same one listed here.
-        ref_n = (ref_lookup or {}).get(claim_title(claim).lower())
-        ref_note = f' <font color="#6B7398">(Finding #{ref_n} above)</font>' if ref_n else ''
-        area = f'<b>{esc(bounded_text(claim_title(claim), 44))}</b>{ref_note}<br/><font color="#6B7398">{esc(claim_risk(claim))}</font>'
-        # v93.35: was bounded_text(claim_excerpt(claim, 4000), 100) -- claim_excerpt(claim,
-        # 4000) returns the claim near-verbatim (well under 4000 chars), then bounded_text
-        # blindly cuts the first ~100 chars from the START. For a claim with a long lead-in,
-        # that can cut off the actual trigger wording or a qualifying negation entirely,
-        # leaving a risk-labelled row whose shown text doesn't explain the label at all.
-        # claim_excerpt(claim, 100) does its own trigger-centred windowing when it must cut;
-        # highlighted_excerpt() also bolds the matched phrase, same as the detailed cards.
-        rows.append([
-            Paragraph(str(idx), ST["table"]),
-            Paragraph(area, ST["table_dark"]),
-            Paragraph(highlighted_excerpt(claim, 100), ST["table"]),
-            Paragraph(esc(claim_source(claim, 40)), ST["table"]),
-        ])
-    if len(rows) == 1:
-        rows.append([Paragraph("—", ST["table"]), Paragraph("No material signal", ST["table"]), Paragraph("—", ST["table"]), Paragraph("Reviewed material", ST["table"])])
-    t = Table(rows, colWidths=[8*mm, 50*mm, CONTENT_W-8*mm-50*mm-38*mm, 38*mm], repeatRows=1)
-    t.setStyle(TableStyle([("LINEBELOW", (0, 0), (-1, 0), 1.3, NAVY), ("BOX", (0, 0), (-1, -1), .6, GREY_300), ("INNERGRID", (0, 1), (-1, -1), .4, GREY_300), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5), ("TOPPADDING", (0, 0), (-1, -1), 3.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5)]))
-    if not truncated:
-        return [t]
-    note = Paragraph(f"Showing the {max_rows} highest-risk of {total_count} retained findings; the full list remains available in the online scan.", ST["small"])
-    return [t, Spacer(1, 2.4*mm), note]
 
 
 def other_occurrence_excerpts(cluster, max_items=2, max_chars=115):
@@ -1302,175 +1034,6 @@ def other_occurrence_excerpts(cluster, max_items=2, max_chars=115):
     return candidates[:max_items]
 
 
-def claim_card(cluster, excerpt_chars=220, material=False, ref=None, show_example=True):
-    # External code review, point 12: "gebruik vaste bevindingnummers door het hele rapport"
-    # -- risk_driver_table() on page 1 already numbers this same [material]+additional list
-    # 1/2/3 ("What needs attention"), but the page-2 detail cards below showed no number at
-    # all, so a reader had no way to tell which numbered row a given card corresponds to. ref
-    # is that same 1-based position, passed by the caller so the two pages always agree.
-    ref_tag = f"#{ref} &middot; " if ref else ""
-    claim = cluster["representative"]
-    # v93.35: a scan with zero retained findings renders this placeholder as `material` --
-    # it previously went through the exact same legal-basis/evidence-gap/rewrite pipeline as
-    # a genuine finding, producing a direct on-card contradiction ("No material claim signal
-    # retained" next to a "Problematic, not automatically prohibited" legal-basis badge, and
-    # an "EVIDENCE GAP"/"RECOMMENDED IMPROVEMENT" framing implying a concrete deficiency was
-    # found). Render a distinctly simpler, neutral card instead: no legal-basis badge, no
-    # source/quote/evidence-gap/rewrite sections that don't apply when nothing was retained.
-    if not is_material(claim):
-        title = claim_title(claim)
-        outer_padding = 8
-        safety_gutter = 2 * mm
-        inner_width = CONTENT_W - (2 * outer_padding) - safety_gutter
-        # v93.73: "Signal" replaces v93.72's neutral-ink stamp with a solid, vividly-coloured
-        # risk pill -- see _RiskBadge.
-        stamp_width = 24 * mm
-        stamp = _RiskBadge(claim_risk(claim), risk_color(claim_risk(claim)))
-        head = Table([[stamp, Paragraph(ref_tag + esc(title), ST["claim_title"])]], colWidths=[stamp_width, inner_width - stamp_width], hAlign="LEFT")
-        head.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("LEFTPADDING", (0, 0), (0, 0), 0), ("RIGHTPADDING", (0, 0), (0, 0), 4), ("TOPPADDING", (0, 0), (0, 0), 0), ("BOTTOMPADDING", (0, 0), (0, 0), 0),
-            ("LEFTPADDING", (1, 0), (1, 0), 8), ("RIGHTPADDING", (1, 0), (1, 0), 0), ("TOPPADDING", (1, 0), (1, 0), 0), ("BOTTOMPADDING", (1, 0), (1, 0), 0)]))
-        note = Paragraph(esc(clean_text(claim.get("claim_text") or claim.get("why_flagged") or "No material sustainability claim was retained in the reviewed material.")), ST["small_dark"])
-        inner = Table([[head], [note]], colWidths=[inner_width])
-        inner.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]))
-        card = Table([[inner]], colWidths=[CONTENT_W])
-        card.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), GREY_100), ("BOX", (0, 0), (-1, -1), .7, GREY_300),
-            ("LEFTPADDING", (0, 0), (-1, -1), 8), ("RIGHTPADDING", (0, 0), (-1, -1), 8), ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7)]))
-        return card
-    title = claim_title(claim) + occurrence_count_label(cluster)
-    sources = sources_line(cluster["occurrences"], 105)
-    # The risk level is deliberately rendered as a fixed-width badge on the LEFT
-    # of the title. Earlier versions placed a right-aligned risk label at the outer
-    # edge of a nested table. ReportLab can expand that nested table when a long
-    # title has a large minimum width, allowing "High" / "Very high" to cross the
-    # card border. The left badge removes that edge condition completely and keeps
-    # every risk label inside the claim card in all renderers.
-    outer_padding = 8  # points, must match the card TableStyle below
-    safety_gutter = 2 * mm
-    inner_width = CONTENT_W - (2 * outer_padding) - safety_gutter
-    # v93.73: "Signal" replaces v93.72's neutral-ink stamp with a solid, vividly-coloured risk
-    # pill -- see _RiskBadge.
-    stamp_width = 24 * mm
-    title_width = inner_width - stamp_width
-    risk_value = claim_risk(claim)
-    stamp = _RiskBadge(risk_value, risk_color(risk_value))
-    lb_text, lb_color = legal_basis_label(claim)
-    # v93.35: legal_basis_label() returns ("", None) for a non-material placeholder (no
-    # legal-basis category applies when there is no retained claim) -- render the title alone.
-    title_html = ref_tag + (f'{esc(title)} <font size="7" color="{lb_color.hexval()}"><b>&nbsp;&nbsp;{esc(lb_text)}</b></font>' if lb_text else esc(title))
-    head = Table(
-        [[stamp, Paragraph(title_html, ST["claim_title"])]],
-        colWidths=[stamp_width, title_width],
-        hAlign="LEFT",
-    )
-    head.setStyle(TableStyle([
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("LEFTPADDING", (0, 0), (0, 0), 0),
-        ("RIGHTPADDING", (0, 0), (0, 0), 4),
-        ("TOPPADDING", (0, 0), (0, 0), 0),
-        ("BOTTOMPADDING", (0, 0), (0, 0), 0),
-        ("LEFTPADDING", (1, 0), (1, 0), 8),
-        ("RIGHTPADDING", (1, 0), (1, 0), 0),
-        ("TOPPADDING", (1, 0), (1, 0), 0),
-        ("BOTTOMPADDING", (1, 0), (1, 0), 0),
-    ]))
-    # v93.38: shows the cluster's actual wording distribution ("ecologisch 6 · duurzaam 6 ·
-    # milieuvriendelijk 2") and, when more than one occurrence exists, a plain-language reason
-    # for why THIS occurrence -- not the most common wording -- was chosen to illustrate the
-    # group (see cluster_claims()'s selection order: severity first, then verifiability, then
-    # frequency, then a fixed tiebreak).
-    dist_text = wording_distribution_text(cluster)
-    dist_row = [Paragraph(f'<font color="#6B7398">Wording detected:</font> {esc(dist_text)}', ST["source"])] if dist_text else None
-    source = Paragraph(f'<font color="#6B7398">Source:</font> {esc(sources)}', ST["source"])
-    quote = Paragraph(highlighted_excerpt(claim, excerpt_chars), ST["quote"])
-    reason = claim.get("_selection_reason")
-    reason_row = [Paragraph(f'<font color="#6B7398">Why this example:</font> {esc(reason)}', ST["source"])] if reason and len(cluster["occurrences"]) > 1 else None
-    # v93.34: option 1 -- a couple of the OTHER distinct wordings in this cluster, so a
-    # double-digit occurrence count isn't represented by only one example. Fewer/shorter for
-    # non-material cards to keep the page budget in check (see build_company_report_pdf).
-    extra_max_items = 2 if material else 1
-    extra_max_chars = 130 if material else 95
-    extra_rows = [
-        [Paragraph(f'<font color="#6B7398">Also:</font> {highlighted_excerpt(occ, extra_max_chars)} '
-                   f'<font color="#6B7398">&mdash; {esc(claim_source(occ))}'
-                   + (f' · {esc(claim_risk(occ))}, {esc(legal_basis_label(occ)[0])}' if (claim_risk(occ), str(occ.get("legal_basis_category") or "").lower()) != (claim_risk(claim), str(claim.get("legal_basis_category") or "").lower()) else '')
-                   + '</font>', ST["source"])]
-        for occ in other_occurrence_excerpts(cluster, max_items=extra_max_items, max_chars=extra_max_chars)
-    ]
-    # v93.41: collapsed the card from citation + two-column WHY/WHAT'S-MISSING grid + separate
-    # WHAT-TO-DO + separate EXAMPLE-WORDING block into a strict three-part pattern -- citation
-    # (head/phrases/source/quote/also, unchanged), MEANING (one flowing paragraph: what's wrong
-    # and what evidence is missing) and ACTION (the recommendation and, where available, the
-    # example wording under the SAME heading) -- per explicit user/reviewer feedback that five
-    # small blocks mostly telling the reader the same thing is harder to scan than three clear
-    # ones. Labels ("WHAT'S MISSING", "WHAT TO DO") were already renamed in v93.40; this only
-    # changes how many separate boxes they render as, not their wording.
-    # External review: this field's real backend content (app.py's EmpCo/UCPD explanations,
-    # typically 250-320 chars) routinely exceeded the old 155/130-char budget, cutting off
-    # mid-clause with an ellipsis ("...is prohibited under UCPD Annex I point 4a unless...")
-    # -- a sentence that reads as broken rather than merely abbreviated. Raised to fit the
-    # common case; bounded_text()'s own truncation remains the safety net for anything longer.
-    why_body = why_text(claim, 300 if material else 220)
-    gap_body = evidence_gap_text(claim, 130 if material else 110)
-    meaning = Paragraph(f'<b>WHY THIS MATTERS</b><br/>{esc(why_body)}', ST["small_dark"])
-    # External review (ChatGPT): every finding should answer five plain questions -- what was
-    # said (source/quote above), why it needs attention (WHY THIS MATTERS above), what
-    # underpins it (source/legal-basis lines above), what remains uncertain, and what to do
-    # (below). "Evidence to verify" used to be folded silently into the WHY paragraph, leaving
-    # "what remains uncertain" unanswered as its own question. v93.71: "What's missing"
-    # asserted the evidence doesn't exist; the scan can only say it wasn't found in the
-    # material actually reviewed, which "Evidence to verify" states honestly without that
-    # stronger, unproven claim.
-    uncertain = Paragraph(f'<b>WHAT REMAINS UNCERTAIN</b><br/><font color="#6B7398">Evidence to verify:</font> {esc(gap_body)}', ST["small_dark"])
-    action_html = f'<b>WHAT TO DO</b> {esc(rewrite_text(claim, 190 if material else 155))}'
-    ready_rewrite = ready_to_use_rewrite_text(claim, 1600)
-    example_rewrite = rewrite_example_text(claim, 520)
-    if ready_rewrite:
-        # v93.62: a monospaced Courier treatment for the example wording read as code/technical
-        # output rather than as suggested prose -- per reviewer feedback, replaced with a plain
-        # italic treatment, which is the calmer, more conventional way to present "wording you
-        # could use" in a business document. The backend's ready_to_use_rewrite text already
-        # comes wrapped in its own literal quote marks (see green/social_ready_to_use_rewrite()
-        # in app.py), so no quote marks are added here on top of those.
-        action_html += f'<br/><font color="#6B7398">Reusable wording — fill in the [brackets], then verify:</font> <i>{esc(ready_rewrite)}</i>'
-        if example_rewrite and show_example:
-            action_html += f'<br/><font color="#6B7398">Fictional example, for illustration only (not about this company):</font> <i>{esc(example_rewrite)}</i>'
-        note = rewrite_note_text(claim)
-        if note:
-            action_html += f'<br/><font color="#6B7398">Why this wording, and when to use it:</font> {esc(note)}'
-        for label, template in other_rewrites(cluster, 2 if material else 1):
-            action_html += f'<br/><font color="#6B7398">Different wording, “{esc(label)}” — reusable version:</font> <i>{esc(template)}</i>'
-    action = Paragraph(action_html, ST["small_dark"])
-    # External review (ChatGPT): the legal-basis BADGE next to the title (e.g. "Potentially
-    # Prohibited (UCPD Annex I, as amended by EmpCo)") was never explained -- the reader saw
-    # the label, never which article it rests on or why. Adds a short, bounded explanation
-    # line (see legal_basis_explanation_text()) using the same small-label pattern already
-    # used for "Source:"/"Wording detected:"/"Why this example:" above, so it reads as one
-    # more citation-style fact rather than a new, heavier block.
-    # External review: app.py's legal_basis_short entries commonly run 300-350 chars (e.g. the
-    # Annex I explanation ending "...automatically treated as unfair once EmpCo applies (27
-    # September 2026) if the described conditions are met."), well past the old 200/160-char
-    # budget -- cutting off mid-date ("27 September...") reads as a defect, not a deliberate
-    # abbreviation.
-    legal_body = legal_basis_explanation_text(claim, 360 if material else 260)
-    legal_row = [Paragraph(f'<font color="#6B7398">Legal basis:</font> {esc(legal_body)}', ST["source"])] if legal_body else None
-    rows = [[head]] + ([dist_row] if dist_row else []) + [[source], [quote]] + ([reason_row] if reason_row else []) + extra_rows + ([legal_row] if legal_row else []) + [[meaning], [uncertain], [action]]
-    inner = Table(rows, colWidths=[inner_width])
-    inner.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]))
-    card = Table([[inner]], colWidths=[CONTENT_W])
-    # v93.41: dropped the risk-coloured full-card background wash (RED_SOFT/AMBER_SOFT/
-    # GREEN_SOFT) per explicit reviewer feedback -- making every single finding fill its whole
-    # card in red/amber reads as an alarm regardless of how serious it actually is, and the
-    # risk is already unambiguous from the stamp. A calm, neutral card body keeps colour
-    # meaningful instead of decorative.
-    # v93.72: The Ledger also drops the risk-coloured box/left-accent border -- a stamped
-    # verdict is the whole point of that design; repeating the same signal as a coloured frame
-    # around every card reads as the dashboard alarm styling this concept exists to move away
-    # from. A plain ink-neutral border is enough to mark the card's edge.
-    card.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), GREY_100), ("BOX", (0, 0), (-1, -1), .7, GREY_300), ("LEFTPADDING", (0, 0), (-1, -1), 8), ("RIGHTPADDING", (0, 0), (-1, -1), 8), ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7)]))
-    return card
-
-
 def compact_action(action, company):
     # v93.61: this used to check the title for a handful of keywords FIRST and, on any match,
     # always show a generic canned sentence -- the backend's real, specific action text
@@ -1502,33 +1065,6 @@ def compact_action(action, company):
     return title, "Assign an owner, evidence file, review status and completion date."
 
 
-def actions_table(data, has_material_claims=True):
-    # External review (ChatGPT): app.py's company_action_plan is a general-governance
-    # generator that always returns entries regardless of whether any claim was actually
-    # retained (e.g. "Create a social-claim register" appears even for a zero-findings scan)
-    # -- shown next to "No material claim signal retained" this reads as remediation actions
-    # for a deficiency that was never found. Every priority action must trace to a concrete
-    # finding; when none exists, say so plainly instead of padding with generic advice.
-    if not has_material_claims:
-        p = Paragraph("No priority action is linked to a specific finding here, since none was retained in this scan. "
-                       "Maintaining a claim register, evidence files and an approval workflow remains good practice regardless.", ST["small"])
-        t = Table([[p]], colWidths=[CONTENT_W])
-        t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), .6, GREY_300), ("BACKGROUND", (0, 0), (-1, -1), GREY_100),
-            ("LEFTPADDING", (0, 0), (-1, -1), 8), ("RIGHTPADDING", (0, 0), (-1, -1), 8), ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7)]))
-        return t
-    raw = list(data.get("company_action_plan") or [])[:3]
-    defaults = [{"title":"Review priority claims","action":"Review exact wording, audience, scope and supporting evidence."},{"title":"Close evidence gaps","action":"Create claim-specific evidence files with accountable owners."},{"title":"Implement claim governance","action":"Require sustainability, legal, compliance and marketing approval before publication."}]
-    while len(raw) < 3:
-        raw.append(defaults[len(raw)])
-    rows = []
-    for idx, item in enumerate(raw, 1):
-        title, desc = compact_action(item, company_name(data))
-        rows.append([Paragraph(str(idx), ParagraphStyle(f"act{idx}", parent=ST["claim_title"], alignment=TA_CENTER)), Paragraph(f'<b>{esc(title)}</b><br/>{esc(desc)}', ST["small_dark"])])
-    t = Table(rows, colWidths=[10*mm, CONTENT_W-10*mm])
-    t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), .6, GREY_300), ("INNERGRID", (0, 0), (-1, -1), .4, GREY_300), ("BACKGROUND", (0, 0), (-1, -1), GREY_100), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
-    return t
-
-
 def _plain_entity_match(raw):
     """v93.64: the raw entity_match value is an internal label from app.py's
     entity_match_details() -- e.g. "Direct - target named in title, target named in URL" --
@@ -1543,135 +1079,6 @@ def _plain_entity_match(raw):
     if low.startswith("rejected") or low.startswith("not verified"):
         return "Not verified"
     return "Not verified"
-
-
-def external_signal_card(signal, width):
-    title = bounded_text(signal.get("title") or "External public-source signal", 90)
-    status = bounded_text(signal.get("status") or "Status unclear", 38)
-    review = bounded_text(signal.get("review_status") or "Included — needs a human check", 50)
-    source = signal.get("source_name") or urlparse(clean_text(signal.get("url"))).netloc.replace("www.", "") or clean_text(signal.get("category") or "External source")
-    date = clean_text(signal.get("published_date") or "Date not available (age not verified)")
-    age = clean_text(signal.get("age_status") or "")
-    if signal.get("seen_in_earlier_scan"):
-        date += " · also found in an earlier scan"
-    if age == "closed":
-        date += " · reported as closed, weighed lighter"
-    elif age == "older":
-        date += " · older case, weighed lighter"
-    content = first_sentence(signal.get("content") or "", 160)
-    related = clean_text(signal.get("related_claim_area") or ("Environmental claims" if signal.get("dimension") == "green" else "Social / labour claims"))
-    # v93.61: make the title a clickable link to its source when a real http(s) URL is present,
-    # so a reader doesn't have to copy a source name into a search engine to find the item --
-    # confirmed missing entirely from the PDF. Restricted to http(s) to avoid ever emitting a
-    # javascript:/data: scheme from externally-sourced content into the link markup.
-    url = clean_text(signal.get("url"))
-    if url.lower().startswith(("http://", "https://")):
-        href = esc(url).replace('"', "&quot;")
-        title_html = f'<a href="{href}" color="#1B2559"><u>{esc(title)}</u></a>'
-    else:
-        title_html = esc(title)
-    rows = [[Paragraph(title_html, ST["claim_title"])], [Paragraph(f'<b>{esc(source)}</b> · {esc(date)}<br/><font color="#E5473B">{esc(status)}</font> · {esc(review)}', ST["source"])]]
-    if content:
-        rows.append([Paragraph(esc(content), ST["small"])])
-    # v93.61: a missing entity_match silently defaulted to "Direct" -- implying a confirmed
-    # entity match when none was actually determined; fixed to fall back honestly.
-    # v93.64: "Entity match" plus app.py's raw internal label (e.g. "Direct - target named in
-    # title, target named in URL") is process jargon exposed straight to the reader --
-    # rephrased as a plain yes/no-style question a non-specialist reader would actually ask.
-    rows.append([Paragraph(f'<b>Related claim area:</b> {esc(related)} · <b>About this company:</b> {esc(_plain_entity_match(signal.get("entity_match")))}', ST["source"])])
-    inner = Table(rows, colWidths=[width-16])
-    inner.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1)]))
-    card = Table([[inner]], colWidths=[width])
-    # v93.41: dropped the full RED_SOFT-wash background (every external signal is already
-    # filtered to negative-only, so a grid of several such cards previously read as a wall of
-    # red) in favour of a neutral card with a red accent line.
-    # v93.72: The Ledger drops the coloured accent line too, matching the same reasoning
-    # applied to claim_card() -- the status text itself ("Legal complaint filed" etc.) already
-    # carries the signal; repeating it as a coloured frame on every one of up to six cards
-    # reads as dashboard styling, not a register page.
-    card.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), GREY_100), ("BOX", (0, 0), (-1, -1), .6, GREY_300), ("LEFTPADDING", (0, 0), (-1, -1), 7), ("RIGHTPADDING", (0, 0), (-1, -1), 7), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
-    return card
-
-
-def external_panel(data, limit):
-    signals, total_retained = external_signals(data, limit)
-    # v93.64: "Negative external stakeholder signals... Automated retained signals require
-    # manual verification of status, entity link and claim relevance" was internal
-    # process/pipeline language, not something a report reader would naturally say. Restated
-    # in plain terms without changing what it actually claims: only critical sources are
-    # shown, and a person should still check each one before relying on it.
-    note = Paragraph("Only critical or negative external sources are shown here — positive, neutral and the company's own sources are left out. These were found automatically, so a person should still check that each one is accurate, about the right company, and relevant to the claim.", ST["source"])
-    # External review (ChatGPT): "toon hoeveel externe bronnen zijn behouden en hoeveel
-    # daarvan worden weergegeven" -- discloses the gap only when it actually exists, so a
-    # scan whose retained signals all fit within `limit` still reads as a clean, uncluttered
-    # panel.
-    count_note = (Paragraph(f"Showing {len(signals)} of {total_retained} retained external signals; the rest remain available in the online scan.", ST["source"])
-                  if total_retained > len(signals) else None)
-    if not signals:
-        # External code review: this used one generic, conditional sentence ("If external
-        # search was unavailable, this does not confirm...") regardless of what actually
-        # happened -- app.py's _v93_ext_verification_status() already tracks, per dimension,
-        # whether the check was not performed, attempted but failed, partially completed or
-        # genuinely completed with nothing found, but the PDF never looked at it: a reader with
-        # only the PDF in hand (no access to the online scan's own status fields) could not
-        # tell a clean, completed check apart from one that never ran. State each dimension's
-        # actual status plainly instead of a one-size-fits-all hedge.
-        if _is_internal_document_scan(data):
-            empty_text = "Not completed — external-source screening is not performed for internal-document scans."
-        else:
-            verification = data.get("external_verification_status") or {}
-            lines = []
-            for dim_label, key in (("Green claims", "green"), ("Social claims", "social")):
-                status = clean_text(verification.get(key))
-                if not status:
-                    continue
-                # _v93_ext_verification_status() (app.py) always starts with one of these exact
-                # four prefixes; map each to the plain Completed/Partly completed/Not completed
-                # tag the review asked for, and keep that function's own detail text (already
-                # written for a reader) as the explanation rather than re-deriving it here.
-                if status.startswith("Performed"):
-                    tag, detail = "Completed", status.removeprefix("Performed — ")
-                elif status.startswith("Partially performed"):
-                    tag, detail = "Partly completed", status.removeprefix("Partially performed ").lstrip("(").replace(") — ", ", ", 1)
-                elif status.startswith("Attempted but failed"):
-                    tag, detail = "Not completed", status.removeprefix("Attempted but failed ").lstrip("(").replace(") — ", ", ", 1)
-                else:  # "Not performed (...)"
-                    tag, detail = "Not completed", status.removeprefix("Not performed ").strip("()")
-                # Same internal-jargon softening as the frontend's plainLanguage() helper --
-                # "provider/query attempts" is pipeline terminology, not something a report
-                # reader needs to parse.
-                detail = detail.replace("provider/query attempts", "automated source checks")
-                lines.append(f"<b>{esc(dim_label)}:</b> {tag} — {esc(detail)}")
-            empty_text = "<br/>".join(lines) if lines else "No negative external public-source signal was retained."
-        cards = Table([[Paragraph(empty_text, ST["small"])]], colWidths=[CONTENT_W])
-        cards.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), .6, GREY_300), ("BACKGROUND", (0, 0), (-1, -1), GREY_100), ("LEFTPADDING", (0, 0), (-1, -1), 7), ("RIGHTPADDING", (0, 0), (-1, -1), 7), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
-    elif len(signals) == 1:
-        cards = external_signal_card(signals[0], CONTENT_W)
-    else:
-        # v93.35: this hardcoded signals[0]/signals[1] regardless of how many signals were
-        # actually passed in (up to `limit`, which build_company_report_pdf's auto-shrink
-        # ladder varies up to 6) -- raising external_limit above 2 had no visible effect at
-        # all. Render every retained signal, two per row.
-        half_width = CONTENT_W * .5
-        # Each outer cell adds a 3 pt gutter, so the card itself must be narrower
-        # than the nominal half-page column.
-        grid_rows = []
-        for i in range(0, len(signals), 2):
-            pair = signals[i:i+2]
-            if len(pair) == 2:
-                grid_rows.append([external_signal_card(pair[0], half_width-3), external_signal_card(pair[1], half_width-3)])
-            else:
-                grid_rows.append([external_signal_card(pair[0], half_width-3), ""])
-        cards = Table(grid_rows, colWidths=[half_width, half_width])
-        cards.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (0, -1), 0), ("RIGHTPADDING", (0, 0), (0, -1), 3), ("LEFTPADDING", (1, 0), (1, -1), 3), ("RIGHTPADDING", (1, 0), (1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
-    wrap_rows = [[note], [cards]] + ([[count_note]] if count_note is not None else [])
-    wrap = Table(wrap_rows, colWidths=[CONTENT_W])
-    last = len(wrap_rows) - 1
-    wrap_style = [("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, 0), 3), ("BOTTOMPADDING", (0, 1), (-1, last), 0)]
-    if count_note is not None:
-        wrap_style.append(("TOPPADDING", (0, 2), (-1, 2), 3))
-    wrap.setStyle(TableStyle(wrap_style))
-    return wrap
 
 
 def _regulatory_basis_text(data):
@@ -1725,15 +1132,6 @@ def _assessment_scope_text(data):
     return scope
 
 
-def assessment_basis(data):
-    meta = metadata(data)
-    left = [Paragraph("<b>COVERAGE AND CONFIDENCE</b>", ST["card_label"]), Paragraph(f'{esc(meta["coverage"])} · {esc(meta["confidence"])}', ST["small_dark"]), Paragraph(esc(meta["confidence_reason"]), ST["source"]), Paragraph(esc(_assessment_scope_text(data)), ST["source"])]
-    right = [Paragraph("<b>RELEVANT REGULATIONS</b>", ST["card_label"]), Paragraph(esc(_regulatory_basis_text(data)), ST["source"])]
-    t = Table([[left, right]], colWidths=[CONTENT_W*.52, CONTENT_W*.48])
-    t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), .6, GREY_300), ("LINEBEFORE", (1, 0), (1, 0), .4, GREY_300), ("BACKGROUND", (0, 0), (-1, -1), BLUE_SOFT), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 7), ("RIGHTPADDING", (0, 0), (-1, -1), 7), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
-    return t
-
-
 def _int_or(summary, key, default):
     value = summary.get(key)
     return int(value) if value is not None else default
@@ -1764,43 +1162,6 @@ def _methodology_access_note(data):
     return "; ".join(parts).capitalize() + " — only the text actually reviewed supports the findings above."
 
 
-def coverage_sources_methodology(data, limit=5):
-    pages,documents,summary=scan_inventory_items(data)
-    combined=pages+documents
-    shown=combined[:max(1,limit)]
-    total=len(combined)
-    # v93.71: "9 website page(s) · 2 document(s) / PDF(s) · 2 domain(s)" read as a raw system
-    # count dump rather than a sentence. Spelled out in plain English; a zero-count part is
-    # left out rather than shown as "0 document(s)".
-    _n_pages=_int_or(summary,"website_pages_reviewed",len(pages))
-    _n_docs=_int_or(summary,"documents_reviewed",len(documents))
-    _n_domains=_int_or(summary,"domains_reviewed",0)
-    _count_parts=[]
-    if _n_pages: _count_parts.append(f"{_n_pages} website page{'s' if _n_pages != 1 else ''}")
-    if _n_docs: _count_parts.append(f"{_n_docs} document{'s' if _n_docs != 1 else ''}")
-    # External code review: an internal-document scan has no website domain to speak of, so
-    # domains_reviewed is always 0 there -- this used to always append "reviewed across 0
-    # domains" regardless, which reads as a meaningless, slightly alarming-looking count for a
-    # document-only scan. Only mention the domain count when at least one was actually reviewed.
-    if not _count_parts:
-        count_line="Coverage not available"
-    elif _n_domains:
-        count_line=f"{' and '.join(_count_parts)} reviewed across {_n_domains} domain{'s' if _n_domains != 1 else ''}"
-    else:
-        count_line=f"{' and '.join(_count_parts)} reviewed"
-    source_lines=[inventory_source_label(x) for x in shown]
-    if total>len(shown):
-        source_lines.append(f'+ {total-len(shown)} additional reviewed source(s) listed in the online scan')
-    left=[Paragraph("<b>REVIEWED PAGES AND DOCUMENTS</b>",ST["card_label"]),
-          Paragraph(esc(count_line),ST["small_dark"]),
-          Paragraph("<br/>".join(f'• {esc(x)}' for x in source_lines) if source_lines else "Source list not available.",ST["source"])]
-    right=[Paragraph("<b>METHODOLOGY</b>",ST["card_label"]),
-           Paragraph(esc(_methodology_access_note(data)) + " This scan applies the EU's EmpCo Directive, the Forced Labour Regulation and Durably's own claim-risk methodology — see the full methodology PDF for details.",ST["source"])]
-    t=Table([[left,right]],colWidths=[CONTENT_W*.58,CONTENT_W*.42])
-    t.setStyle(TableStyle([("BOX",(0,0),(-1,-1),.6,GREY_300),("LINEBEFORE",(1,0),(1,0),.4,GREY_300),("BACKGROUND",(0,0),(-1,-1),BLUE_SOFT),("VALIGN",(0,0),(-1,-1),"TOP"),("LEFTPADDING",(0,0),(-1,-1),7),("RIGHTPADDING",(0,0),(-1,-1),7),("TOPPADDING",(0,0),(-1,-1),6),("BOTTOMPADDING",(0,0),(-1,-1),6)]))
-    return t
-
-
 def _fit_text_to_width(text, font, size, max_width):
     if stringWidth(text, font, size) <= max_width:
         return text
@@ -1808,49 +1169,6 @@ def _fit_text_to_width(text, font, size, max_width):
     while text and stringWidth(text + ellipsis, font, size) > max_width:
         text = text[:-1].rstrip()
     return (text + ellipsis) if text else ellipsis
-
-
-def _draw_page_paper(canvas):
-    """v93.73: "Signal" drops v93.72's framed-document look (a full inset border rule on every
-    page, evoking a notarised register) for a plain near-white ground plus a bold navy masthead
-    bar across the very top edge -- a dashboard/report banner, not a paper frame. ReportLab
-    invokes onFirstPage/onLaterPages at page-begin, before that page's flowable content is
-    drawn, so painting here leaves everything drawn afterwards sitting correctly on top of it."""
-    canvas.saveState()
-    canvas.setFillColor(PAPER)
-    canvas.rect(0, 0, PAGE_W, PAGE_H, stroke=0, fill=1)
-    canvas.setFillColor(NAVY)
-    canvas.rect(0, PAGE_H - 3 * mm, PAGE_W, 3 * mm, stroke=0, fill=1)
-    canvas.restoreState()
-
-
-def draw_footer(canvas, doc):
-    _draw_page_paper(canvas)
-    page = canvas.getPageNumber()
-    canvas.saveState()
-    canvas.setStrokeColor(GREY_300)
-    canvas.setLineWidth(.5)
-    canvas.line(MARGIN_X, 8.5*mm, PAGE_W-MARGIN_X, 8.5*mm)
-    font, size = "Helvetica-Oblique", 6.5
-    canvas.setFont(font, size)
-    canvas.setFillColor(GREY_500)
-    disclaimer = "Indicative screening only — not legal advice. Results require legal, compliance and subject-matter review before external use."
-    total = getattr(doc, 'total_pages_hint', None)
-    page_label = f"Page {page} of {total}" if total else f"Page {page}"
-    # v98.6: two lines. Line 1: the disclaimer (always complete) and the page number. Line 2: the copyright with the collaboration and the
-    # company name (the name is shortened when the line is too narrow). One line was too narrow for the disclaimer AND the collaboration.
-    available_w = PAGE_W - 2*MARGIN_X
-    gap = 6*mm
-    page_w = stringWidth(page_label, font, size)
-    disclaimer = _fit_text_to_width(disclaimer, font, size, available_w - page_w - gap)
-    canvas.drawString(MARGIN_X, 6.0*mm, disclaimer)
-    canvas.drawRightString(PAGE_W-MARGIN_X, 6.0*mm, page_label)
-    credit = "\u00a9 Durably, in collaboration with Novarisq Consulting"
-    name = company_name(getattr(doc, 'report_data', {}) or {})
-    room = available_w - stringWidth(credit + " \u00b7 ", font, size)
-    credit_line = credit + (" \u00b7 " + _fit_text_to_width(name, font, size, room) if name and room > 15*mm else "")
-    canvas.drawString(MARGIN_X, 3.0*mm, credit_line)
-    canvas.restoreState()
 
 
 def _no_findings_placeholder(data):
@@ -1878,236 +1196,6 @@ def _no_findings_placeholder(data):
         "suggested_rewrite": "Continue using precise wording supported by current evidence."}, "occurrences": []}
 
 
-def _build_once(data, additional_limit=2, external_limit=2, excerpt_chars=220, source_limit=5, total_pages=None, inventory_limit=300, include_inventory=True):
-    buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=MARGIN_X, rightMargin=MARGIN_X, topMargin=MARGIN_TOP, bottomMargin=MARGIN_BOTTOM, allowSplitting=1,
-        title=f"{company_name(data)} — Sustainability Claims Risk Scan", author="Durably", subject="Sustainability claims risk scan report")
-    doc.report_data = data
-    doc.total_pages_hint = total_pages
-    clusters = cluster_claims(data)
-    if not clusters:
-        # External code review, point 8, visually confirmed: a scan with ZERO retained findings
-        # still got the full 4-page narrative -- page 2 showed only a "Top finding" section
-        # containing the placeholder "No material claim signal retained" card (a risk badge and
-        # all, for something that isn't a finding), and the appendix page showed an empty "Full
-        # list of findings" table. Both pages conveyed nothing not already stated on page 1.
-        # "Gewenst: gebruik voor nul bevindingen een compact rapport van één of twee pagina's:
-        # conclusie, dekking, beperkingen en eventuele vervolgstap." A missing finding must not
-        # appear as a numbered finding or a "Top finding" card. This compact path reuses the
-        # same building blocks as page 1/3 of the normal report (so it stays visually
-        # consistent) but skips the findings-detail page and the empty appendix entirely.
-        flow = []
-        flow += header_block(data, "Company claim-risk report · Assessment overview")
-        flow.append(summary_box(data, clusters)); flow.append(Spacer(1, 3.6*mm))
-        flow.append(section_title("Score overview")); flow.append(score_row(data)); flow.append(Spacer(1, 2.4*mm))
-        flow.append(entity_context_bar(data)); flow.append(Spacer(1, 2.6*mm))
-        flow.append(Paragraph(f'{esc(_SCORE_TIER_LEGEND)} {esc(score_relationship_text(data))}', ST["source"]))
-        flow.append(Spacer(1, 1.6*mm))
-        rp_panel = reliability_panel(data)
-        if rp_panel is not None:
-            flow.append(rp_panel); flow.append(Spacer(1, 3.2*mm))
-        scope = scope_panel(data)
-        if scope is not None:
-            flow.append(scope); flow.append(Spacer(1, 3.2*mm))
-        flow.append(section_title("Coverage and limitations"))
-        flow.append(coverage_sources_methodology(data, source_limit)); flow.append(Spacer(1, 2.6*mm))
-        ext_panel = external_panel(data, external_limit)
-        if ext_panel is not None:
-            flow.append(section_title("External concerns identified")); flow.append(ext_panel); flow.append(Spacer(1, 2.6*mm))
-        flow.append(section_title("Next step")); flow.append(actions_table(data, has_material_claims=False))
-        if include_inventory:
-            flow += ai_review_flow(data)
-        doc.build(flow, onFirstPage=draw_footer, onLaterPages=draw_footer)
-        return buf.getvalue()
-    material = clusters[0] if clusters else _no_findings_placeholder(data)
-    additional = clusters[1:1+additional_limit]
-    # v85: clusters are sorted purely by (risk, claim_score) with no dimension awareness, so a
-    # scan with e.g. three High-risk social findings but a slightly higher-scoring green
-    # finding on top could show three green cards and zero social ones in the PDF, even though
-    # social was the more material risk. If the finding shown as "most material" leaves the
-    # OTHER dimension completely unrepresented, swap the lowest-ranked additional slot for the
-    # best-ranked cluster of that missing dimension (only when there's room to do so).
-    # v93.38: an UNCONDITIONAL swap could shove in a trivial/Low-risk finding from the missing
-    # dimension purely to tick a "both dimensions shown" box, displacing a genuinely more
-    # urgent group -- a second reviewer flagged this. Only substitute when the candidate
-    # itself clears an absolute materiality floor (Medium or above); a Low-risk-only missing
-    # dimension is instead just named in a short note rather than forced into a detail slot.
-    dimension_balanced = False
-    if additional:
-        shown_dims = {str((material.get("representative") or {}).get("dimension","")).lower()}
-        shown_dims |= {str(c.get("representative",{}).get("dimension","")).lower() for c in additional}
-        other_dim = "social" if "green" in shown_dims and "social" not in shown_dims else ("green" if "social" in shown_dims and "green" not in shown_dims else "")
-        if other_dim:
-            shown_ids = {id(material)} | {id(c) for c in additional}
-            candidate = next((c for c in clusters if str(c.get("representative",{}).get("dimension","")).lower()==other_dim and id(c) not in shown_ids), None)
-            MATERIALITY_FLOOR = 2  # risk_rank: 1=Low, 2=Medium, 3=High, 4=Very high
-            if candidate and candidate["group_priority"][0] >= MATERIALITY_FLOOR:
-                additional[-1] = candidate
-                dimension_balanced = True
-    # v93.41: the report is now split across dedicated pages by REASON FOR READING, not just by
-    # however much fit before the page ran out, per explicit reviewer feedback: an executive
-    # reader wants "what needs attention / where / what do I do" in two minutes, with the
-    # detailed evidence, external context and full appendix each on their own page so nothing
-    # competes with the overview for attention. Page 1 is the overview (conclusion, score, the
-    # attention table, first actions); page 2 is the detailed evidence (the actual quotes,
-    # explanation and recommendations); page 3 is external signals plus the scan's own coverage/
-    # confidence context; the appendix (full findings + methodology) is always a separate,
-    # clearly-labelled final section. This raises the CORE narrative's page floor from 2 to 3
-    # (three hard page breaks), which is still within the up-to-4-page budget the auto-shrink
-    # ladder below targets and matches prior explicit guidance that 3 pages is an expected,
-    # not exceptional, length for this report.
-    flow = []
-    # PAGE 1 -- overview: what's wrong, how serious, what to do about it first.
-    flow += header_block(data, "Company claim-risk report · Assessment overview")
-    flow.append(summary_box(data, clusters)); flow.append(Spacer(1, 3.6*mm))
-    flow.append(section_title("Score overview")); flow.append(score_row(data)); flow.append(Spacer(1, 2.4*mm))
-    flow.append(entity_context_bar(data)); flow.append(Spacer(1, 2.6*mm))
-    # External review (ChatGPT): three score cards (Overall/Green/Social) sat side by side
-    # with no explanation of what the risk bands mean or how the three numbers relate --
-    # app.py's why_score.global already computes exactly that (a weighted combination of the
-    # green and social scores, calibrated so neither one automatically dominates) but
-    # report_pdf.py never surfaced it. See score_relationship_text().
-    flow.append(Paragraph(f'{esc(_SCORE_TIER_LEGEND)} {esc(score_relationship_text(data))}', ST["source"]))
-    flow.append(Spacer(1, 1.6*mm))
-    # v93.71: added per reviewer feedback -- the appendix can show every retained finding as
-    # "High" while the overview score reads lower, which looks contradictory without knowing
-    # that wording severity is weighted far more heavily than repetition, and that repeated
-    # findings raise but don't multiply the result. Also discloses that one quoted passage can
-    # legitimately appear under more than one claim category.
-    # External code review, point 10: this full explanation sat on page 1, between the score
-    # cards and "What needs attention" -- "lange teksten over... scoreweging... onderbreekt het
-    # overzicht" (interrupts the overview). The full text now lives in the METHODOLOGY card on
-    # the context page (see coverage_sources_methodology()); page 1 gets one short pointer.
-    flow.append(Paragraph("Scores weight claim wording, evidence gaps, context and sector exposure; see Methodology for how.", ST["source"])); flow.append(Spacer(1, 3.2*mm))
-    rp = reliability_panel(data)
-    if rp is not None:
-        # Kept on page 1, not moved to the later context page: a genuine coverage limitation
-        # can make the very conclusion above less certain, so the reader needs to see it
-        # immediately, not after already having acted on the headline result.
-        flow.append(rp); flow.append(Spacer(1, 3.2*mm))
-    scope = scope_panel(data)
-    if scope is not None:
-        flow.append(scope); flow.append(Spacer(1, 3.2*mm))
-    flow.append(section_title("What needs attention"))
-    # v93.37-v93.64: this sentence went through several rounds of disclosing exactly how
-    # findings were grouped/selected and how many appear where (see git history for the prior
-    # wording and its reasoning) -- all still true, but per external code review point 10,
-    # "lange teksten over... selectie van representatieve citaten... onderbreekt het overzicht"
-    # (interrupts the overview): that full explanation now lives in the METHODOLOGY card on the
-    # context page (_FINDING_SELECTION_METHODOLOGY_NOTE). Page 1 keeps only the one piece of
-    # dynamic disclosure that matters for THIS scan specifically -- whether a group was swapped
-    # in to represent a dimension that would otherwise be missing entirely -- since a reader
-    # could otherwise wrongly assume the two groups below are simply the two highest-scoring
-    # ones. Everything else (how many groups, how examples are chosen) is self-evident from the
-    # "Top finding"/"Additional findings" headers themselves on the next page.
-    if dimension_balanced:
-        short_note = "The priority findings below were chosen to represent both green and social risks, not only the highest-scoring group. The appendix lists every retained finding."
-    else:
-        short_note = "The priority findings are shown in detail below. The appendix lists every retained finding."
-    flow.append(Paragraph(short_note, ST["small"]))
-    flow.append(Spacer(1, 1.8*mm))
-    top_selected = [material] + additional
-    flow.append(risk_driver_table(top_selected)); flow.append(Spacer(1, 4*mm))
-    flow.append(section_title("Priority actions")); flow.append(actions_table(data, has_material_claims=bool(clusters)))
-    flow.append(PageBreak())
-
-    # PAGE 2 -- the evidence itself: exact quotes, why they matter, what to do.
-    flow += header_block(data, "Company claim-risk report · Findings in detail")
-    # The fictional example is the same for every claim of one type, so it is shown once (on the first card of
-    # that type) instead of repeating on each card -- this keeps the findings pages short.
-    examples_shown = {rewrite_example_text(material.get('representative') or {}, 520)}
-    flow.append(section_title("Top finding")); flow.append(KeepTogether(claim_card(material, excerpt_chars, True, ref=1))); flow.append(Spacer(1, 3.6*mm))
-    additional_title = section_title("Additional findings")
-    if additional:
-        for idx, c in enumerate(additional, 2):
-            ex_text = rewrite_example_text(c.get('representative') or {}, 520)
-            card_flow = claim_card(c, min(190, excerpt_chars), False, ref=idx, show_example=(ex_text not in examples_shown))
-            # the heading stays with the FIRST card: with the longer rewrite text the first card may no longer fit
-            # under the top finding, and a heading alone at the bottom of a page reads as a layout error
-            flow.append(KeepTogether([additional_title, card_flow] if idx == 2 else [card_flow]))
-            examples_shown.add(ex_text); flow.append(Spacer(1, 2.6*mm))
-    else:
-        flow.append(additional_title)
-    if not additional and clusters:
-        # Only shown when there genuinely IS a single top finding and no others -- "no
-        # additional finding" implies at least one finding exists. External code review: this
-        # used to also fire for a scan with ZERO findings at all (material is then
-        # _no_findings_placeholder(), not a real finding), where "No additional finding is
-        # shown... Full details remain available in the online scan" makes no sense -- there is
-        # no additional finding to not show, and nothing further to look up either.
-        flow.append(Paragraph("No additional finding is shown in this concise report. Full details remain available in the online scan.", ST["small"]))
-    flow.append(PageBreak())
-
-    # PAGE 3 -- context that supports, but doesn't gate, the findings above: what outside
-    # sources say, and the scan's own coverage, confidence and regulatory basis.
-    flow += header_block(data, "Company claim-risk report · External signals and context")
-    # v93.71: "What external sources say" reads as a neutral, broad survey, but the panel
-    # beneath it is deliberately negative-only (see external_panel's own note) -- "External
-    # concerns identified" names what's actually shown instead of implying a balanced summary.
-    flow.append(section_title("External concerns identified")); flow.append(external_panel(data, external_limit)); flow.append(Spacer(1, 2.6*mm))
-    flow.append(assessment_basis(data)); flow.append(Spacer(1, 2.6*mm))
-    # v93.61: "What we looked at" used to sit AFTER the (potentially long) full claim-inventory
-    # table on the appendix page -- confirmed by inspection to be able to land at the bottom of
-    # a full page, or spill onto a near-empty trailing page, depending on how many rows the
-    # inventory table needed. Moved here, onto the context page that already has the spare
-    # room, so the appendix page below is just the findings table with nothing else competing
-    # for space on it.
-    flow.append(section_title("What we looked at")); flow.append(coverage_sources_methodology(data, source_limit))
-    # External code review, point 10: the full scoring-weight and finding-selection
-    # explanations used to sit on page 1 as two long paragraphs, interrupting the overview. A
-    # short pointer stays there (see above); the full text lives here instead, as plain
-    # full-width paragraphs rather than packed into the narrower METHODOLOGY card, which keeps
-    # that card's own height predictable regardless of how long this text is.
-
-    if include_inventory:
-        # v93.34/v93.35: option 4 -- the narrative above only ever details the top 3 claim
-        # clusters (one example each); this appendix lists every materially retained finding
-        # for full traceability. Per explicit product decision, this is the FULL inventory,
-        # not a page-budget-limited slice -- "the rest is online" is not good enough for a
-        # mailed/downloaded PDF that may be the recipient's only lasting record of the scan.
-        # inventory_limit (300) is a pathological-input safety bound only, expected to bind
-        # only for a scan with an implausible number of findings. include_inventory=False is
-        # used solely to probe how many pages the CORE narrative needs (see
-        # build_company_report_pdf) -- the real, returned PDF always includes this section.
-        # v93.41: the appendix now always starts on its own page with its own header, clearly
-        # separated from the read-through narrative above, per explicit reviewer feedback.
-        flow.append(PageBreak())
-        flow += header_block(data, "Company claim-risk report · Full findings")
-        # External review (ChatGPT): "noem een lijst alleen 'volledig' wanneer werkelijk alle
-        # bevindingen zijn opgenomen" -- full_claim_inventory_table already caps at
-        # inventory_limit and shows a truncation note below the table when it does, but the
-        # SECTION TITLE above it still unconditionally said "Full list of findings" even in
-        # that case. Recompute the same materiality filter it uses to know in advance whether
-        # this run will actually be complete.
-        _inv_rows = [r for r in (data.get("claim_inventory") or data.get("findings") or []) if isinstance(r, dict) and is_material(r)]
-        if not _inv_rows:
-            _inv_rows = [r for r in (list(data.get("green_findings") or []) + list(data.get("social_findings") or [])) if isinstance(r, dict) and is_material(r)]
-        _inv_truncated = len(_inv_rows) > inventory_limit
-        flow.append(section_title("List of findings (highest-risk subset shown)" if _inv_truncated else "Full list of findings"))
-        # External review (ChatGPT): "gebruik... vaste bevindingnummers door het hele rapport"
-        # -- this table numbers every individually retained CLAIM, while the "What needs
-        # attention" table on page 1 numbers the top 3 grouped CLUSTERS; the two numbering
-        # schemes are not the same list and were never labelled as such. State that plainly
-        # rather than implying the numbers correspond.
-        flow.append(Paragraph("Numbered independently below, ordered by risk — these numbers do not correspond to the numbering in the "
-                               "&ldquo;What needs attention&rdquo; table on page 1. A row for one of the findings detailed there is marked "
-                               "&ldquo;Finding #N above&rdquo; with that same number.", ST["source"]))
-        flow.append(Spacer(1, 1.6*mm))
-        # External code review, point 12: top_selected is the exact [material]+additional list
-        # risk_driver_table() and the page-2 detail cards both number 1/2/3 -- reuse the same
-        # mapping here so a matching appendix row can point back to the right card.
-        _ref_lookup = {claim_title(c["representative"]).lower(): n for n, c in enumerate(top_selected, 1)}
-        flow += full_claim_inventory_table(data, max_rows=inventory_limit, ref_lookup=_ref_lookup)
-        flow += ai_review_flow(data)
-        # v99.0: here it follows the findings list instead of overflowing the context page
-        flow.append(Spacer(1, 3.6*mm))
-        flow.append(KeepTogether([section_title("How scores and findings are determined"),
-                                  Paragraph(esc(_SCORE_WEIGHTING_METHODOLOGY_NOTE), ST["source"]), Spacer(1, 1.6*mm),
-                                  Paragraph(esc(_FINDING_SELECTION_METHODOLOGY_NOTE), ST["source"])]))
-    doc.build(flow, onFirstPage=draw_footer, onLaterPages=draw_footer)
-    return buf.getvalue()
-
-
 def _page_count(pdf_bytes):
     try:
         from pypdf import PdfReader
@@ -2116,60 +1204,871 @@ def _page_count(pdf_bytes):
         return None
 
 
-def build_company_report_pdf(data: dict) -> bytes:
-    """Build the company claim-risk report PDF.
+# ---------------------------------------------------------------------------------------------------------------------
+# v101.0 layout. The reader wants to see at a glance: which wording is a problem, why, and what to write instead.
+# Page 1 is a dashboard, every claim group gets its own card (problem -> better wording -> proof), AI passages are
+# grouped by type with one suggested wording per type, and the lists and methodology come last.
+# RS are the styles of this report only; ST above stays as it is for the batch summary report.
+# ---------------------------------------------------------------------------------------------------------------------
 
-    The CORE narrative (score overview, most material finding, additional material findings,
-    external signals, priority actions) targets a concise 3-5 pages (v93.64: widened from 2-4
-    to accommodate the larger, more readable font sizes above without losing detail such as
-    the green/social dimension balance or longer excerpts), protected by the auto-shrink
-    ladder below rather than by cutting content that matters. The "Full claim
-    inventory" appendix (v93.34) is then always appended IN FULL -- per explicit product
-    decision, a mailed/downloaded PDF is often the recipient's only lasting record of the
-    scan, so "the rest remains available online" is not an adequate substitute for a claim
-    that was actually retained. A scan with many distinct findings can therefore legitimately
-    produce a PDF longer than 4 pages; that is expected, not a bug. The narrative-fitting probe
-    below builds without the appendix (include_inventory=False) purely to measure how many
-    pages the core narrative itself needs; the returned PDF always has the full appendix.
-    Once the narrative variant is chosen, the PDF is built once more with the known final page
-    count so the footer can read "Page X of N" correctly instead of an earlier guess.
-    """
-    # v84: external_limit's top tier was 2 -- combined across BOTH green and social, so
-    # up to 8 genuinely retained, filtered negative sources (now that targeted_negative_sources
-    # allows up to 10 per dimension) could exist and still show at most 2 in the PDF. Raised the
-    # starting tiers; the existing auto-shrink ladder below already handles the case where a
-    # scan has too many findings/sources to fit the page budget, same as it always has for
-    # additional_limit/source_limit.
-    variants = [
-        dict(additional_limit=2, external_limit=6, excerpt_chars=220, source_limit=6),
-        dict(additional_limit=2, external_limit=4, excerpt_chars=200, source_limit=5),
-        dict(additional_limit=1, external_limit=3, excerpt_chars=180, source_limit=4),
-        dict(additional_limit=1, external_limit=2, excerpt_chars=165, source_limit=3),
-        dict(additional_limit=0, external_limit=1, excerpt_chars=150, source_limit=3),
-    ]
-    chosen = variants[-1]
-    for variant in variants:
-        probe = _build_once(deepcopy(data), include_inventory=False, **variant)
-        count = _page_count(probe)
-        if count is None:
-            # Page count couldn't be measured (pypdf unavailable) -- build the real,
-            # full-appendix PDF directly with the most generous variant rather than guessing.
-            return _build_once(deepcopy(data), **variants[0])
-        chosen = variant
-        # v93.64: was <= 4 -- the font-size increase above (readability fix) means the same
-        # content now needs a little more vertical space, so the fixed 3-hard-page-break
-        # narrative structure (see _build_once) can genuinely need a 4th page for a normal,
-        # moderate scan instead of only for an unusually large one. Loosened by one page so a
-        # normal scan still gets the more generous variants (dimension balance, longer
-        # excerpts) instead of being forced to the most compact one just to claw back the
-        # space the larger fonts now use.
-        if count <= 5:
+R_MARGIN_X = 16 * mm
+R_MARGIN_TOP = 18 * mm
+R_MARGIN_BOTTOM = 18 * mm
+R_W = PAGE_W - 2 * R_MARGIN_X
+_FRAME_PAD = 6            # SimpleDocTemplate's frame padding
+
+INK = colors.HexColor("#0F1A38")
+TEXT = colors.HexColor("#27314D")
+SOFT = colors.HexColor("#4F5973")
+LINE = colors.HexColor("#E1E6F0")
+PANEL = colors.HexColor("#F4F6FB")
+ACCENT = colors.HexColor("#2457E6")
+FIX_BG = colors.HexColor("#E8F7EF")
+FIX = colors.HexColor("#08703F")
+QUOTE_BG = colors.HexColor("#FFF7E3")
+MARK = "#FFE066"
+
+try:
+    from reportlab.lib.fonts import addMapping
+    for _family in (DISPLAY_REGULAR, DISPLAY_MEDIUM, DISPLAY_BOLD):
+        if _family.startswith("Manrope"):
+            for _b, _i, _name in ((0, 0, _family), (1, 0, DISPLAY_BOLD), (0, 1, _family), (1, 1, DISPLAY_BOLD)):
+                addMapping(_family, _b, _i, _name)
+    _GLYPHS = pdfmetrics.getFont(DISPLAY_REGULAR).face.charToGlyph if DISPLAY_REGULAR.startswith("Manrope") else None
+except Exception:
+    _GLYPHS = None
+
+
+def _rs(name, **kwargs):
+    base = dict(fontName=DISPLAY_REGULAR, fontSize=10.2, leading=15.2, textColor=TEXT)
+    base.update(kwargs)
+    return ParagraphStyle("r_" + name, **base)
+
+
+RS = {
+    "body": _rs("body"),
+    "body_ink": _rs("body_ink", textColor=INK),
+    "small": _rs("small", fontSize=8.8, leading=12.6, textColor=SOFT),
+    "tiny": _rs("tiny", fontSize=7.8, leading=10.4, textColor=SOFT),
+    "kicker": _rs("kicker", fontName=DISPLAY_BOLD, fontSize=8.6, leading=11, textColor=ACCENT, spaceAfter=3),
+    "h1": _rs("h1", fontName=DISPLAY_BOLD, fontSize=22, leading=27, textColor=INK, spaceAfter=4),
+    "section": _rs("section", fontName=DISPLAY_BOLD, fontSize=11.4, leading=15, textColor=INK, spaceBefore=9, spaceAfter=5),
+    "lead": _rs("lead", fontName=DISPLAY_BOLD, fontSize=17, leading=22, textColor=INK),
+    "title": _rs("title", fontName=DISPLAY_BOLD, fontSize=13.2, leading=17, textColor=INK),
+    "item": _rs("item", fontName=DISPLAY_BOLD, fontSize=10.4, leading=14, textColor=INK),
+    "quote": _rs("quote", fontSize=12.2, leading=18, textColor=INK),
+    "quote_s": _rs("quote_s", fontSize=10.2, leading=15, textColor=INK),
+    "fix": _rs("fix", fontSize=10.8, leading=16.4, textColor=INK),
+    "label": _rs("label", fontName=DISPLAY_BOLD, fontSize=8.6, leading=11.5, textColor=INK),
+    "tile_label": _rs("tile_label", fontName=DISPLAY_BOLD, fontSize=7.8, leading=10, textColor=SOFT),
+    "tile_num": _rs("tile_num", fontName=DISPLAY_BOLD, fontSize=30, leading=34, textColor=INK),
+    "th": _rs("th", fontName=DISPLAY_BOLD, fontSize=8.2, leading=11, textColor=WHITE),
+    "td": _rs("td", fontSize=8.8, leading=12.4),
+    "td_ink": _rs("td_ink", fontSize=8.8, leading=12.4, textColor=INK),
+}
+
+
+def font_safe(value) -> str:
+    """Quotes come from websites and can hold symbols the report font cannot draw (check marks, bullets): leave them out
+    instead of printing empty boxes."""
+    text = clean_text(value)
+    if _GLYPHS is None:
+        return text
+    return clean_text("".join(c for c in text if ord(c) in _GLYPHS or c.isspace()))
+
+
+def t(value) -> str:
+    return esc(font_safe(value))
+
+
+def _hex(color):
+    return "#" + color.hexval()[2:]
+
+
+def _box(rows, widths, *commands, pad=(0, 0, 0, 0), **kwargs):
+    """A table with the given paddings (left, right, top, bottom) and extra style commands."""
+    table = Table(rows, colWidths=widths, **kwargs)
+    style = [("LEFTPADDING", (0, 0), (-1, -1), pad[0]), ("RIGHTPADDING", (0, 0), (-1, -1), pad[1]),
+             ("TOPPADDING", (0, 0), (-1, -1), pad[2]), ("BOTTOMPADDING", (0, 0), (-1, -1), pad[3]), ("VALIGN", (0, 0), (-1, -1), "TOP")]
+    table.setStyle(TableStyle(style + list(commands)))
+    return table
+
+
+class _Chip(Flowable):
+    """A filled round number."""
+
+    def __init__(self, label, fill=None, size=7.2 * mm):
+        Flowable.__init__(self)
+        self.label, self.fill, self.size = str(label), fill or INK, size
+        self.width = self.height = size
+
+    def wrap(self, availWidth, availHeight):
+        return (self.size, self.size)
+
+    def draw(self):
+        c = self.canv
+        c.saveState()
+        c.setFillColor(self.fill)
+        c.circle(self.size / 2.0, self.size / 2.0, self.size / 2.0, stroke=0, fill=1)
+        c.setFillColor(WHITE)
+        size = self.size * 0.46 if len(self.label) < 3 else self.size * 0.36
+        c.setFont(DISPLAY_BOLD, size)
+        c.drawCentredString(self.size / 2.0, self.size / 2.0 - size * 0.35, self.label)
+        c.restoreState()
+
+
+class _Tick(Flowable):
+    """An empty tick box for the proof checklist (the font has no box character)."""
+    def __init__(self):
+        Flowable.__init__(self)
+        self.width = self.height = 3.4 * mm
+
+    def wrap(self, availWidth, availHeight):
+        return (self.width, self.height)
+
+    def draw(self):
+        c = self.canv
+        c.saveState()
+        c.setStrokeColor(FIX)
+        c.setLineWidth(1.1)
+        c.rect(0.5, 0, self.width - 1, self.height - 1, stroke=1, fill=0)
+        c.restoreState()
+
+
+class _Gauge(Flowable):
+    """0-100 bar in four bands with a marker at the score."""
+
+    def __init__(self, score, width):
+        Flowable.__init__(self)
+        self.score, self.width, self.height = score, width, 4.4 * mm
+
+    def wrap(self, availWidth, availHeight):
+        return (self.width, self.height)
+
+    def draw(self):
+        c = self.canv
+        c.saveState()
+        quarter = self.width / 4.0
+        rated = isinstance(self.score, (int, float))
+        for index, color in enumerate((GREEN, AMBER, RED, colors.HexColor("#A8221A"))):
+            c.setFillColor(color if rated else LINE)
+            c.rect(index * quarter, 1.2 * mm, quarter - 0.6, 1.8 * mm, stroke=0, fill=1)
+        if rated:
+            x = max(1.4 * mm, min(self.width - 1.4 * mm, self.width * float(self.score) / 100.0))
+            c.setFillColor(INK)
+            c.setStrokeColor(WHITE)
+            c.setLineWidth(1.2)
+            c.circle(x, 2.1 * mm, 1.8 * mm, stroke=1, fill=1)
+        c.restoreState()
+
+
+class _Masthead(Flowable):
+    """The full-width title band of page 1."""
+
+    def __init__(self, data):
+        Flowable.__init__(self)
+        self.data, self.width, self.height = data, R_W, 29 * mm
+
+    def wrap(self, availWidth, availHeight):
+        return (self.width, self.height)
+
+    def draw(self):
+        c = self.canv
+        meta = metadata(self.data)
+        c.saveState()
+        top = self.height + R_MARGIN_TOP + _FRAME_PAD
+        c.setFillColor(INK)
+        c.rect(-R_MARGIN_X, 0, PAGE_W, top, stroke=0, fill=1)
+        c.setFillColor(ACCENT)
+        c.rect(-R_MARGIN_X, 0, PAGE_W, 1.4 * mm, stroke=0, fill=1)
+        c.setFillColor(colors.HexColor("#9DB4FF"))
+        c.setFont(DISPLAY_BOLD, 8.6)
+        c.drawString(0, top - 10 * mm, "DURABLY SUSTAINABILITY CLAIMS RISK SCAN")
+        c.setFillColor(colors.HexColor("#C9D2EE"))
+        c.setFont(DISPLAY_REGULAR, 8.2)
+        c.drawRightString(self.width, top - 10 * mm, "In collaboration with Novarisq Consulting")
+        name = font_safe(company_name(self.data))
+        size = 30.0
+        while size > 17 and stringWidth(name, DISPLAY_BOLD, size) > self.width:
+            size -= 1
+        c.setFillColor(WHITE)
+        c.setFont(DISPLAY_BOLD, size)
+        c.drawString(0, top - 23.5 * mm, _fit_text_to_width(name, DISPLAY_BOLD, size, self.width))
+        c.setFillColor(colors.HexColor("#E4E9FA"))
+        c.setFont(DISPLAY_REGULAR, 9.2)
+        source = re.sub(r"^https?://", "", font_safe(meta["source"])).rstrip("/")
+        line = "  ·  ".join(x for x in (_fit_text_to_width(source, DISPLAY_REGULAR, 9.2, self.width * .55), _long_date(meta["date"]), meta["assessment"]) if x)
+        c.drawString(0, 11 * mm, _fit_text_to_width(line, DISPLAY_REGULAR, 9.2, self.width))
+        c.setFillColor(colors.HexColor("#B7C2E6"))
+        c.drawString(0, 5.8 * mm, _fit_text_to_width(f'{meta["coverage"]}  ·  Confidence: {meta["confidence"]}', DISPLAY_REGULAR, 9.2, self.width))
+        c.restoreState()
+
+
+def _long_date(value):
+    match = re.match(r"(\d{4})-(\d{2})-(\d{2})", value or "")
+    if not match or not 1 <= int(match.group(2)) <= 12:
+        return value or ""
+    months = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
+    return f"{int(match.group(3))} {months[int(match.group(2)) - 1]} {match.group(1)}"
+
+
+def section_title(text):
+    return Paragraph(esc(text.upper()), RS["section"])
+
+
+def page_heading(kicker, title, intro=""):
+    flow = [Paragraph(esc(kicker.upper()), RS["kicker"]), Paragraph(esc(title), RS["h1"])]
+    if intro:
+        flow.append(Paragraph(esc(intro), RS["body"]))
+    flow.append(Spacer(1, 5 * mm))
+    return flow
+
+
+def plain_why(claim, max_chars=420):
+    """The reason without the internal "EmpCo risk:" prefix, as a normal sentence."""
+    text = re.sub(r"^(EmpCo risk|Social-claim risk|UCPD risk):\s*", "", why_text(claim, max_chars))
+    return text[:1].upper() + text[1:]
+
+
+def verdict_status(claim):
+    if str(claim.get("legal_basis_category") or "").lower() == "prohibited":
+        return "This wording matches a practice on the EU list of banned commercial practices."
+    return "This wording can mislead unless it is specific and backed by evidence."
+
+
+def summary_box(data, clusters):
+    """The verdict: one headline and one or two plain sentences that are specific to this scan."""
+    inconclusive = bool(data.get("result_inconclusive"))
+    details = []
+    if clusters:
+        top = clusters[0]["representative"]
+        lead = "1 claim to fix before you publish again." if len(clusters) == 1 else f"{len(clusters)} types of claim to fix before you publish again."
+        phrase = trigger_phrase(top)
+        count = len(clusters[0]["occurrences"])
+        wording = f"“{phrase}”" if phrase else f"“{bounded_text(claim_excerpt(top, 90), 90)}”"
+        details.append(f"Start with the {claim_title(top).lower()}: {wording}" + (f" and {count - 1} similar passage{'s' if count != 2 else ''}." if count > 1 else "."))
+        details.append(verdict_status(top))
+    else:
+        lead = "We found no claim that needs clearer wording or stronger evidence."
+        details.append("This covers the material reviewed, not everything the company publishes.")
+    unclear = _verify_block(data)[1]     # the same figure as in the "To verify" section
+    if unclear:     # page 1 must not read as "nothing else to look at"
+        if not clusters:
+            lead = "No claim is clear enough to rate, but some passages need your check."
+            details = []
+        details.append(f"A further {unclear} passage(s) are not clear enough to rate: see “To verify”. They are not in the score.")
+    if inconclusive and not clusters:
+        lead = "This scan is inconclusive."
+        details = ["Too little of the website could be read, and no claim was found in the part that could. Please run the scan again or upload the relevant documents."]
+    stack = [Paragraph(esc(lead), RS["lead"]), Spacer(1, 2.4 * mm), Paragraph(t(" ".join(details)), RS["body"])]
+    fallback = clean_text(data.get("fallback_note") or "")
+    if fallback:
+        # shown only when it is not certain that the right company or source was read
+        note = Paragraph(t(bounded_text(fallback, 170)), RS["small"])
+        return _box([[stack, note]], [R_W * .72, R_W * .28], ("BACKGROUND", (-1, 0), (-1, 0), PANEL), ("LEFTPADDING", (-1, 0), (-1, 0), 8),
+                    pad=(0, 8, 2, 2))
+    return _box([[stack]], [R_W], pad=(0, 0, 2, 2))
+
+
+def score_card(label, value, risk, note="", card_width=None):
+    risk_col = risk_color(risk)
+    card_width = card_width or (R_W / 3 - 6)
+    inner = card_width - 18
+    number = (f'<font color="{_hex(risk_col)}">{esc(value)}</font><font size="10" color="{_hex(SOFT)}"> /100</font>'
+              if isinstance(value, (int, float)) else esc(value))
+    rows = [[Paragraph(esc(label.upper()), RS["tile_label"])], [Paragraph(number, RS["tile_num"])],
+            [Paragraph(f'<font color="{_hex(risk_col)}"><b>{esc(risk)} risk</b></font>' if str(risk) in ("Low", "Medium", "High", "Very high")
+                       else f'<font color="{_hex(risk_col)}"><b>{esc(risk)}</b></font>', RS["item"])],
+            [_Gauge(value, inner)]]
+    if note:
+        rows.append([Paragraph(esc(bounded_text(note, 115)), RS["tiny"])])
+    return _box([[_box(rows, [inner], pad=(0, 0, 1.5, 1.5))]], [card_width], ("BACKGROUND", (0, 0), (-1, -1), PANEL),
+                ("LINEABOVE", (0, 0), (-1, 0), 3.2, risk_col), pad=(9, 9, 8, 8))
+
+
+def score_row(data):
+    column = R_W / 3
+    inconclusive = bool(data.get("result_inconclusive"))
+    if inconclusive:
+        # only the fixed baseline was computed (too little of the site could be read, no claim found): no number, no risk colour
+        values = [("—", "Inconclusive")] * 3
+        note = "Too little of the site could be read to rate it."
+    else:
+        values = [(data.get("global_score", data.get("overall_score", "—")), data.get("global_risk", data.get("overall_risk", "Not assessed"))),
+                  (data.get("green_score", "—"), data.get("green_risk", "Not assessed")),
+                  (data.get("social_score", "—"), data.get("social_risk", "Not assessed"))]
+        note = ""
+    labels = ("Overall claims risk", "Green claims risk", "Social claims risk")
+    cards = [score_card(label, value, risk, note=note, card_width=column - 5) for label, (value, risk) in zip(labels, values)]
+    return _box([cards], [column] * 3, ("ALIGN", (1, 0), (1, 0), "CENTER"), ("ALIGN", (2, 0), (2, 0), "RIGHT"))
+
+
+def entity_context_bar(data):
+    """Sector, narrative context and retained external signals. Deliberately not a fourth score card: it says nothing about
+    which company was identified."""
+    ctx = data.get("entity_context_indicator") or {}
+    level = clean_text(ctx.get("level") or "Not assessed")
+    note = clean_text(ctx.get("note") or "")
+    left = Paragraph(f'<b>CONTEXT SIGNALS</b><br/><font color="{_hex(risk_color(level))}"><b>{esc(level)}</b></font>', RS["label"])
+    right = Paragraph(t(bounded_text(note, 260)) if note else "No additional context-signal note.", RS["small"])
+    return _box([[left, right]], [R_W * .27, R_W * .73], ("BACKGROUND", (0, 0), (-1, -1), PANEL), pad=(9, 9, 7, 7))
+
+
+def _notice(title, body_html, color, background):
+    return _box([[Paragraph(f'<b>{esc(title)}</b><br/>{body_html}', RS["small"])]], [R_W], ("BACKGROUND", (0, 0), (-1, -1), background),
+                ("LINEBEFORE", (0, 0), (0, -1), 3.2, color), pad=(11, 10, 7, 8))
+
+
+def reliability_panel(data):
+    warning = reliability_warning(data)
+    return _notice("DATA RELIABILITY", t(warning), AMBER, AMBER_SOFT) if warning else None
+
+
+def scope_panel(data):
+    """Market, language and audience of this scan, and what was left unassessed."""
+    notes = [clean_text(n) for n in (data.get("scope_notes") or []) if clean_text(n)]
+    return _notice("SCOPE OF THIS SCAN", "<br/>".join(t(n) for n in notes), ACCENT, PANEL) if notes else None
+
+
+def _highlight(claim, max_chars):
+    """The quoted wording with the flagged words marked."""
+    return font_safe_markup(highlighted_excerpt(claim, max_chars)).replace('backColor="#FDE87A"', f'backColor="{MARK}"')
+
+
+def font_safe_markup(markup):
+    if _GLYPHS is None:
+        return markup
+    return "".join(c for c in markup if ord(c) in _GLYPHS or c.isspace())
+
+
+def _legal_chip(claim):
+    label, color = legal_basis_label(claim)
+    return f'<font color="{_hex(color)}"><b>{esc(label)}</b></font>' if label else ""
+
+
+def risk_driver_table(selected, max_rows=4):
+    """Page 1: the claim groups at a glance, with the wording itself. Numbers match the cards that follow."""
+    rows = []
+    for index, cluster in enumerate(selected[:max_rows], 1):
+        claim = cluster["representative"]
+        title = claim_title(claim) + occurrence_count_label(cluster, compact=True)
+        middle = [Paragraph(t(bounded_text(title, 80)), RS["item"]), Paragraph(_highlight(claim, 82), RS["quote_s"])]
+        right = [_RiskBadge(claim_risk(claim), risk_color(claim_risk(claim)), width=21 * mm, height=7 * mm)]
+        rows.append([_Chip(index, risk_color(claim_risk(claim))), middle, right])
+    if not rows:
+        rows.append([_Chip("-"), [Paragraph("No material signal", RS["item"])], ""])
+    return _box(rows, [11 * mm, R_W - 11 * mm - 23 * mm, 23 * mm], ("LINEBELOW", (0, 0), (-1, -2), .8, LINE), ("ALIGN", (2, 0), (2, -1), "RIGHT"),
+                pad=(0, 0, 4, 5))
+
+
+def _whole_sentences(value, max_chars):
+    """As many whole sentences as fit. Only a first sentence that is too long on its own is cut."""
+    value = clean_text(value)
+    kept = ""
+    for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z])", value):
+        if len(kept) + len(sentence) + 1 > max_chars:
             break
-    final_probe = _build_once(deepcopy(data), **chosen)
-    final_count = _page_count(final_probe)
-    if final_count is None:
-        return final_probe
-    return _build_once(deepcopy(data), total_pages=final_count, **chosen)
+        kept = f"{kept} {sentence}".strip()
+    return kept or bounded_text(value, max_chars)
+
+
+def _action_text(item, company, max_chars):
+    """Whole sentences only. The list of claim areas in brackets is left out: the table above already shows them."""
+    raw = clean_text(item.get("action") or item.get("description") or "")
+    raw = re.sub(r"(claim areas) \([^()]*\)", r"\1", raw)
+    title, desc = compact_action(dict(item, action=raw, description=raw), company)
+    return title, _whole_sentences(raw or desc, max_chars)
+
+
+def actions_table(data, has_material_claims=True, desc_chars=245):
+    # Every priority action must trace to a finding; when there is none, say so instead of padding with generic advice.
+    if not has_material_claims:
+        p = Paragraph("No priority action is linked to a specific finding here, since none was retained in this scan. "
+                      "Maintaining a claim register, evidence files and an approval workflow remains good practice regardless.", RS["small"])
+        return _box([[p]], [R_W], ("BACKGROUND", (0, 0), (-1, -1), PANEL), pad=(10, 10, 8, 8))
+    raw = list(data.get("company_action_plan") or [])[:3]
+    defaults = [{"title": "Review priority claims", "action": "Review exact wording, audience, scope and supporting evidence."},
+                {"title": "Close evidence gaps", "action": "Create claim-specific evidence files with accountable owners."},
+                {"title": "Implement claim governance", "action": "Require sustainability, legal, compliance and marketing approval before publication."}]
+    while len(raw) < 3:
+        raw.append(defaults[len(raw)])
+    rows = []
+    for index, item in enumerate(raw, 1):
+        title, desc = _action_text(item, company_name(data), desc_chars)
+        rows.append([_Chip(index, ACCENT), Paragraph(f'<font color="{_hex(INK)}"><b>{t(title)}</b></font><br/>{t(desc)}', RS["small"])])
+    return _box(rows, [11 * mm, R_W - 11 * mm], pad=(0, 0, 3, 3))
+
+
+_BRACKET_RE = re.compile(r"\[[^\[\]]{1,200}\]")
+
+
+def _fill_in(template):
+    """The parts the company must fill in stand out."""
+    return _BRACKET_RE.sub(lambda m: f'<font color="{_hex(FIX)}"><b>{m.group(0)}</b></font>', t(template))
+
+
+def _evidence_checklist(claim, width):
+    needed = claim.get("evidence_needed")
+    if isinstance(needed, (list, tuple)):
+        items = [clean_text(x) for x in needed if clean_text(x)][:8]
+    else:
+        items = [clean_text(needed)] if clean_text(needed) else []
+    items = items or [evidence_gap_text(claim)]
+    cells = [_box([[_Tick(), Paragraph(t(x[:1].upper() + x[1:]), RS["td_ink"])]], [6 * mm, width / 2 - 8 * mm], pad=(0, 0, 1.5, 1.5)) for x in items]
+    rows = [[cells[i], cells[i + 1] if i + 1 < len(cells) else ""] for i in range(0, len(cells), 2)]
+    return _box(rows, [width / 2, width / 2])
+
+
+def claim_card(cluster, excerpt_chars=220, material=False, ref=None, show_example=True):
+    """One claim group in two columns: on the left what is said now and why that is a problem, on the right what to say
+    instead. A single table of rows, so a long card continues on the next page between two rows."""
+    claim = cluster["representative"]
+    ref_tag = f"#{ref} &middot; " if ref else ""
+    if not is_material(claim):
+        note = clean_text(claim.get("claim_text") or claim.get("why_flagged") or "No material sustainability claim was retained in the reviewed material.")
+        return _box([[Paragraph(ref_tag + t(claim_title(claim)), RS["title"])], [Paragraph(t(note), RS["body"])]], [R_W],
+                    ("BACKGROUND", (0, 0), (-1, -1), PANEL), pad=(12, 12, 8, 8))
+    risk = claim_risk(claim)
+    color = risk_color(risk)
+    left_w, right_w = R_W * .44, R_W * .56
+    rows, styles = [], []
+
+    def add(left, right=None, left_bg=None, right_bg=None, top=7, bottom=7, line=False):
+        index = len(rows)
+        if right is None:                                   # one block over both columns
+            rows.append([left, ""])
+            styles.append(("SPAN", (0, index), (1, index)))
+        else:
+            rows.append([left, right])
+        styles.extend([("TOPPADDING", (0, index), (-1, index), top), ("BOTTOMPADDING", (0, index), (-1, index), bottom)])
+        if left_bg is not None:
+            styles.append(("BACKGROUND", (0, index), (-1 if right is None else 0, index), left_bg))
+        if right_bg is not None:
+            styles.append(("BACKGROUND", (1, index), (1, index), right_bg))
+        if line:
+            styles.append(("LINEABOVE", (0, index), (-1, index), .8, LINE))
+
+    title = claim_title(claim) + occurrence_count_label(cluster)
+    heading = [Paragraph(ref_tag + t(title), RS["title"]), Paragraph(_legal_chip(claim), RS["small"])]
+    add(_box([[heading, _RiskBadge(risk, color, width=23 * mm, height=8.4 * mm)]], [R_W - 24 - 25 * mm, 25 * mm], ("ALIGN", (1, 0), (1, 0), "RIGHT")),
+        top=10, bottom=9)
+    styles.append(("LINEABOVE", (0, 0), (-1, 0), 3.4, color))
+
+    add(Paragraph("WHAT YOU SAY NOW", RS["label"]), Paragraph(f'<font color="{_hex(FIX)}">SAY THIS INSTEAD</font>', RS["label"]),
+        QUOTE_BG, FIX_BG, top=7, bottom=2, line=True)
+
+    template = ready_to_use_rewrite_text(claim, 1600)
+    said = [Paragraph(_highlight(claim, excerpt_chars), RS["quote"]), Spacer(1, 1 * mm), Paragraph(t(claim_source(claim, 60)), RS["tiny"])]
+    words = wording_distribution_text(cluster)
+    if words:
+        said += [Spacer(1, 3 * mm), Paragraph(f"<b>Words we flagged:</b> {t(words)}", RS["small"])]
+    instead = [Paragraph(t(rewrite_text(claim, 330)), RS["body_ink"])]
+    if template:
+        instead += [Spacer(1, 3 * mm), Paragraph("Reusable wording: fill in the [brackets], then verify", RS["tiny"]), Spacer(1, .8 * mm),
+                    Paragraph(_fill_in(template), RS["fix"])]
+    add(said, instead, QUOTE_BG, FIX_BG, top=4, bottom=10)
+
+    why = [Paragraph("WHY IT IS A PROBLEM", RS["label"]), Spacer(1, 1.2 * mm), Paragraph(t(plain_why(claim)), RS["body"])]
+    explain = []
+    example = rewrite_example_text(claim, 520)
+    if template and example and show_example:
+        explain += [Paragraph("Fictional example, for illustration only (not about this company)", RS["tiny"]), Spacer(1, .8 * mm),
+                    Paragraph(t(example), RS["small"]), Spacer(1, 2.4 * mm)]
+    note = rewrite_note_text(claim)
+    if template and note:
+        explain.append(Paragraph(f"<b>Why this wording, and when to use it:</b> {t(note)}", RS["small"]))
+    add(why, explain or "", None, FIX_BG, top=9, bottom=10, line=True)
+
+    shown = {clean_text(claim.get("ready_to_use_rewrite") or "")}
+    others = other_occurrence_excerpts(cluster, max_items=4 if material else 2, max_chars=170)
+    if others:
+        add(Paragraph("ALSO ON YOUR PAGES", RS["label"]), Paragraph(f'<font color="{_hex(FIX)}">FOR THIS PASSAGE</font>', RS["label"]),
+            QUOTE_BG, FIX_BG, top=8, bottom=2, line=True)
+        styles.append(("NOSPLIT", (0, len(rows) - 1), (-1, len(rows))))     # never a heading alone at the foot of a page
+    for position, other in enumerate(others):
+        extra = ""
+        if (claim_risk(other), str(other.get("legal_basis_category") or "").lower()) != (risk, str(claim.get("legal_basis_category") or "").lower()):
+            extra = f" · {claim_risk(other)}, {legal_basis_label(other)[0]}"
+        left = [Paragraph(_highlight(other, 170), RS["quote_s"]), Paragraph(t(claim_source(other, 55) + extra), RS["tiny"])]
+        own = clean_text(other.get("ready_to_use_rewrite") or "")
+        if own and own not in shown:
+            shown.add(own)
+            label = trigger_phrase(other) or bounded_text(clean_text(claim_excerpt(other, 200)), 40)
+            right = [Paragraph(f"Different wording, “{t(bounded_text(label, 40))}”: reusable version", RS["tiny"]), Spacer(1, .8 * mm),
+                     Paragraph(_fill_in(bounded_text(own, 1600)), RS["body_ink"])]
+        else:
+            right = Paragraph("Same pattern as above: fill in the facts that belong to this passage.", RS["small"])
+        add(left, right, QUOTE_BG, FIX_BG, top=6, bottom=8, line=position > 0)
+    for label, wording in other_rewrites(cluster, 2 if material else 1):
+        if clean_text(wording) not in shown:
+            shown.add(clean_text(wording))
+            add(Paragraph(f"Different wording, “{t(label)}”", RS["small"]), Paragraph(_fill_in(wording), RS["body_ink"]), QUOTE_BG, FIX_BG, line=True)
+
+    more = len(cluster["occurrences"]) - 1 - len(others)
+    if more > 0:
+        add(Paragraph(f"{more} more passage{'s' if more != 1 else ''} of this kind: see the full list of findings.", RS["small"]), top=6, bottom=6, line=True)
+
+    proof_row = len(rows)
+    add([Paragraph("PROOF YOU NEED BEFORE PUBLISHING", RS["label"]), Spacer(1, 2 * mm), _evidence_checklist(claim, R_W - 24)], top=10, bottom=7, line=True)
+    legal = _whole_sentences(legal_basis_explanation_text(claim, 5000), 700)
+    if legal:
+        add(Paragraph(f"<b>Legal basis:</b> {t(legal)}", RS["small"]), left_bg=PANEL, top=7, bottom=8)
+
+    if len(rows) - proof_row > 1:                           # the legal basis never ends up alone on the next page
+        styles.append(("NOSPLIT", (0, proof_row), (-1, len(rows) - 1)))
+    table = Table(rows, colWidths=[left_w, right_w])
+    table.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 12), ("RIGHTPADDING", (0, 0), (-1, -1), 12), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                               ("BOX", (0, 0), (-1, -1), .8, LINE)] + styles))
+    return table
+
+
+def _data_table(header, body, widths):
+    rows = [[Paragraph(h, RS["th"]) for h in header]] + body
+    commands = [("BACKGROUND", (0, 0), (-1, 0), INK), ("LINEBELOW", (0, 1), (-1, -1), .6, LINE)]
+    commands += [("BACKGROUND", (0, i), (-1, i), PANEL) for i in range(2, len(rows), 2)]
+    return _box(rows, widths, *commands, pad=(6, 6, 6, 7), repeatRows=1)
+
+
+def full_claim_inventory_table(data, max_rows=60, ref_lookup=None):
+    """Every materially retained finding. max_rows only guards against pathological input."""
+    rows_data = [r for r in (data.get("claim_inventory") or data.get("findings") or []) if isinstance(r, dict) and is_material(r)]
+    if not rows_data:
+        rows_data = [r for r in (list(data.get("green_findings") or []) + list(data.get("social_findings") or [])) if isinstance(r, dict) and is_material(r)]
+    rows_data.sort(key=lambda c: (risk_rank(c), float(c.get("claim_score") or 0)), reverse=True)
+    total = len(rows_data)
+    body = []
+    for index, claim in enumerate(rows_data[:max_rows], 1):
+        number = (ref_lookup or {}).get(claim_title(claim).lower())
+        note = f' <font color="{_hex(SOFT)}">(Finding #{number} above)</font>' if number else ""
+        area = (f'<b>{t(bounded_text(claim_title(claim), 44))}</b>{note}<br/>'
+                f'<font color="{_hex(risk_color(claim_risk(claim)))}"><b>{t(claim_risk(claim))}</b></font>')
+        body.append([Paragraph(str(index), RS["td"]), Paragraph(area, RS["td_ink"]), Paragraph(_highlight(claim, 130), RS["td_ink"]),
+                     Paragraph(t(claim_source(claim, 40)), RS["td"])])
+    if not body:
+        body.append([Paragraph("—", RS["td"]), Paragraph("No material signal", RS["td"]), Paragraph("—", RS["td"]), Paragraph("Reviewed material", RS["td"])])
+    table = _data_table(("#", "CLAIM AREA", "EXCERPT", "SOURCE"), body, [10 * mm, 48 * mm, R_W - 10 * mm - 48 * mm - 36 * mm, 36 * mm])
+    if total <= max_rows:
+        return [table]
+    note = Paragraph(f"Showing the {max_rows} highest-risk of {total} retained findings; the full list remains available in the online scan.", RS["small"])
+    return [table, Spacer(1, 2.4 * mm), note]
+
+
+def _why_verify(item):
+    return bounded_text(clean_text(item.get("substantiation_note")), 330)
+
+
+def _verify_block(data):
+    """(items, total) of the passages to verify; older saved results hold them under ai_review only."""
+    block = data.get("to_verify")
+    if not isinstance(block, dict):
+        review = data.get("ai_review") or {}
+        block = {"findings": review.get("findings"), "total": review.get("total_to_check")}
+    items = [i for i in (block.get("findings") or []) if isinstance(i, dict)]
+    return items, block.get("total") or len(items)
+
+
+def to_verify_flow(data):
+    """Passages that could be claims but are not clear enough to rate: a compact list, never part of the score."""
+    items, total = _verify_block(data)
+    if not items:
+        return []
+    flow = page_heading("Not in the score", "To verify",
+                        "These passages could be claims, but it is not clear enough to rate them: for example a general intention, or "
+                        "possible proof close to the passage. Decide for each one whether you present it to customers as a fact, and "
+                        "whether you can back it up.")
+    body = []
+    for number, item in enumerate(sorted(items, key=lambda i: (clean_text(i.get("type")), not i.get("annex_i"))), 1):
+        passage = [Paragraph(f'<b>{t(clean_text(item.get("type")) or "Sustainability claim")}</b>', RS["td_ink"]),
+                   Paragraph(f'“{t(bounded_text(item.get("claim"), 300))}”', RS["td_ink"]),
+                   Paragraph(t(claim_source(item, 45)), RS["tiny"])]
+        why = [Paragraph(t(_why_verify(item)), RS["td"])]
+        if item.get("annex_i"):
+            why.append(Paragraph(f'<font color="{_hex(RED)}"><b>If it is a claim: resembles a banned practice (Annex I).</b></font>', RS["td"]))
+        body.append([Paragraph(str(number), RS["td"]), passage, why])
+    flow.append(_data_table(("#", "PASSAGE ON YOUR PAGES", "WHAT TO CHECK"), body, [10 * mm, (R_W - 10 * mm) * .56, (R_W - 10 * mm) * .44]))
+    if total > len(items):
+        flow += [Spacer(1, 2.4 * mm), Paragraph(f"Showing {len(items)} of {total} passages, the most sensitive first.", RS["small"])]
+    return flow
+
+
+def external_signal_card(signal, width):
+    title = bounded_text(signal.get("title") or "External public-source signal", 90)
+    status = bounded_text(signal.get("status") or "Status unclear", 38)
+    review = bounded_text(signal.get("review_status") or "Included — needs a human check", 50)
+    source = signal.get("source_name") or urlparse(clean_text(signal.get("url"))).netloc.replace("www.", "") or clean_text(signal.get("category") or "External source")
+    date = clean_text(signal.get("published_date") or "Date not available (age not verified)")
+    age = clean_text(signal.get("age_status") or "")
+    if signal.get("seen_in_earlier_scan"):
+        date += " · also found in an earlier scan"
+    if age == "closed":
+        date += " · reported as closed, weighed lighter"
+    elif age == "older":
+        date += " · older case, weighed lighter"
+    content = first_sentence(signal.get("content") or "", 160)
+    related = clean_text(signal.get("related_claim_area") or ("Environmental claims" if signal.get("dimension") == "green" else "Social / labour claims"))
+    url = clean_text(signal.get("url"))
+    if url.lower().startswith(("http://", "https://")):      # never a javascript: or data: link from outside content
+        href = esc(url).replace('"', "&quot;")
+        title_html = f'<a href="{href}" color="#0F1A38"><u>{t(title)}</u></a>'
+    else:
+        title_html = t(title)
+    rows = [[Paragraph(title_html, RS["item"])],
+            [Paragraph(f'<b>{t(source)}</b> · {t(date)}<br/><font color="{_hex(RED)}"><b>{t(status)}</b></font> · {t(review)}', RS["tiny"])]]
+    if content:
+        rows.append([Paragraph(t(content), RS["small"])])
+    rows.append([Paragraph(f'<b>Related claim area:</b> {t(related)} · <b>About this company:</b> {t(_plain_entity_match(signal.get("entity_match")))}', RS["tiny"])])
+    return _box([[_box(rows, [width - 22], pad=(0, 0, 2, 2))]], [width], ("BACKGROUND", (0, 0), (-1, -1), PANEL), pad=(11, 11, 8, 9))
+
+
+def external_panel(data, limit):
+    signals, total = external_signals(data, limit)
+    rows = [[Paragraph("Only critical or negative external sources are shown here — positive, neutral and the company's own sources are left out. "
+                       "They were found automatically: check that each one is accurate, about the right company and relevant to the claim.", RS["small"])]]
+    if signals:
+        rows += [[external_signal_card(signal, R_W)] for signal in signals]
+    else:
+        if _is_internal_document_scan(data):
+            empty = "Not completed — external-source screening is not performed for internal-document scans."
+        else:
+            # per dimension: not performed, failed, partly completed or completed with nothing found are different things
+            verification = data.get("external_verification_status") or {}
+            lines = []
+            for label, key in (("Green claims", "green"), ("Social claims", "social")):
+                status = clean_text(verification.get(key))
+                if not status:
+                    continue
+                if status.startswith("Performed"):
+                    tag, detail = "Completed", status.removeprefix("Performed — ")
+                elif status.startswith("Partially performed"):
+                    tag, detail = "Partly completed", status.removeprefix("Partially performed ").lstrip("(").replace(") — ", ", ", 1)
+                elif status.startswith("Attempted but failed"):
+                    tag, detail = "Not completed", status.removeprefix("Attempted but failed ").lstrip("(").replace(") — ", ", ", 1)
+                else:
+                    tag, detail = "Not completed", status.removeprefix("Not performed ").strip("()")
+                detail = detail.replace("provider/query attempts", "automated source checks")
+                lines.append(f"<b>{esc(label)}:</b> {tag} — {t(detail)}")
+            empty = "<br/>".join(lines) if lines else "No negative external public-source signal was retained."
+        rows.append([_box([[Paragraph(empty, RS["small"])]], [R_W], ("BACKGROUND", (0, 0), (-1, -1), PANEL), pad=(11, 11, 8, 8))])
+    if total > len(signals):
+        rows.append([Paragraph(f"Showing {len(signals)} of {total} retained external signals; the rest remain available in the online scan.", RS["small"])])
+    return _box(rows, [R_W], pad=(0, 0, 3, 3))
+
+
+def _two_columns(left, right, left_share):
+    return _box([[left, right]], [R_W * left_share, R_W * (1 - left_share)], ("BACKGROUND", (0, 0), (-1, -1), PANEL),
+                ("LINEBEFORE", (1, 0), (1, 0), 2.5, WHITE), pad=(11, 11, 9, 10))
+
+
+def assessment_basis(data):
+    meta = metadata(data)
+    left = [Paragraph("COVERAGE AND CONFIDENCE", RS["label"]), Paragraph(t(f'{meta["coverage"]} · {meta["confidence"]}'), RS["body_ink"]),
+            Paragraph(t(meta["confidence_reason"]), RS["small"]), Paragraph(t(_assessment_scope_text(data)), RS["small"])]
+    right = [Paragraph("RELEVANT REGULATIONS", RS["label"]), Paragraph(t(_regulatory_basis_text(data)), RS["small"])]
+    return _two_columns(left, right, .52)
+
+
+def coverage_sources_methodology(data, limit=5):
+    pages, documents, summary = scan_inventory_items(data)
+    combined = pages + documents
+    shown = combined[:max(1, limit)]
+    n_pages = _int_or(summary, "website_pages_reviewed", len(pages))
+    n_docs = _int_or(summary, "documents_reviewed", len(documents))
+    n_domains = _int_or(summary, "domains_reviewed", 0)
+    parts = []
+    if n_pages:
+        parts.append(f"{n_pages} website page{'s' if n_pages != 1 else ''}")
+    if n_docs:
+        parts.append(f"{n_docs} document{'s' if n_docs != 1 else ''}")
+    if not parts:
+        count_line = "Coverage not available"
+    elif n_domains:
+        count_line = f"{' and '.join(parts)} reviewed across {n_domains} domain{'s' if n_domains != 1 else ''}"
+    else:
+        count_line = f"{' and '.join(parts)} reviewed"
+    lines = [inventory_source_label(x) for x in shown]
+    if len(combined) > len(shown):
+        lines.append(f"+ {len(combined) - len(shown)} additional reviewed source(s) listed in the online scan")
+    left = [Paragraph("REVIEWED PAGES AND DOCUMENTS", RS["label"]), Paragraph(esc(count_line), RS["body_ink"]),
+            Paragraph("<br/>".join(f"• {t(x)}" for x in lines) if lines else "Source list not available.", RS["small"])]
+    right = [Paragraph("METHODOLOGY", RS["label"]),
+             Paragraph(t(_methodology_access_note(data)) + " This scan applies the EU's EmpCo Directive, the Forced Labour Regulation and Durably's own "
+                       "claim-risk methodology — see the full methodology PDF for details.", RS["small"])]
+    return _two_columns(left, right, .58)
+
+
+def _draw_page_paper(canvas):
+    canvas.saveState()
+    canvas.setFillColor(WHITE)
+    canvas.rect(0, 0, PAGE_W, PAGE_H, stroke=0, fill=1)
+    canvas.restoreState()
+
+
+def draw_footer(canvas, doc):
+    _draw_page_paper(canvas)
+    page = canvas.getPageNumber()
+    name = font_safe(company_name(getattr(doc, "report_data", {}) or {}))
+    canvas.saveState()
+    if page > 1:
+        canvas.setFont(DISPLAY_BOLD, 8)
+        canvas.setFillColor(INK)
+        canvas.drawString(R_MARGIN_X, PAGE_H - 11 * mm, _fit_text_to_width(name, DISPLAY_BOLD, 8, R_W * .6))
+        canvas.setFont(DISPLAY_REGULAR, 8)
+        canvas.setFillColor(SOFT)
+        canvas.drawRightString(PAGE_W - R_MARGIN_X, PAGE_H - 11 * mm, "Sustainability claims report")
+        canvas.setStrokeColor(LINE)
+        canvas.setLineWidth(.8)
+        canvas.line(R_MARGIN_X, PAGE_H - 13.5 * mm, PAGE_W - R_MARGIN_X, PAGE_H - 13.5 * mm)
+    canvas.setStrokeColor(LINE)
+    canvas.setLineWidth(.8)
+    canvas.line(R_MARGIN_X, 12 * mm, PAGE_W - R_MARGIN_X, 12 * mm)
+    font, size = DISPLAY_REGULAR, 6.8
+    canvas.setFont(font, size)
+    canvas.setFillColor(SOFT)
+    total = getattr(doc, "total_pages_hint", None)
+    label = f"Page {page} of {total}" if total else f"Page {page}"
+    disclaimer = "Indicative screening only — not legal advice. Results require legal, compliance and subject-matter review before external use."
+    canvas.drawString(R_MARGIN_X, 8.4 * mm, _fit_text_to_width(disclaimer, font, size, R_W - stringWidth(label, font, size) - 6 * mm))
+    canvas.drawRightString(PAGE_W - R_MARGIN_X, 8.4 * mm, label)
+    credit = "© Durably, in collaboration with Novarisq Consulting"
+    room = R_W - stringWidth(credit + " · ", font, size)
+    canvas.drawString(R_MARGIN_X, 5 * mm, credit + (" · " + _fit_text_to_width(name, font, size, room) if name and room > 15 * mm else ""))
+    canvas.restoreState()
+
+
+_MAX_CARDS = 10
+
+
+def detail_clusters(clusters):
+    """The groups that get their own card: every group of medium risk or higher, and always the first one."""
+    chosen = [c for c in clusters if c["group_priority"][0] >= 2][:_MAX_CARDS]
+    return chosen or clusters[:1]
+
+
+def _score_notes(data):
+    return Paragraph(f"{esc(_SCORE_TIER_LEGEND)} Scores weigh the wording, the evidence gaps and the context; see Methodology for how.", RS["tiny"])
+
+
+def _document(data, buffer, total_pages):
+    doc = SimpleDocTemplate(buffer, pagesize=A4, leftMargin=R_MARGIN_X - _FRAME_PAD, rightMargin=R_MARGIN_X - _FRAME_PAD,
+                            topMargin=R_MARGIN_TOP, bottomMargin=R_MARGIN_BOTTOM - _FRAME_PAD, allowSplitting=1,
+                            title=f"{company_name(data)} — Sustainability Claims Risk Scan", author="Durably", subject="Sustainability claims risk scan report")
+    doc.report_data = data
+    doc.total_pages_hint = total_pages
+    return doc
+
+
+def _about_flow(data, with_external, external_limit, source_limit):
+    flow = page_heading("About this scan", "How to read this report", _whole_sentences(score_relationship_text(data, 5000), 700))
+    if with_external:
+        flow += [section_title("External concerns identified"), external_panel(data, external_limit)]
+    scope = scope_panel(data)
+    if scope is not None:
+        flow += [Spacer(1, 4 * mm), scope]
+    flow += [Spacer(1, 4 * mm), entity_context_bar(data), section_title("Scope and legal frame"), assessment_basis(data),
+             KeepTogether([section_title("What we looked at"), coverage_sources_methodology(data, source_limit)]),
+             KeepTogether([section_title("How scores and findings are determined"), Paragraph(esc(_SCORE_TIER_LEGEND), RS["small"]), Spacer(1, 2 * mm),
+                           Paragraph(esc(_SCORE_WEIGHTING_METHODOLOGY_NOTE), RS["small"]), Spacer(1, 2 * mm),
+                           Paragraph(esc(_FINDING_SELECTION_METHODOLOGY_NOTE), RS["small"])])]
+    return flow
+
+
+def _height(flow):
+    return sum(f.wrap(R_W, 10000)[1] + f.getSpaceBefore() + f.getSpaceAfter() for f in flow)
+
+
+def _page_one(data, clusters, cards, warning):
+    """The dashboard. With a long company name, a source note or a data warning there is less room: show fewer rows or shorter
+    actions, so that the three actions never move to a second page."""
+    room = A4[1] - R_MARGIN_TOP - R_MARGIN_BOTTOM + _FRAME_PAD - 2 * _FRAME_PAD
+    for rows, desc_chars in ((4, 245), (3, 245), (3, 170), (2, 170), (2, 110), (1, 110), (1, 70)):
+        shown = min(len(cards), rows)
+        flow = [_Masthead(data), Spacer(1, 6 * mm), summary_box(data, clusters), section_title("Score overview"), score_row(data),
+                Spacer(1, 2.4 * mm), _score_notes(data)]
+        if warning is not None:
+            # on page 1: a coverage limitation can make the conclusion above less certain
+            flow += [Spacer(1, 3 * mm), warning]
+        flow += [section_title("Your claims at a glance"), risk_driver_table(cards, max_rows=shown)]
+        if len(clusters) > shown:
+            flow.append(Paragraph(f"{len(clusters) - shown} more group(s) of claims follow on the next pages.", RS["tiny"]))
+        flow += [section_title("Do these three things first"), actions_table(data, has_material_claims=True, desc_chars=desc_chars)]
+        if _height(flow) <= room:
+            break
+    return flow
+
+
+def _build_once(data, external_limit=6, excerpt_chars=320, source_limit=8, total_pages=None, inventory_limit=300):
+    buffer = io.BytesIO()
+    doc = _document(data, buffer, total_pages)
+    clusters = cluster_claims(data)
+    warning = reliability_panel(data)
+    if not clusters:
+        flow = [_Masthead(data), Spacer(1, 6 * mm), summary_box(data, clusters), section_title("Score overview"), score_row(data),
+                Spacer(1, 2.4 * mm), _score_notes(data)]
+        if warning is not None:
+            flow += [Spacer(1, 3 * mm), warning]
+        # nothing to detail: a short report with conclusion, coverage, limitations and next step
+        scope = scope_panel(data)
+        flow += [Spacer(1, 4 * mm), entity_context_bar(data)]
+        if scope is not None:
+            flow += [Spacer(1, 4 * mm), scope]
+        flow += [KeepTogether([section_title("Coverage and limitations"), coverage_sources_methodology(data, source_limit)]), Spacer(1, 3 * mm),
+                 Paragraph(esc(_whole_sentences(score_relationship_text(data, 5000), 700)), RS["small"]),
+                 section_title("External concerns identified"), external_panel(data, external_limit),
+                 section_title("Next step"), actions_table(data, has_material_claims=False)]
+        unclear = to_verify_flow(data)
+        if unclear:
+            flow += [PageBreak()] + unclear
+        doc.build(flow, onFirstPage=draw_footer, onLaterPages=draw_footer)
+        return buffer.getvalue()
+
+    cards = detail_clusters(clusters)
+    flow = _page_one(data, clusters, cards, warning) + [PageBreak()]
+
+    flow += page_heading("Findings in detail", "Claims to fix",
+                         "For each one: what you say now, why that is a problem, what to say instead and which proof to keep.")
+    examples_shown = set()
+    for index, cluster in enumerate(cards, 1):
+        if index > 1:
+            flow += [Spacer(1, 8 * mm), CondPageBreak(125 * mm)]
+        example = rewrite_example_text(cluster.get("representative") or {}, 520)
+        flow += [Paragraph("TOP FINDING" if index == 1 else f"FINDING {index}", RS["kicker"]),
+                 claim_card(cluster, excerpt_chars, material=True, ref=index, show_example=example not in examples_shown)]
+        examples_shown.add(example)
+    if len(clusters) > len(cards):
+        flow += [Spacer(1, 4 * mm), Paragraph(f"{len(clusters) - len(cards)} group(s) of lower-priority claims are listed in the full list of findings.", RS["small"])]
+
+    signals, _ = external_signals(data, external_limit)
+    if signals:
+        flow += [CondPageBreak(90 * mm), section_title("External concerns identified"), external_panel(data, external_limit)]
+    unclear = to_verify_flow(data)
+    if unclear:
+        flow += [PageBreak()] + unclear
+
+    rows = [r for r in (data.get("claim_inventory") or data.get("findings") or []) if isinstance(r, dict) and is_material(r)]
+    if not rows:
+        rows = [r for r in (list(data.get("green_findings") or []) + list(data.get("social_findings") or [])) if isinstance(r, dict) and is_material(r)]
+    heading = "List of findings (highest-risk subset shown)" if len(rows) > inventory_limit else "Full list of findings"
+    flow.append(PageBreak())
+    flow += page_heading("Full findings", heading,
+                         "Every claim retained in this scan, highest risk first. These numbers do not correspond to the numbering of the detailed "
+                         "findings; a row that belongs to one of them is marked “Finding #N above”.")
+    flow.append(section_title(heading))
+    lookup = {claim_title(c["representative"]).lower(): n for n, c in enumerate(cards, 1)}
+    flow += full_claim_inventory_table(data, max_rows=inventory_limit, ref_lookup=lookup)
+
+    flow.append(PageBreak())
+    flow += _about_flow(data, with_external=not signals, external_limit=external_limit, source_limit=source_limit)
+    doc.build(flow, onFirstPage=draw_footer, onLaterPages=draw_footer)
+    return buffer.getvalue()
+
+
+def build_company_report_pdf(data: dict) -> bytes:
+    """Build the company claim-risk report. Built twice, so that the footer can say "Page X of N"."""
+    first = _build_once(deepcopy(data))
+    count = _page_count(first)
+    if count is None:
+        return first
+    return _build_once(deepcopy(data), total_pages=count)
 
 
 if __name__ == "__main__":

@@ -99,8 +99,8 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v100_0_ai_second_reader"
-APP_RELEASE_LABEL="v100.0"
+APP_VERSION="hostable_v101_0_one_result"
+APP_RELEASE_LABEL="v101.0"
 APP_RELEASE_DATE="2026-12-03"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
@@ -4790,6 +4790,15 @@ def enrich_green_finding(f, trigger=''):
     # fixed list and remains a case-by-case UCPD assessment instead.
     if f['blacklisted_practice_indicator'] and ('climate' in t_low or 'offset' in t_low) and _is_scoped_corporate_claim(analysis_text):
         f['blacklisted_practice_indicator']=False
+    # v101.0: nor is a company's goal for the future, with or without offsetting. Point 4c is about products; the Commission's FAQ on
+    # Directive 2024/825 (questions 6 and 10) places company-level future goals under the case-by-case test of Article 6(2)(d).
+    if f['blacklisted_practice_indicator'] and ('climate' in t_low or 'offset' in t_low) and _v101_company_future_goal(analysis_text):
+        f['blacklisted_practice_indicator']=False
+        f['regulatory_signal']='Future climate goal of the company: case-by-case test under UCPD Article 6(2)(d), not the banned product claim of Annex I point 4c.'
+        f['issue']=('A climate-neutrality goal of the company needs clear, public commitments in a detailed and realistic plan, checked regularly by an '
+                    'independent expert (UCPD Article 6(2)(d)). Show real reductions apart from offsetting.')
+        f['why_flagged']=f['issue']
+        f['v101_company_goal']=True
     # v93.36: fixing the Annex I misclassification (v93.33) for a label/certification claim
     # that names a real, independent certifier only touched the legal-basis category -- the
     # risk BADGE stayed at the type's default "High" regardless, so a claim naming Fairtrade
@@ -4809,8 +4818,21 @@ def enrich_green_finding(f, trigger=''):
     f['rewrite_lang']=_rewrite_lang(analysis_text)
     f['rewrite_example']=rewrite_examples.example(f['rewrite_key'],'',f['rewrite_subject'],f['rewrite_lang'])
     f['rewrite_note']=rewrite_examples.note(f['rewrite_key'],_rw_trigger,f.get('type',''),f['rewrite_lang'])
+    if f.pop('v101_company_goal',False):
+        f['rewrite_note']=('A goal for the whole company is judged case by case (UCPD Article 6(2)(d)): publish the plan, interim targets, resources and the '
+                           'independent check, and report reductions separately from offsetting. Do not turn it into a claim that a product is climate neutral.')
     f['pre_publication_decision']='Do not publish/reuse without legal/compliance and evidence review.' if f.get('risk')=='High' and not is_placeholder_finding(f.get('type','')) else 'Can normally proceed only after standard evidence and wording review.'
     return f
+
+
+_V101_FUTURE_RE=re.compile(r"\b(?:will|wants? to|aims? to|aiming to|plans? to|ambition|by 20[2-9]\d|zal|zullen|willen|tegen 20[2-9]\d|souhaite\w*|vise\w*|voulons|d'ici)\b",re.I)
+_V101_COMPANY_RE=re.compile(r"\b(?:we|our|us|group|company|wij|ons|onze|nous|notre|nos)\b",re.I)
+_V101_PRODUCT_RE=re.compile(r"\b(?:products?|this (?:flight|bag|bottle|package)|items?|producten?|produits?)\b",re.I)
+
+def _v101_company_future_goal(claim_text):
+    """True for "we will become carbon neutral by 2030"; False as soon as a product is the subject, or the claim is about today."""
+    c=_normalize_apostrophes(str(claim_text or ''))
+    return bool(_V101_FUTURE_RE.search(c) and _V101_COMPANY_RE.search(c) and not _V101_PRODUCT_RE.search(c))
 
 
 def green_query_themes(findings):
@@ -5863,6 +5885,7 @@ def _analyse_uploaded_document_impl(filename, text, company_name_hint='', compan
     green_fs=assign_sources_to_findings(green_fs,page_segments,documents_checked)
     social_fs=assign_sources_to_findings(social_fs,page_segments,documents_checked)
     social_fs=_v9811_page_filter(social_fs,page_segments)       # v98.11: wrong pages, foreign domains, bot-block pages, language duplicates
+    green_fs,to_verify=_v101_set_aside(green_fs,None)
     # Separate internal-document scan: no website content and no external public-source search.
     social_ext={'enabled':False,'results':[],'compact_sources':[],'targeted_negative_sources':[],'summary':'External public-source search is not performed for internal-document scans.'}
     green_ext={'enabled':False,'results':[],'compact_sources':[],'targeted_negative_sources':[],'summary':'External public-source search is not performed for internal-document scans.'}
@@ -5906,7 +5929,7 @@ def _analyse_uploaded_document_impl(filename, text, company_name_hint='', compan
              "evidence available to support it. This is an initial screening result, not a legal finding.")
     if coverage_note:
         summary=coverage_note+' '+summary
-    return {'version':APP_VERSION,'assessment_type':'internal_document','document_type':'Uploaded internal document','source_label':source,'original_url':source,'fallback_note':'','company_identity_check':company_identity_check,'empco_blacklist_floor_applied':empco_blacklist_floor,'analysis_date':datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'),
+    return {'to_verify':to_verify,'version':APP_VERSION,'assessment_type':'internal_document','document_type':'Uploaded internal document','source_label':source,'original_url':source,'fallback_note':'','company_identity_check':company_identity_check,'empco_blacklist_floor_applied':empco_blacklist_floor,'analysis_date':datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'),
         'overall_score':overall,'overall_risk':level(overall),'global_score':overall,'global_risk':level(overall),'green_score':green_score,'green_risk':level(green_score),'green_conclusion':green_conclusion,'social_score':social_score,'social_risk':level(social_score),'social_conclusion':social_conclusion,'screening_conclusion':f'Global: {level(overall)} | Green: {level(green_score)} | Social: {level(social_score)}','methodology':methodology,'company':comp,'sector':sec,'context':ctx,'document_audience':audience,'document_coverage':coverage,'findings':all_claims,'green_findings':green_findings_display,'social_findings':social_findings_display,'documents_checked':documents_checked,'scan_inventory':scan_inventory,'channel_analysis':build_channel_analysis(documents_checked),'related_source_notes':[],'report':{'summary':summary,'rationale':methodology,'rewrite_guidance':'Make green and social claims specific, scoped, evidenced and audience-appropriate.','pages_reviewed':[source],'standards_overview':EMPCO_LENS+STANDARDS},'assessment_summary_specific':summary,'concise_standards_lens':EMPCO_LENS,'merged_claims':all_claims,'claim_inventory':all_claims,'regulatory_risk_summary':build_regulatory_risk_summary(green_fs,social_fs,audience),'claim_modules_summary':build_claim_modules_summary(green_fs,social_fs),'federation_pilot_output':federation_pilot_output(green_fs,social_fs,overall,green_score,social_score),'external_research':{'green':dict(green_ext,compact_sources=green_targeted,targeted_negative_sources=green_targeted),'social':dict(social_ext,compact_sources=social_targeted,targeted_negative_sources=social_targeted),'summary':'Internal-document scan only. No public-source or website content is included.'},'green_external_context_assessment':green_external_context,'social_external_context_assessment':{'score':0,'note':'Not assessed for internal-document scans.'},'score_components':{'green':green_components,'social':social_components},'split_scores':{'global_score':overall,'green_risk_score':green_score,'social_risk_score':social_score,'green':green_splits,'social':social_splits},'why_score':{'global':_why_score_global_text(overall,green_score,social_score,empco_blacklist_floor,document_scan=True),'green':score_driver_details(green_score,social_score,green_fs,social_fs,green_splits,social_splits,green_components,social_components,dict(green_ext,targeted_negative_sources=green_targeted),dict(social_ext,targeted_negative_sources=social_targeted),sec,audience)['green']['summary'],'social':score_driver_details(green_score,social_score,green_fs,social_fs,green_splits,social_splits,green_components,social_components,dict(green_ext,targeted_negative_sources=green_targeted),dict(social_ext,targeted_negative_sources=social_targeted),sec,audience)['social']['summary'],'audience':audience.get('note',''),'interpretation':'This is an assessment signal, not a legal finding.'},'score_driver_details':score_driver_details(green_score,social_score,green_fs,social_fs,green_splits,social_splits,green_components,social_components,dict(green_ext,targeted_negative_sources=green_targeted),dict(social_ext,targeted_negative_sources=social_targeted),sec,audience),'stakeholder_red_flags':regulatory_red_flags(green_fs,social_fs,audience)+build_red_flags(social_fs,social_ext,sec,ctx)+([('EmpCo flag (applicable since 27 September 2026): high-sensitivity green claims should be checked against EmpCo-style substantiation and wording requirements now in force.' if _empco_applicable_now() else 'EmpCo readiness flag (applies from 27 September 2026): high-sensitivity green claims should be prepared for EmpCo-style substantiation and wording controls ahead of that date.')] if any(f.get('risk')=='High' for f in green_fs) else []),'red_flags_by_dimension':split_red_flags_by_dimension(green_fs,social_fs,dict(green_ext,targeted_negative_sources=green_targeted),dict(social_ext,targeted_negative_sources=social_targeted),sec,audience),'company_action_plan':build_green_social_actions(green_fs,social_fs,audience,comp.get('company','')),'engagement_questions':build_engagement_questions(social_fs,social_ext),'confidence':{'level':'Medium','reasons':['Uploaded document was scanned as a standalone source.','External public-source search was not performed for this internal-document scan.']+([coverage_note] if coverage_note else [])},'disclaimer':'Indicative first-pass sustainability claims assessment only. This tool does not provide legal advice, does not establish a violation of EmpCo, the Forced Labour Regulation or any other law, and does not make a definitive greenwashing or social-washing finding. Results should be verified by legal, compliance and subject-matter experts before external use.','analysed_text_excerpt':text[:2200],'quality_improvements':['Maintain a sustainability claims register distinguishing green and social claims, claim owner, evidence file and review date.','Attach objective evidence, same-medium specification, methodology, limitations and approval owner to each claim.'],'ai_used':False,'ai_note':''}
 
 def _describe_fetch_error(err):
@@ -6191,11 +6214,15 @@ _V99_ADVICE_RE=re.compile(r"\b(?:your|their|clients'?|uw|votre|vos)\s+(?:[\w\-]+
 _V99_SOCIETY_RE=re.compile(r"\b(?:sustainable|greener|green|duurzame|duurzamere)\s+(?:economy|economies|future|world|society|societies|(?:food|energy|financial)\s+systems?|economie|toekomst|wereld|samenleving|maatschappij)\b"
                            r"|\b(?:\u00e9conomie|economie|avenir|monde|soci\u00e9t\u00e9)\s+(?:plus\s+)?(?:durable|verte?)\b")
 
+_V101_INSTRUCTION_RE=re.compile(r"please refer to .{0,80}\bpolic|\u2022\s*(?:provide|encourage|promote|ensure|consider|use|choose|prefer|avoid|switch|print)\b.{0,120}\b(?:employees|staff|colleagues)\b",re.I)
+
 def _v99_doubt_reason(f):
     text=_normalize_apostrophes(str(f.get('full_claim_text') or f.get('claim') or '').lower())
     trig=str(f.get('matched_phrase') or '').lower()
     if not text or not trig or not _trigger_present(trig,text):
         return ''
+    if _V101_INSTRUCTION_RE.search(text):
+        return 'the sentence is an instruction in a policy, not a statement about what the company achieves'
     for rx,reason in ((_V99_ADVICE_RE,'the sentence is about the reader\'s own business, such as an advisory service'),
                       (_V99_SOCIETY_RE,'the sentence is about the economy, society or the future in general')):
         masked=rx.sub(' ',text)
@@ -6269,7 +6296,7 @@ def _v99_scope_notes(pages, unsupported, pref, doubtful=0, green_findings=None):
     elif not customers and any(f.get('blacklisted_practice_indicator') for f in green_findings or []):
         notes.append('The rating assumes that consumers can see this wording. If the company sells to businesses only, choose that option and scan again.')
     if doubtful:
-        notes.append(f'{doubtful} finding(s) are marked "to check": they may not be claims about the company itself and carry no automatic rating.')
+        notes.append(f'{doubtful} passage(s) may not be claims about the company itself: they are listed to verify and are not in the score.')
     return notes
 
 def _v99_not_rated(result, reason):
@@ -6296,7 +6323,8 @@ def _v99_not_rated(result, reason):
 #   3. the claim type is confirmed or corrected by the rules' own tests;
 #   4. only claims that lack substantiation stay. The boundary is the page (v97.5): a pointer to another page counts
 #      for social and specific claims, never as the specification of a generic environmental claim;
-#   5. what stays gets the rules' legal assessment, is marked "to check" and has NO effect on any score.
+#   5. what stays gets the rules' legal assessment. v101.0: a clear claim without possible proof becomes a normal finding and
+#      counts in the score; a policy or intention, or a claim with possible proof nearby, is listed "to verify" without score effect.
 _V100_MAX_SHOWN=30
 _V100_ALREADY='already reported by the rules'
 _V100_REPEAT='repeats another passage'
@@ -6359,9 +6387,14 @@ def _v100_type(claim):
         typ='Generic environmental claim'
     if typ=='Forced-labour product or supply-chain claim' and not _V100_FORCED_RE.search(quote):
         typ='Supply-chain or supplier-responsibility claim'
+    if typ=='Sustainability label / certification claim' and not _V101_LABEL_RE.search(quote):
+        typ='Future environmental-performance claim' if _V101_TARGET_RE.search(quote) else 'Generic environmental claim'
     if typ in ('Generic environmental claim','Specific environmental action or result') and _looks_like_future_environmental_claim(quote):
         typ='Future environmental-performance claim'
     return dimension,typ
+
+_V101_LABEL_RE=re.compile(r"label|certif|medal|rating|rated|score|badge|logo|seal\b|\bmark\b|accredit|keurmerk|gecertificeerd|medaille|b[- ]corp|charter",re.I)
+_V101_TARGET_RE=re.compile(r"\btargets?\b|\bambition|\bdoelstelling|\bobjectif",re.I)
 
 # These two social filters only decide whether an ambiguous TRIGGER WORD ("rights", "community") is about the topic. The AI read the
 # whole sentence in its context, so they do not apply to its passages; all structural filters do.
@@ -6400,8 +6433,11 @@ def _v100_green_evidence(text):
     """A figure, audit, certificate, standard, link or pointer; negated evidence and discounts do not count."""
     return bool(_V97_EVIDENCE_RE.search(_v97_clean_for_topic(_v97_strip_markers(text),'other'))) or _v100_pointer(text)
 
+_V101_RATER_RE=re.compile(r"ecovadis|\bcdp\b|sustainalytics|\bmsci\b|\bb[- ]corp",re.I)
+
 def _v100_substantiation(claim, dimension, typ, page):
-    """(True when the claim is backed, note for a claim that stays). Backing inside the claim sentence is enough. For backing
+    """(True when the claim is backed, note for a claim that stays, True when that is uncertain). Backing inside the claim
+    sentence is enough. For backing
     elsewhere on the page the AI and the rules must both see it: the AI knows which words belong to which claim, the rules
     check that those words are real evidence. Otherwise the claim stays, with a note for the reviewer."""
     quote=claim.get('quote',''); key=claim.get('key_words','') or quote
@@ -6410,46 +6446,55 @@ def _v100_substantiation(claim, dimension, typ, page):
     t=typ.lower()
     offset_based=('climate' in t or 'offset' in t) and _offset_basis_confirmed(quote.lower()) and not _is_scoped_corporate_claim(quote)
     if offset_based or 'legal requirement' in t:
-        return False,'Substantiation does not remove this concern: check whether the practice on the fixed Annex I list applies.'
+        return False,'Evidence alone does not solve this: check whether it is a practice on the EU list of banned practices (Annex I).',False
     nearby=''                                   # backing the rules see elsewhere on the page
     if dimension=='green' and any(k in t for k in ('generic','climate','absolute')):       # only the same page counts, no pointer
         own=_has_strong_same_medium_specification(quote)
         nearby=_v97_page_specification(page,quote,key,'Generic environmental claim','green')
         confirmed=ai_sees and ai_status=='on_same_page' and (bool(nearby) or _has_strong_same_medium_specification(ai_quote))
-        note='No specification that the rules accept was found with this claim on the page.'
+        note='Nothing on this page says what exactly the claim means.'
         if ai_status=='refers_elsewhere' or _v100_pointer(_v100_window(page,quote)):
-            note+=' The page refers elsewhere, which does not count for '+('a generic environmental claim.' if 'generic' in t else 'this type of claim.')
+            note+=' A link to another page does not count for '+('a generic environmental claim.' if 'generic' in t else 'this type of claim.')
     elif 'label' in t or 'certification' in t:
         schemes=_RECOGNIZED_SOCIAL_CERTIFICATION_SCHEMES if dimension=='social' else _RECOGNIZED_CERTIFICATION_SCHEMES
         own=_names_recognized_certification_scheme(quote,schemes)
         confirmed=bool(_v97_page_specification(page,quote,key,typ,'green')) or (ai_sees and _names_recognized_certification_scheme(ai_quote,schemes))
-        note='No recognised certification scheme is named for this label or rating on the same page.'
+        note='No recognised certification scheme is named for this label or rating on the page.'
+        if not confirmed and not own and _V101_RATER_RE.search(quote):
+            return False,('A rating or medal of a third party: check whether it meets the conditions for a certification scheme '
+                          '(UCPD Article 2(r)) before you show it to consumers.'),True
     elif 'future' in t and dimension=='green':   # a figure or a year is no plan: a pointer to it or an outside check is needed
         own=_v100_pointer(quote) or bool(_V100_VALIDATED_RE.search(quote))
         window=_v100_window(page,quote)
         nearby=_v100_pointer(window) or bool(_V100_VALIDATED_RE.search(window))
         confirmed=ai_sees and (bool(nearby) or _v100_pointer(ai_quote) or bool(_V100_VALIDATED_RE.search(ai_quote)))
-        note='No pointer to an implementation plan and no outside verification confirmed for this goal.'
+        note='No link to a plan and no independent check found for this goal.'
     elif dimension=='green':
         strip=lambda s:re.sub(r'\b100\s?%',' ',s)                              # "100 % renewable" is the claim, not its evidence
         own=_v100_green_evidence(strip(quote))
         window=_v983_drop_other_scope(strip(_v100_window(page,quote)),_v983_scopes(quote))
         nearby=_v100_green_evidence(window)
         confirmed=ai_sees and (bool(nearby) or _v100_green_evidence(strip(ai_quote)))
-        note='No figure, method, verification or pointer confirmed for this claim on the page.'
+        note='No figure, method or independent check found for this claim.'
     else:
         low=_normalize_apostrophes(quote.lower())
         own=_v97_evidence_hit(low,_v97_claim_topic(low))
         nearby=_v97_evidence_nearby(low,page)
         confirmed=ai_sees and (bool(nearby) or _v97_evidence_hit(ai_quote,_v97_claim_topic(low)))
-        note='No evidence and no pointer to more information confirmed for this claim on the page.'
+        note='No evidence and no link to more information found for this claim.'
     if own or confirmed:
-        return True,''
+        return True,'',False
+    # v101.0: possible proof near the claim, seen by only one of the two readers, makes it unclear. A pointer elsewhere never
+    # counts for wording that must be specified on the same page, so it does not make such a claim unclear.
+    # A future environmental goal needs a plan and an outside check (UCPD Article 6(2)(d)): only a sign of those makes it unclear.
+    same_page_only=any(k in t for k in ('generic','climate','absolute','label','certification'))
+    future_goal='future' in t and dimension=='green'
+    uncertain=bool(nearby) or (not future_goal and ai_sees and (ai_status=='on_same_page' or not same_page_only))
     if ai_sees:
-        note+=' Possible backing the rules did not accept: "'+ai_quote[:200]+'".'
+        note+=' Not accepted as proof: "'+ai_quote[:200]+'"'
     elif nearby:
-        note+=' The page does hold figures, names or pointers near it: check whether they belong to this claim.'
-    return False,note
+        note+=' There are figures, names or links nearby: check whether they belong to this claim.'
+    return False,note,uncertain
 
 def _v100_same_text(a, b):
     a=ai_layer.normalise(a); b=ai_layer.normalise(b)
@@ -6462,28 +6507,69 @@ def _v100_same_text(a, b):
         return False                             # cheap test before the costly one
     return difflib.SequenceMatcher(None,a,b,autojunk=False).find_longest_match(0,len(a),0,len(b)).size>=0.7*min(len(a),len(b))
 
+def _v101_claim_score(typ, dimension, risk):
+    """The wording score the fixed rules give this type of claim."""
+    if typ=='Specific environmental action or result':
+        return 40
+    if dimension=='social':
+        return 76 if 'Forced-labour' in typ else (62 if risk=='High' else 40)
+    if typ in ('Climate-neutrality or offsetting claim','Sustainability label / certification claim','Generic environmental claim','Legal requirement presented as green benefit'):
+        return 74
+    if typ=='Recycled / recyclable material claim':
+        return 62
+    return 68 if risk=='High' else (62 if risk=='Medium' else 40)
+
 def _v100_assess(claim, dimension, typ, note, customers):
-    """The rules' legal assessment of an AI passage, as a "to check" item that never carries an automatic rating."""
+    """An AI passage assessed by the rules: the item for the "to verify" list, with under '_finding' the finding it becomes
+    when it is clear enough to count."""
     quote=claim['quote']; key=claim.get('key_words','') or ''
     risk,issue,rewrite=_v100_rule_entry(typ,dimension)
-    f={'dimension':dimension,'type':typ,'risk':risk,'claim':quote[:620],'full_claim_text':quote,'issue':issue,'rewrite':rewrite,'claim_score':40,
-       'matched_phrase':key,'standards':[],'problematic_terms':[]}
+    url=claim.get('url','')
+    f={'dimension':dimension,'type':typ,'risk':risk,'claim':_v93_trigger_centered_truncate(quote,key,620) if key else quote[:620],'full_claim_text':quote,
+       'issue':issue,'rewrite':rewrite,'claim_score':_v101_claim_score(typ,dimension,risk),'matched_phrase':key,'why_flagged':issue,
+       'standards':(['EmpCo / Directive (EU) 2024/825','UCPD misleading commercial practices'] if dimension=='green' else standards_for_claim(typ)),
+       'action':('Substantiate the green claim with scope, objective evidence, method, limits, same-medium specification and verification.' if dimension=='green'
+                 else 'Substantiate the social claim with scope, evidence, reporting period, limitations and remediation/traceability where relevant.'),
+       'problematic_terms':problematic_terms_for_finding(quote,typ),'found_by':'ai'}
     f=(enrich_green_finding if dimension=='green' else enrich_social_finding)(f,key)
+    if typ=='Generic environmental claim' and not _V100_EXPLICIT_GENERIC_RE.search(_normalize_apostrophes(quote)):
+        # EmpCo recital 9: without an explicit generic term this is not the Annex I practice, only case-by-case
+        f.update({'blacklisted_practice_indicator':False,'risk':'Medium','claim_score':min(f['claim_score'],45),
+                  'issue':'Broad environmental wording without a clear scope or evidence can mislead (UCPD Articles 6 and 7).',
+                  'regulatory_signal':'No explicit generic environmental term (such as "eco-friendly" or "green"): assess whether the wording as a whole misleads.'})
+        f['why_flagged']=f['issue']
+        f.update(classify_legal_basis(f))
+    if not f.get('blacklisted_practice_indicator') and re.search(r'\bban(?:s|ned)\b',str(f.get('rewrite_note') or '')):
+        f['rewrite_note']=''                     # the note about the banned practice does not apply to this passage
     annex=bool(f.get('blacklisted_practice_indicator'))
     rule_check=str(f.get('regulatory_signal') or '')
     if dimension=='green' and customers=='b2b':
         annex=False
         rule_check='Business audience (stated by you): no automatic Annex I rating. Check that the wording does not mislead business customers (Directive 2006/114/EC).'
-    if typ=='Generic environmental claim' and not _V100_EXPLICIT_GENERIC_RE.search(_normalize_apostrophes(quote)):
-        annex=False
-        issue='Broad environmental wording without a clear scope or evidence can mislead (UCPD Articles 6 and 7).'
-        if customers!='b2b':
-            rule_check='No explicit generic environmental term (such as "eco-friendly" or "green"): assess whether the wording as a whole misleads.'
-    url=claim.get('url','')
-    return {'found_by':'ai','status':'To check','dimension':dimension,'type':typ,'category':'clear_claim' if claim.get('category')=='clear_claim' else 'policy_or_commitment',
-            'claim':quote[:620],'issue':re.sub(r'^EmpCo risk:\s*','',issue),'annex_i':annex,'rule_check':rule_check,'substantiation_note':note,
-            'ai_check':str(claim.get('check') or '')[:300],'source_url':url,
-            'source_label':page_name_from_url(url) if str(url).lower().startswith(('http://','https://')) else 'Reviewed page'}
+    return {'status':'To verify','dimension':dimension,'type':typ,'category':'clear_claim' if claim.get('category')=='clear_claim' else 'policy_or_commitment',
+            'claim':quote[:620],'issue':re.sub(r'^EmpCo risk:\s*','',str(f.get('issue') or issue)),'annex_i':annex,
+            'rewrite':str(f.get('suggested_rewrite') or rewrite or ''),'ready_to_use_rewrite':str(f.get('ready_to_use_rewrite') or ''),'rule_check':rule_check,'substantiation_note':note,
+            'source_url':url,'source_label':page_name_from_url(url) if str(url).lower().startswith(('http://','https://')) else 'Reviewed page',
+            '_finding':f}
+
+# words that say something about the environment; "genetically modified" or "more than 150 projects" alone do not
+_V101_ENV_RE=re.compile(r"environment|sustainab|responsib|conscious|verantwoord|bewust|responsable|green|eco[- ]|climate|carbon|co\s?[2\u2082]|emission|energy|renewable|recycl|circular|waste|plastic|water|biodivers|nature|planet|pollut"
+                        r"|deforest|fossil|pesticide|chemical|organic|\bbio|footprint|raw material|electric|plant-based|fauna|habitat|milieu|duurza|klimaat|uitstoot|afval"
+                        r"|environnement|durable|\u00e9colog|climat|d\u00e9chet",re.I)
+_V101_LINK_TAIL_RE=re.compile(r":\s*our [\w\- ]{0,40}(?:initiatives|projects|actions|programmes?)\.?\s*$",re.I)
+_V101_END_STATE_RE=re.compile(r"fully[- ](?:electric|renewable|circular)|zero[- ](?:emission|waste|carbon)|net[- ]?zero|\b(?:carbon|climate)[- ]neutral|100\s?%",re.I)
+_V101_EMBEDDED_RE=re.compile(r"(?:sustainability|environment\w*) (?:is|are) (?:embedded|integrated|at the (?:heart|core))",re.I)
+
+def _v101_counts(quote, typ, category, uncertain):
+    """('' when the passage counts in the score, else why it is only listed to verify)."""
+    low=_normalize_apostrophes(quote)
+    if typ in ('Absolute or purity environmental wording','Generic environmental claim') and not _V101_ENV_RE.search(_V101_LINK_TAIL_RE.sub('',low)):
+        return 'It is not clear that this passage says anything about environmental performance.'
+    stated=(category=='clear_claim' or (typ=='Future environmental-performance claim' and _V101_END_STATE_RE.search(low))
+            or (typ=='Generic environmental claim' and _V101_EMBEDDED_RE.search(low)))   # "we are becoming fully electric", "sustainability is embedded"
+    if not stated:
+        return 'A general intention or policy rather than a stated fact.'
+    return 'Possible proof stands close to the passage: check whether it covers this claim.' if uncertain else ''
 
 def _v100_validate(claims, pages, rule_findings, customers=''):
     """Returns (items to show, {reason: number left out})."""
@@ -6504,10 +6590,15 @@ def _v100_validate(claims, pages, rule_findings, customers=''):
             leave(_V100_NO_CLAIM); continue
         if dimension=='green' and key and _v99_doubt_reason({'full_claim_text':quote,'matched_phrase':_normalize_apostrophes(key.lower())}):
             leave(_V100_SOCIETY); continue
-        backed,note=_v100_substantiation(claim,dimension,typ,pages[claim['page_index']]['text'])
+        backed,note,uncertain=_v100_substantiation(claim,dimension,typ,pages[claim['page_index']]['text'])
         if backed:
             leave(_V100_BACKED); continue
-        items.append(_v100_assess(claim,dimension,typ,note,customers))
+        item=_v100_assess(claim,dimension,typ,note,customers)
+        why=_v101_counts(quote,typ,item['category'],uncertain)
+        item['scored']=not why
+        if why:
+            item['substantiation_note']=why+' '+item['substantiation_note']
+        items.append(item)
     items.sort(key=lambda i:(not i['annex_i'],i['category']!='clear_claim',i['dimension']!='green'))
     return items,left
 
@@ -6525,7 +6616,8 @@ def _v100_start(company, page_segments, unsupported):
         return None
 
 def _v100_finish(job, rule_findings, customers=''):
-    """(the ai_review block of the result, one scope note). Never raises: the rule results stand on their own."""
+    """(the ai_review block of the result, one scope note). Never raises: the rule results stand on their own.
+    review['_new'] holds the findings that join the rule findings; review['findings'] holds the passages to verify."""
     try:
         answer=job.result()
         items,left=_v100_validate(answer['claims'],answer['pages'],rule_findings,customers)
@@ -6533,22 +6625,58 @@ def _v100_finish(job, rule_findings, customers=''):
         print(f'[ai] failed: {type(error).__name__}: {str(error)[:200]}',flush=True)
         answer={'status':'failed','reason':'','model_name':'','claims':[],'invented':0,'pages':[],'pages_cut':False}
         items,left=[],{}
+    new=[i['_finding'] for i in items if i['scored']]
+    check=[{k:v for k,v in i.items() if k not in ('_finding','scored')} for i in items if not i['scored']]
     review={'status':answer['status'],'model':answer['model_name'],'pages_read':len(answer['pages']),'pages_cut':answer['pages_cut'],
             'proposed':len(answer['claims'])+answer['invented'],'not_found_on_page':answer['invented'],'left_out':left,
-            'total_to_check':len(items),'findings':items[:_V100_MAX_SHOWN]}
+            'added_to_results':len(new),'total_to_check':len(check),'findings':check[:_V100_MAX_SHOWN],'_new':new}
     if answer['status'] in ('skipped','failed'):
         why=answer.get('reason') or 'the AI service did not answer'
-        review['findings']=[]; review['total_to_check']=0
-        note=f'The AI second reader did not run: {why}. These results come from the fixed rules only.'
+        review.update({'findings':[],'total_to_check':0,'added_to_results':0,'_new':[]})
+        note=f'The result may be less complete than usual: the AI reading of the pages did not run ({why}). Only the fixed rules were applied.'
     else:
-        note=(f'An AI second reader ({answer["model_name"]}) also read {len(answer["pages"])} public page(s). After the rule checks it adds '
-              f'{len(items)} passage(s) to check, listed separately. They do not change any score.')
+        note=(f'The {len(answer["pages"])} public page(s) were read by fixed rules and by an AI model ({answer["model_name"]}); '
+              'every passage is checked against the same rules.')
         if answer['status']=='partial':
-            note+=' Part of the AI reading did not finish.'
+            note+=' Part of the AI reading did not finish, so the result may be less complete.'
         if answer['pages_cut']:
             note+=' Not all page text was read by the AI.'
     return review,note
 
+def _v101_set_aside(green_fs, ai_review):
+    """Findings marked as doubtful leave the results and the score, and join the passages "to verify".
+    Returns (green findings that remain, the to_verify block of the result)."""
+    doubtful=[f for f in green_fs if f.get('needs_check')]
+    rest=[f for f in green_fs if not f.get('needs_check')]
+    if doubtful and not rest:
+        rest=detect_green_claims('')                  # the usual "no material claim" row
+    items=[{'status':'To verify','dimension':'green','type':f.get('type',''),'category':'clear_claim',
+            'claim':_v93_trigger_centered_truncate(str(f.get('full_claim_text') or f.get('claim') or ''),str(f.get('matched_phrase') or ''),620),
+            'annex_i':False,'substantiation_note':'It is not clear that this is a claim about the company itself: '+str(f.get('needs_check'))+'.',
+            'source_url':f.get('source_url',''),'source_label':f.get('source_label') or 'Reviewed material'} for f in doubtful]
+    items+=list((ai_review or {}).get('findings') or [])
+    total=len(doubtful)+int((ai_review or {}).get('total_to_check') or 0)
+    return rest,{'total':total,'findings':items[:_V100_MAX_SHOWN]}
+
+def _v101_merge_ai(job, green_fs, social_fs, customers, page_segments, documents, crawl_log):
+    """One list of findings: the clear claims the AI found join the rule findings before anything is scored.
+    Returns (green_fs, social_fs, review, note, number of doubtful findings added)."""
+    review,note=_v100_finish(job,green_fs+social_fs,customers)
+    new=review.pop('_new',[])
+    green=[f for f in new if f['dimension']=='green']; social=[f for f in new if f['dimension']=='social']
+    doubtful=_v99_review_green_findings(green,customers)
+    if green:
+        green=assign_sources_to_findings(green,page_segments,documents)
+    if social:
+        social=assign_sources_to_findings(social,page_segments,documents)
+        social=[f for f in _v9811_page_filter(social,page_segments) if not is_placeholder_finding(f.get('type',''))]
+    _v96_tag_group_document_findings(green,social,crawl_log)
+    def join(rules, extra):
+        if not extra:
+            return rules
+        return sorted([f for f in rules if not is_placeholder_finding(f.get('type',''))]+extra,key=lambda f:f.get('claim_score',0),reverse=True)
+    review['added_to_results']=len(green)+len(social)
+    return join(green_fs,green),join(social_fs,social),review,note,doubtful
 
 def analyse_url_v27(raw, company_number='', chosen_url=''):
     kbo_info=_v93_lookup_kbo_company(company_number) if company_number else None
@@ -6653,6 +6781,11 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     # documents remain separate and do not run external search in analyse_uploaded_document().
     social_ext=external(comp['company'], social_fs, pages)
     green_ext=external_green(comp['company'], green_fs, pages)
+    ai_review=ai_note=None
+    if ai_job is not None:                       # v101.0: one list and one score; waits here, after the slower steps
+        green_fs,social_fs,ai_review,ai_note,ai_doubtful=_v101_merge_ai(ai_job,green_fs,social_fs,pref.get('customers',''),page_segments,documents_checked,crawl_log)
+        doubtful+=ai_doubtful
+    green_fs,to_verify=_v101_set_aside(green_fs,ai_review)
     exttext=' '.join(r.get('title','')+' '+r.get('content','') for r in (social_ext.get('results',[])+green_ext.get('results',[])))
     nace_hint_text='\n'.join(a['description'] for a in (kbo_info or {}).get('nace_activities',[]))
     sec=infer_sector(comp,txt+'\n'+exttext+('\n'+nace_hint_text if nace_hint_text else ''),page_segments,url,
@@ -6827,14 +6960,14 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
         'confidence':confidence_result,'external_verification_status':external_verification_status,'entity_context_indicator':entity_context_indicator,'disclaimer':'Indicative first-pass sustainability claims assessment only. This tool does not provide legal advice, does not establish a violation of EmpCo, the Forced Labour Regulation or any other law, and does not make a definitive greenwashing or social-washing finding. Results should be verified by legal, compliance and subject-matter experts before external use. External search results are review signals that require manual verification.',
         'analysed_text_excerpt':txt[:2200],'quality_improvements':['Maintain a sustainability claims register distinguishing green and social claims, claim owner, evidence file and review date.','Classify each claim by audience: consumer-facing marketing vs investor reporting.','For forced-labour and modern-slavery claims, link wording to product/supplier traceability, risk assessment, remediation and Regulation (EU) 2024/3015 readiness.','Attach objective evidence, same-medium specification, methodology, limitations and approval owner to each claim.','Check public-source context for contradiction signals and keep company-owned evidence separate from external stakeholder sources.'],
         'ai_used':False,'ai_note':''}
-    if ai_job is not None:
-        review,note=_v100_finish(ai_job,green_fs+social_fs,pref.get('customers',''))
-        result.update({'ai_review':review,'ai_used':review['status'] in ('done','partial'),'ai_note':note})
-        result['scope_notes']=list(result.get('scope_notes') or [])+[note]
-        if review['findings']:
-            extra=f" The AI second reader lists {review['total_to_check']} further passage(s) to check; they are not part of these scores."
-            result['assessment_summary_specific']+=extra
-            result['report']['summary']+=extra
+    result['to_verify']=to_verify
+    if to_verify['total']:
+        extra=f" {to_verify['total']} further passage(s) are listed to verify; they are not part of these scores."
+        result['assessment_summary_specific']+=extra
+        result['report']['summary']+=extra
+    if ai_review is not None:
+        result.update({'ai_review':ai_review,'ai_used':ai_review['status'] in ('done','partial'),'ai_note':ai_note})
+        result['scope_notes']=list(result.get('scope_notes') or [])+[ai_note]
     return _v99_not_rated(result,inconclusive_reason) if result_inconclusive else result
 
 
@@ -7369,6 +7502,12 @@ def _v86_claim_local_text(findings, page_segments, full_text):
     of a full per-sentence-window rewrite, which would need much deeper changes to how excerpts
     are tracked."""
     material=[f for f in findings or [] if not is_placeholder_finding(f.get('type',''))]
+    # v101.0: a claim added by the AI reading was kept because nothing backs it, so its page never counts as evidence. Without
+    # this, adding claims could lower the score.
+    rules=[f for f in material if f.get('found_by')!='ai']
+    if material and not rules:
+        return '\n'.join(str(f.get('full_claim_text') or f.get('claim') or '') for f in material)
+    material=rules
     if not page_segments or not material:
         return full_text
     wanted={f.get('source_url') for f in material if f.get('source_url')}

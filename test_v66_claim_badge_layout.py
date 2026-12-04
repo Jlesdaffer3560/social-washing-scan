@@ -41,27 +41,21 @@ reader = PdfReader(io.BytesIO(pdf))
 # each page break, so even a small scan like this one no longer fits in 2 pages.
 assert len(reader.pages) >= 3, len(reader.pages)
 
-# All text must stay within the page. In addition, claim-card risk labels now sit
-# in the left badge zone, far away from the right border.
+# All text must stay within the page.
 doc = fitz.open(stream=pdf, filetype='pdf')
-page_w = doc[0].rect.width
 for page in doc:
     for word in page.get_text('words'):
         x0,y0,x1,y1,txt,*_ = word
         assert x0 >= -0.5 and x1 <= page.rect.width + 0.5, (page.number, txt, x0, x1)
 
-# Locate risk words in the lower half of page 1 (material card) and upper half
-# of page 2 (additional cards). They must be near the left margin, not at the
-# right edge of the card.
-risk_words = []
-for page_no, page in enumerate(doc):
-    for x0,y0,x1,y1,txt,*_ in page.get_text('words'):
-        if txt.lower() in {'high','very'}:
-            if (page_no == 0 and y0 > 360) or (page_no == 1 and y0 < 420):
-                risk_words.append((page_no, txt, x0, x1, y0))
-assert risk_words, 'No claim-card risk words found'
-assert any(x0 < 130 for _,_,x0,_,_ in risk_words), risk_words
-assert all(x1 < page_w - 40 for _,_,_,x1,_ in risk_words), risk_words
+# v101: the risk badge sits on the right of each claim row and card header. It must stay inside the page margins, also
+# next to the very long claim title above.
+margin = report_pdf.R_MARGIN_X
+badges = [(page.number, txt, x0, x1) for page in doc for x0,y0,x1,y1,txt,*_ in page.get_text('words')
+          if txt in {'HIGH','VERY','MEDIUM'}]
+assert any(page_no == 0 for page_no,*_ in badges), 'No risk badge on page 1'
+assert any(page_no > 0 for page_no,*_ in badges), 'No risk badge on the claim cards'
+assert all(x0 >= margin and x1 <= doc[0].rect.width - margin + 0.5 for _,_,x0,x1 in badges), badges
 
 # v93.73: both supplied negative external sources must actually render somewhere in the PDF
 # (previously silently dropped -- see the 'polarity' comment on the fixture above).
