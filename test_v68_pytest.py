@@ -1,11 +1,12 @@
 from pathlib import Path
 import time, hmac, hashlib, json, re
 import pytest
+from pathlib import Path
 import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_0_one_result'
+    assert app.APP_VERSION == 'hostable_v101_2_review_fixes'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -156,8 +157,12 @@ def test_frontend_score_bands_and_privacy():
     # actually logged and that it persists until an administrator deletes it (no automatic
     # expiry exists in the scan_history schema/deletion code).
     assert 'does not intentionally write its contents' not in text
-    assert 'exact wording of any flagged claim phrase' in text
-    assert 'until an administrator deletes them' in text
+    # v101.1: nothing of an uploaded document is logged any more (see test_v101_1_the_history_keeps_nothing_of_an_uploaded_document),
+    # and the text says in plain words what is and is not kept.
+    for sentence in ('No content from your document is kept, not even its file name.', 'What we do keep', 'your IP address',
+                     'It is kept until they delete it.', 'sent through an external email service'):
+        assert sentence in text
+    assert 'persistent storage' not in text and 'deployment' not in text.split('Document privacy:')[1].split('</div>')[0]
 
 
 def test_frontend_highlight_tolerates_dutch_inflected_adjective_form():
@@ -9205,7 +9210,7 @@ def test_v9712_shared_code_is_never_recorded_but_given_codes_are(monkeypatch):
     import threading as _th, time as _t, datetime as dt
     monkeypatch.setattr(app, 'ACCESS_CODE', '03-11-2031')
     monkeypatch.setattr(app, 'DATABASE_URL', 'postgresql://example/db')
-    monkeypatch.delenv('EXTRA_ACCESS_CODES', raising=False)
+    monkeypatch.setenv('EXTRA_ACCESS_CODES', 'Test party=made-up-test-code')
     monkeypatch.setattr(app, '_today_brussels', lambda: dt.date(2026, 11, 3))
     seen = []
     monkeypatch.setattr(app, '_v96_record_access_usage', lambda *a: seen.append(a))
@@ -9213,8 +9218,8 @@ def test_v9712_shared_code_is_never_recorded_but_given_codes_are(monkeypatch):
     assert app._access_code_ok(own)
     app._v96_note_access(own, 'scan', 'https://example.com', '1.2.3.4'); _t.sleep(0.3)
     assert seen == []
-    app._v96_note_access({'access_code': 'CRISTINA-VNH6-X7KQ'}, 'scan', 'https://example.com', '1.2.3.4'); _t.sleep(0.3)
-    assert seen and seen[0][0] == 'Cristina'
+    app._v96_note_access({'access_code': 'made-up-test-code'}, 'scan', 'https://example.com', '1.2.3.4'); _t.sleep(0.3)
+    assert seen and seen[0][0] == 'Test party'
 
 
 def test_v9712_history_panel_lists_every_given_code_with_its_status(monkeypatch):
@@ -10456,3 +10461,358 @@ def test_v101_a_third_party_medal_is_for_a_person_to_check():
     quote = 'Acme received a bronze medal rating from EcoVadis.'
     items, _ = _v100_run([_v100_claim(quote, 'Sustainability label / certification claim')], quote)
     assert [i['scored'] for i in items] == [False] and 'Article 2(r)' in items[0]['substantiation_note']
+
+
+# ---- v101.1: the progress bar ---------------------------------------------------------------------------------------
+
+_V1011_ID = 'ab' * 16
+
+
+def _v1011_wait(seconds):
+    """As if the running step started `seconds` ago."""
+    app._PROGRESS[_V1011_ID]['since'] -= seconds
+
+
+def test_v101_1_progress_follows_the_steps_and_never_goes_back(monkeypatch):
+    monkeypatch.setattr(app, 'external_search_configured', lambda: True)
+    monkeypatch.setattr(app.ai_layer, 'enabled', lambda: True)
+    app._progress_begin(_V1011_ID, 'url')
+    seen = [app._progress_view(_V1011_ID)]
+    for step in ('crawl', 'claims', 'social', 'green', 'ai', 'score', 'finish'):
+        app._progress_step(step)
+        seen.append(app._progress_view(_V1011_ID))
+        _v1011_wait(5)
+        seen.append(app._progress_view(_V1011_ID))
+    percents = [v['percent'] for v in seen]
+    assert percents[0] == 0 and percents == sorted(percents) and percents[-1] <= 99 and len(set(percents)) > 10
+    assert seen[0]['label'] == 'Finding the official website' and seen[-1]['label'] == 'Preparing your results'
+    app._progress_step('crawl')                                    # a step that lies behind is ignored
+    assert app._progress_view(_V1011_ID)['label'] == 'Preparing your results'
+    _v1011_wait(10000)
+    assert app._progress_view(_V1011_ID)['percent'] == 99
+    app._progress_end()
+    assert app._progress_view(_V1011_ID) is None
+
+
+def test_v101_1_a_long_step_keeps_moving_but_never_runs_into_the_next(monkeypatch):
+    monkeypatch.setattr(app, 'external_search_configured', lambda: False)
+    monkeypatch.setattr(app.ai_layer, 'enabled', lambda: False)
+    app._progress_begin(_V1011_ID, 'url')
+    app._progress_step('social')                                   # not part of a scan without external search
+    app._progress_step('crawl')
+    values = []
+    for _ in range(6):
+        _v1011_wait(10)
+        values.append(app._progress_view(_V1011_ID)['percent'])
+    weights = [app._PROGRESS_STEPS[s][0] for s in ('resolve', 'crawl', 'claims', 'score', 'finish')]
+    assert values == sorted(values) and values[0] < values[1] < values[2] and values[-1] < 100 * sum(weights[:2]) / sum(weights)
+    app._progress_page_read()
+    assert app._progress_view(_V1011_ID)['detail'] == 'Pages read so far: 2'
+    app._progress_note('claims', 1, 2, 'of another step')
+    assert app._progress_view(_V1011_ID)['detail'] == 'Pages read so far: 2'
+    app._progress_end()
+
+
+def test_v101_1_without_a_valid_number_nothing_is_kept():
+    for value in ('', None, 'x', '../etc', 'AB' * 16, 'a' * 31, 'a' * 33):
+        app._progress_begin(value, 'url')
+        app._progress_step('crawl')
+        app._progress_note('crawl', 1, 2)
+        app._progress_page_read()
+        assert app._progress_view(value) is None
+        app._progress_end()
+
+
+def test_v101_1_a_website_scan_reports_its_steps(monkeypatch):
+    seen = []
+    original = app._progress_step
+    def record(name):
+        original(name)
+        seen.append((name, (app._progress_view(_V1011_ID) or {}).get('label')))
+    monkeypatch.setattr(app, '_progress_step', record)
+    monkeypatch.setattr(app, 'resolve_scan_input', lambda value: ('https://www.acme.example', None))
+    monkeypatch.setattr(app, 'crawl_with_related_sites', lambda *a, **k: ('PAGE: https://www.acme.example/\n' + _V101_PAGE,
+                                                                          ['https://www.acme.example/'], [], [], None))
+    monkeypatch.setenv('AI_CLAIMS_API_KEY', 'test-value')
+    monkeypatch.setattr(_v100_ai, '_client', lambda: _V100Fake([]))
+    app._progress_begin(_V1011_ID, 'url')
+    try:
+        app.analyse_url('https://www.acme.example')
+    finally:
+        app._progress_end()
+    assert [name for name, _ in seen] == ['crawl', 'claims', 'social', 'green', 'ai', 'score']
+    assert dict(seen)['ai'] == 'Checking the passages in detail'
+
+
+def test_v101_1_the_ai_reading_tells_how_many_requests_are_done(monkeypatch):
+    monkeypatch.setenv('AI_CLAIMS_API_KEY', 'test-value')
+    job = _v100_ai.Job('Acme', [{'url': 'https://www.acme.example/', 'text': _V101_PAGE}], client=_V100Fake([]))
+    calls = []
+    job.on_progress = lambda done, total: calls.append((done, total))
+    job.result()
+    assert calls and all(0 <= done <= total == len(job.futures) for done, total in calls)
+
+
+def test_v101_1_the_browser_can_ask_for_the_progress():
+    import json as _json, threading as _threading, http.client as _client_lib
+    from http.server import ThreadingHTTPServer
+    server = ThreadingHTTPServer(('127.0.0.1', 0), app.Handler)
+    _threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        def ask(number):                                       # http.client: the app blocks local addresses in urlopen
+            connection = _client_lib.HTTPConnection('127.0.0.1', server.server_address[1], timeout=5)
+            connection.request('GET', f'/api/scan/progress?id={number}')
+            return _json.loads(connection.getresponse().read())
+        assert ask(_V1011_ID) == {'percent': None}
+        app._progress_begin(_V1011_ID, 'document')
+        assert ask(_V1011_ID) == {'percent': 0, 'label': 'Reading the document', 'detail': ''}
+    finally:
+        app._progress_end()
+        server.shutdown()
+        server.server_close()
+
+
+# ---- v101.1: nothing of an uploaded document is kept -------------------------------------------------------------------
+
+class _V1011Db:
+    """Records every statement the history writes."""
+    def __init__(self):
+        self.rows = []
+    def cursor(self):
+        return self
+    def __enter__(self):
+        return self
+    def __exit__(self, *a):
+        return False
+    def execute(self, sql, params=None):
+        self.rows.append((sql, params))
+    def executemany(self, sql, rows):
+        for params in rows:
+            self.rows.append((sql, params))
+    def fetchone(self):
+        return [1]
+    def commit(self):
+        pass
+    def close(self):
+        pass
+
+
+def _v1011_saved(monkeypatch, result, scan_type, entered=''):
+    db = _V1011Db()
+    monkeypatch.setattr(app, 'DATABASE_URL', 'postgres://test')
+    monkeypatch.setattr(app, '_v92_db_connect', lambda: db)
+    monkeypatch.setattr(app, '_v92_ensure_table', lambda conn: True)
+    app._v92_save_scan_history(result, scan_type, '1.2.3.4', entered)
+    history = [p for s, p in db.rows if 'INSERT INTO scan_history' in s]
+    assert len(history) == 1, app._V92_LAST_ERROR
+    return history[0], [p for s, p in db.rows if 'INSERT INTO scan_findings' in s]
+
+
+_V1011_TEXT = 'Our Falcon shop bags are eco-friendly and climate neutral. The safety of our workers is our top priority. ' * 3
+
+
+def test_v101_1_the_history_keeps_nothing_of_an_uploaded_document(monkeypatch):
+    result = app.analyse_uploaded_document('Falcon secret draft.txt', _V1011_TEXT)
+    assert any(f.get('matched_phrase') for f in result['findings'])
+    row, findings = _v1011_saved(monkeypatch, result, 'document')
+    stored = ' '.join(str(v) for v in row).lower()
+    assert findings == [] and row[1] == 'Not given' and row[2] == '' and row[3] == 'Uploaded document'
+    for word in ('falcon', 'secret', 'eco-friendly', 'climate neutral', 'shop bags', 'top priority', '.txt'):
+        assert word not in stored, word
+    assert row[11] > 0                                        # the number of findings is still counted
+    row, findings = _v1011_saved(monkeypatch, app.analyse_uploaded_document('Falcon secret draft.txt', _V1011_TEXT, 'Acme'), 'document', 'Acme')
+    assert row[1] == 'Acme' and row[3] == 'Uploaded document' and findings == [] and 'falcon' not in ' '.join(str(v) for v in row).lower()
+
+
+def test_v101_1_a_website_scan_is_logged_as_before(monkeypatch):
+    result = app.analyse_uploaded_document('note.txt', _V1011_TEXT, 'Acme')
+    result['original_url'] = 'https://www.acme.example'
+    row, findings = _v1011_saved(monkeypatch, result, 'url')
+    assert row[3] == 'https://www.acme.example' and findings
+
+
+@pytest.mark.parametrize('data,target', [
+    ({'filename': 'Falcon.pdf', 'extracted_text': ''}, 'Uploaded document'),
+    ({'filename': 'Falcon.pdf', 'company_name': 'Acme'}, 'Acme'),
+])
+def test_v101_1_the_access_code_log_never_holds_a_file_name(monkeypatch, data, target):
+    import json as _json, threading as _threading, http.client as _client_lib
+    from http.server import ThreadingHTTPServer
+    noted = []
+    monkeypatch.setattr(app, '_v96_note_access', lambda d, action, value, ip: noted.append(value))
+    monkeypatch.setattr(app, '_access_gate', lambda client, d: ({'error': 'stop here'}, 403))
+    server = ThreadingHTTPServer(('127.0.0.1', 0), app.Handler)
+    _threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        connection = _client_lib.HTTPConnection('127.0.0.1', server.server_address[1], timeout=5)
+        connection.request('POST', '/api/scan/document', _json.dumps(data), {'Content-Type': 'application/json'})
+        assert connection.getresponse().status == 403
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert noted == [target]
+
+
+def test_no_file_of_the_repository_holds_a_working_access_code():
+    """The repository is public. Every word with dashes in the code, page and text files is tried against the codes that are given out."""
+    found = []
+    for path in Path('.').iterdir():
+        if path.suffix.lower() not in ('.py', '.html', '.md', '.txt', '.yaml', '.yml', '.json', '.toml'):
+            continue
+        text = path.read_text(encoding='utf-8', errors='ignore')
+        for word in set(re.findall(r'(?<![\w-])[A-Za-z0-9]{2,}(?:-[A-Za-z0-9]{2,}){1,3}(?![\w-])', text)):
+            digest = app._access_code_digest(word)
+            if any(digest == entry['hash'] for entry in app._EXTRA_ACCESS_CODES.values()):
+                found.append(f'{path.name}: a code that starts with {word[:2]}...')
+    assert found == []
+
+
+# ---- v101.2: the external review of v101.1 -----------------------------------------------------------------------------
+
+def test_v1012_detection_keeps_no_text_after_it_ran():
+    marker = 'Zebra' + 'fontein'
+    sentence = f'We guarantee that every worker at our {marker} plant is paid a living wage.'
+    app.detect_claims(sentence)
+    assert app._V985_TL.keys is None and not hasattr(app, '_V985_KEY_CACHE')
+    app.detect_green_claims(f'The {marker} range is 100% sustainable and eco-friendly.')
+    assert app._V985_TL.keys is None
+    assert app._v985_norm_key('Same  Text!') == 'same text' and app._V985_TL.keys is None     # outside a run: nothing is cached
+
+
+def test_v1012_pypdf_cannot_quote_the_file_in_the_log():
+    import logging
+    assert app._get_pypdf() is not None
+    assert logging.getLogger('pypdf._reader').getEffectiveLevel() >= logging.CRITICAL
+
+
+@pytest.mark.parametrize('claim', [
+    'Our flights will be climate neutral through carbon offsets by 2030.',
+    'Onze vluchten zullen tegen 2030 klimaatneutraal zijn dankzij compensatie.',
+    "Nos vols seront neutres en carbone d'ici 2030 grace a la compensation, nous le voulons.",
+    'Our deliveries will be carbon neutral by 2030 through offsets.',
+    'We will offer climate neutral shipping by 2030 through offsets.',
+    'All our coffee will be carbon neutral by 2030 thanks to carbon credits.',
+    'We aim for all our coffee to be carbon neutral by 2030.',
+])
+def test_v1012_a_goal_for_goods_or_services_is_no_company_goal(claim):
+    assert not app._v101_company_future_goal(claim)
+
+
+@pytest.mark.parametrize('claim', [
+    'We will become carbon neutral by 2030 through offsetting.',
+    'Our company aims to be climate neutral by 2040.',
+    'Wij willen tegen 2030 klimaatneutraal zijn.',
+    'Tegen 2030 zullen onze activiteiten klimaatneutraal zijn.',
+    "Nous serons neutres en carbone d'ici 2040.",
+    'By 2030 our operations will be net zero.',
+])
+def test_v1012_a_goal_for_the_company_itself_stays_case_by_case(claim):
+    assert app._v101_company_future_goal(claim)
+
+
+def test_v1012_a_flight_goal_with_offsetting_keeps_the_annex_i_indicator():
+    claim = 'Our flights will be climate neutral through carbon offsets by 2030.'
+    finding = app.enrich_green_finding({'dimension': 'green', 'type': 'Climate-neutrality or offsetting claim', 'risk': 'High', 'claim': claim,
+                                        'full_claim_text': claim, 'issue': '', 'rewrite': '', 'claim_score': 74, 'matched_phrase': 'climate neutral'}, 'climate neutral')
+    assert finding['blacklisted_practice_indicator']
+
+
+@pytest.mark.parametrize('goal,backed,unclear', [
+    ('We will become net zero by 2030, independently verified.', False, True),
+    ('We will become net zero by 2030, see our sustainability report.', False, True),
+    ('We will become net zero by 2030.', False, False),
+    ('We will become net zero by 2030 as set out in our transition plan, verified annually by Bureau Veritas.', True, False),
+])
+def test_v1012_a_future_goal_needs_a_plan_and_a_named_check(goal, backed, unclear):
+    claim = {'quote': goal, 'key_words': 'net zero by 2030', 'substantiation': 'none', 'substantiation_quote': ''}
+    result = app._v100_substantiation(claim, 'green', 'Future environmental-performance claim', goal)
+    assert (result[0], result[2]) == (backed, unclear)
+
+
+def test_v1012_two_requests_cannot_spend_the_same_budget(monkeypatch):
+    monkeypatch.setenv('AI_CLAIMS_API_KEY', 'test-value')
+    monkeypatch.setattr(_v100_ai, 'SPEND', _v100_ai._DailySpend())
+    segments = [{'url': 'https://acme.example/about', 'text': _V100_TEXT}]
+    one = _v100_ai.worst_case('claude-opus-5-5', 'Acme', _v100_ai.make_batches(_v100_ai.choose_pages(segments, 200000)[0])[0])
+    assert one > 16000 * 20 / 1e6                                      # all the output a request may write is counted
+    monkeypatch.setenv('AI_CLAIMS_DAILY_MAX_USD', str(one * 1.5))
+    release = __import__('threading').Event()
+
+    class Slow(_V100Fake):
+        @_v100_contextlib.contextmanager
+        def stream(self, **kwargs):
+            release.wait(5)
+            with _V100Fake.stream(self, **kwargs) as answer:
+                yield answer
+
+    first = _v100_ai.Job('Acme', segments, client=Slow())
+    second = _v100_ai.Job('Acme', segments, client=_V100Fake())        # while the first request is still under way
+    assert not first.skipped and second.skipped and second.futures == []
+    release.set()
+    assert first.result()['status'] == 'done'
+    spend = _v100_ai.SPEND
+    assert spend.held == pytest.approx(0) and 0 < spend.usd < one      # the reservation is replaced by the real cost
+
+
+@pytest.mark.parametrize('status_code,counted', [(401, False), (None, True)])
+def test_v1012_a_failed_request_is_counted_only_when_it_may_be_billed(monkeypatch, status_code, counted):
+    monkeypatch.setenv('AI_CLAIMS_API_KEY', 'test-value')
+    monkeypatch.setattr(_v100_ai, 'SPEND', _v100_ai._DailySpend())
+    error = RuntimeError('no answer')
+    error.status_code = status_code
+    job = _v100_ai.Job('Acme', [{'url': 'https://acme.example/', 'text': _V100_TEXT}], client=_V100Fake(error=error))
+    assert job.result()['status'] == 'failed'
+    assert _v100_ai.SPEND.held == pytest.approx(0) and (_v100_ai.SPEND.usd > 0) is counted
+
+
+def test_v1012_different_claims_of_one_type_on_two_language_pages_stay():
+    def finding(url, claim):
+        return {'dimension': 'social', 'type': 'Human-rights / labour-rights claim', 'risk': 'High', 'claim': claim, 'full_claim_text': claim,
+                'claim_score': 62, 'source_url': url, 'matched_phrase': 'human rights', 'rewrite_key': 'human'}
+    chain = finding('https://www.example.com/en/people', 'We guarantee that human rights are respected throughout our global supply chain.')
+    offices = finding('https://www.example.com/fr/people', 'We guarantee that human rights are respected in all of our own offices today.')
+    assert len(app._v9811_page_filter([chain, offices], [])) == 2
+    french = finding('https://www.example.com/fr/people', 'Nous garantissons le respect des droits humains dans tous nos propres bureaux.')
+    assert len(app._v9811_page_filter([chain, french], [])) == 2
+
+
+def test_v1012_a_social_passage_of_the_ai_gets_the_wording_score_of_the_rules():
+    quote = 'We guarantee that our employees are always completely safe at work.'
+    item = app._v100_assess({'quote': quote, 'key_words': 'guarantee', 'category': 'clear_claim', 'url': ''}, 'social',
+                            'Health, safety or worker-welfare claim', '', '')
+    base = app._v101_claim_score('Health, safety or worker-welfare claim', 'social', 'High')
+    assert item['_finding']['claim_score'] == app._v9811_wording_score(dict(item['_finding'], claim_score=base)) != base
+
+
+def test_v1012_the_report_keeps_the_words_to_verify_whole():
+    import report_pdf
+    passage = 'Our people meet every month to talk about many things. ' * 6 + 'Our packaging is fully climate neutral.'
+    data = {'to_verify': {'total': 1, 'findings': [{'type': 'Generic environmental claim', 'claim': passage, 'substantiation_note': 'Check.'}]}}
+    table = report_pdf.to_verify_flow(data)[-1]
+    cells = ' '.join(p.getPlainText() for row in table._cellvalues for cell in row if isinstance(cell, list) for p in cell)
+    assert len(passage) > 300 and 'Our packaging is fully climate neutral.' in cells
+
+
+def test_v1012_each_score_has_its_own_explanation_on_the_page():
+    page = Path('frontend.html').read_text(encoding='utf-8')
+    assert "s[3]==='global'?'Combined green + social':s[3]==='green-score'?'Environmental / EmpCo lens'" in page
+
+
+def test_v1012_a_second_scan_with_the_same_number_does_not_disturb_the_first():
+    import threading as _threading
+    app._progress_begin(_V1011_ID, 'url')
+    first = app._PROGRESS[_V1011_ID]
+
+    def second():
+        app._progress_begin(_V1011_ID, 'document')
+        app._progress_step('claims')
+        app._progress_end()
+
+    other = _threading.Thread(target=second)
+    other.start()
+    other.join()
+    try:
+        assert app._PROGRESS.get(_V1011_ID) is first and first['index'] == 0
+    finally:
+        app._progress_end()
+    assert _V1011_ID not in app._PROGRESS

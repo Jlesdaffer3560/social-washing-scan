@@ -1779,7 +1779,7 @@ def to_verify_flow(data):
     body = []
     for number, item in enumerate(sorted(items, key=lambda i: (clean_text(i.get("type")), not i.get("annex_i"))), 1):
         passage = [Paragraph(f'<b>{t(clean_text(item.get("type")) or "Sustainability claim")}</b>', RS["td_ink"]),
-                   Paragraph(f'“{t(bounded_text(item.get("claim"), 300))}”', RS["td_ink"]),
+                   Paragraph(f'“{t(clean_text(item.get("claim")))}”', RS["td_ink"]),       # whole: these are the words to check
                    Paragraph(t(claim_source(item, 45)), RS["tiny"])]
         why = [Paragraph(t(_why_verify(item)), RS["td"])]
         if item.get("annex_i"):

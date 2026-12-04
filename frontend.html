@@ -29,6 +29,12 @@
    blue instead, matching the same fix applied to the claim-group heading above. */
 .redflag.green-flag{background:#EAF1FB;border-color:#B9D3EE}.redflag.social-flag{background:#fff8ea;border-color:#ead8aa}.redflag.reg-flag{background:#fff1f1;border-color:#e7c1c1}.redflag h3{color:#842424;margin-bottom:8px}.redflag.green-flag h3{color:#1C4E8C}.redflag.social-flag h3{color:#68470f}.redflag ul{margin:0;padding-left:18px}.redflag li{margin:7px 0}.redflag li.urgent::marker{color:var(--danger);font-weight:800}.flag-key{font-weight:700;color:var(--danger)}.action-card{border:1px solid var(--line);border-radius:12px;padding:14px;background:#fbfcfe;margin:10px 0}.action-card.urgent-action{border-color:#e7c1c1;border-left:4px solid var(--danger);background:var(--danger-soft)}.action-head{display:flex;align-items:center;gap:9px;margin-bottom:7px}.priority-tag{display:inline-block;padding:3px 8px;border-radius:999px;background:#e8f2f0;color:#205b50;font-size:12px;font-weight:800;white-space:nowrap}.urgent-action .priority-tag{background:#f7dede;color:#8b2727}.action-title{font-size:15px;color:var(--accent2)}.action-body{color:#4d5d6a;line-height:1.55}.action-key{color:#176554;background:#e9f5f1;border-radius:4px;padding:0 2px;font-weight:800}.subtlebox{background:#fafbfd;border:1px solid var(--line);border-radius:12px;padding:14px;margin-top:10px}.driver-label{color:var(--accent2);font-weight:800}
     .coverage-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:12px 0 14px}.coverage-metric{border:1px solid var(--line);background:#f8fafc;border-radius:12px;padding:12px}.coverage-metric .metric-num{font-size:25px;line-height:1;font-weight:850;color:var(--accent2)}.coverage-metric .metric-label{font-size:12.5px;margin-top:5px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;font-weight:750}.source-register{border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-top:10px}.source-register summary{cursor:pointer;padding:12px 14px;background:#f7f9fc;font-weight:800;color:var(--accent2);list-style:none}.source-register summary::-webkit-details-marker{display:none}.source-register summary::before{content:"▸";display:inline-block;margin-right:7px}.source-register[open] summary::before{transform:rotate(90deg)}.source-register-body{padding:0 14px 12px;overflow-x:auto}.source-table{min-width:760px;margin-top:8px}.source-table td,.source-table th{padding:9px}.source-table td{font-size:13.5px}.source-url{overflow-wrap:anywhere;word-break:break-word}.source-url a{color:#174e78}.method-badge{display:inline-block;padding:3px 7px;border-radius:999px;background:var(--soft);border:1px solid var(--line);font-size:12px;color:#1C2D56;white-space:nowrap}.method-badge.fallback{background:#fff8ea;border-color:#ead8aa;color:#68470f}.coverage-note{font-size:13.5px;color:var(--muted);margin-top:8px}.failed-source{color:#842424}@media(max-width:760px){.coverage-metrics{grid-template-columns:1fr 1fr}}
+    .scan-progress{margin-top:10px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--card);box-shadow:var(--shadow)}
+    .scan-progress-head,.scan-progress-meta{display:flex;justify-content:space-between;gap:12px;align-items:baseline}.scan-progress-head{font-weight:700}
+    .scan-progress-head strong{font-size:22px;font-variant-numeric:tabular-nums}.scan-progress-meta{font-size:13.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+    .scan-progress-track{height:12px;margin:8px 0 6px;border-radius:999px;background:#e5eaf2;overflow:hidden}
+    .scan-progress-fill{height:100%;width:0;border-radius:999px;background:var(--accent);transition:width 1s linear}
+    @media(prefers-reduced-motion:reduce){.scan-progress-fill{transition:none}}
     .claim-card{border:1px solid var(--line);border-left:5px solid #77BDD4;border-radius:14px;background:#fff;margin:12px 0;padding:14px;box-shadow:0 4px 14px rgba(20,35,55,.05);transition:box-shadow .15s}
     .claim-group-heading{display:flex;align-items:center;gap:8px;padding:10px 14px;border-radius:10px;margin:20px 0 10px;font-size:16px;font-weight:800}
     .claim-group-heading:first-child{margin-top:0}
@@ -117,7 +123,7 @@
     @media(max-width:760px){.claim-overview{grid-template-columns:1fr 1fr}.claim-detail-grid{grid-template-columns:1fr}}
 
   
-    .privacy-box{margin-top:10px;padding:10px 12px;border:1px solid #cbd9e8;background:#f8fbff;border-radius:10px;font-size:13.5px;color:#33495d}
+    .privacy-box{margin-top:10px;padding:10px 12px;border:1px solid #cbd9e8;background:#f8fbff;border-radius:10px;font-size:13.5px;color:#33495d}.privacy-box p{margin:4px 0 10px}.privacy-box ul{margin:4px 0 10px;padding-left:18px}.privacy-box ul:last-child{margin-bottom:0}
     .result-nav{position:sticky;top:0;z-index:20;display:flex;gap:7px;flex-wrap:wrap;margin:14px 0;padding:9px;background:rgba(246,248,251,.96);border:1px solid var(--line);border-radius:12px;backdrop-filter:blur(5px)}
     .result-nav a{font-size:13px;font-weight:750;color:var(--accent2);text-decoration:none;padding:6px 9px;border-radius:8px;background:#fff;border:1px solid var(--line)}
     .status-badge{display:inline-block;padding:3px 7px;border-radius:999px;font-size:12px;font-weight:700;background:#edf7f0;color:#205b31;border:1px solid #bfe2c8}.status-badge.partial{background:#fff8ea;color:#68470f;border-color:#ead8aa}.status-badge.limited{background:#fff1f1;color:#842424;border-color:#efb8b8}
@@ -234,12 +240,17 @@
         <input id="docCompanyName" type="text" autocomplete="organization" placeholder="e.g. Acme Corp" />
         <label for="docCompanyNumber" style="margin-top:8px">Company number (KBO/BTW, optional)</label>
         <input id="docCompanyNumber" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. BE 0403.170.701" />
-        <p class="small">Supported: TXT, HTML, MD, CSV, DOCX and PDF. PDF scans work best with selectable text; scanned pages may not be readable. PDFs over 8 MB or 60 pages are read in your browser and only their text is sent.</p><div class="privacy-box"><strong>Document privacy:</strong> the application processes the uploaded file for this request; the file itself is not written to persistent storage. If scan history is enabled for this deployment, this result is logged for operators who can sign in to view it: the company name you entered, a reference to the filename, your IP address, and the exact wording of any flagged claim phrase extracted from the document (not the full document). Logged entries are kept until an administrator deletes them. The file is not combined with website crawling or external search. Do not upload personal data, legally privileged information or material that your organisation does not permit you to process through this hosted service.</div>
+        <p class="small">Supported: TXT, HTML, MD, CSV, DOCX and PDF. PDF scans work best with selectable text; scanned pages may not be readable. PDFs over 8 MB or 60 pages are read in your browser and only their text is sent.</p><div class="privacy-box"><strong>Document privacy: your document is not saved</strong><p>We read your file to run the scan and then discard it. <strong>No content from your document is kept, not even its file name.</strong> Your document is not sent to an AI model, a search engine or any other website.</p><strong>What we do keep</strong><p>For each scan we record:</p><ul><li>the date and your IP address</li><li>the company name and company number, if you fill them in</li><li>the outcome in figures and general categories, such as scores, risk levels and the number of findings, not the findings themselves</li></ul><p>Only the administrators of this tool can see this record. It is kept until they delete it. If you use a personal access code, we also record that it was used.</p><strong>Before you upload</strong><ul><li>If you ask for the report by email, it is sent through an external email service. The report quotes passages from your document.</li><li>Do not upload personal data, legal advice or other legally protected material, or documents your organisation does not allow you to share.</li></ul></div>
         <div class="toolbar"><button id="runDoc" class="btn">Upload and scan document</button></div>
       </div>
     </div>
     <div id="updateBanner" class="notice warning hidden" role="alert">A newer version of GreenCheck is available. <button type="button" class="btn secondary" id="updateReload">Reload this page</button></div>
     <div id="status" class="notice" role="status" aria-live="polite">Ready.</div>
+    <div id="scanProgress" class="scan-progress hidden">
+      <div class="scan-progress-head"><span id="progressLabel"></span><strong id="progressPct">0%</strong></div>
+      <div id="progressTrack" class="scan-progress-track" role="progressbar" aria-label="Scan progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="progressFill" class="scan-progress-fill"></div></div>
+      <div class="scan-progress-meta"><span id="progressDetail"></span><span id="progressTime"></span></div>
+    </div>
   </section>
 
   <section id="results" class="hidden"><nav class="result-nav" aria-label="Result sections"><a href="#summary-section">Summary</a><a href="#coverage-section">Coverage</a><a href="#claims-section">Claims</a><a href="#external-section">External signals</a><a href="#redflags-section">Red flags</a><a href="#actions-section">Actions</a></nav>
@@ -443,15 +454,45 @@ function showResolveMenu(name,candidates,companyNumber){
   m.classList.remove('hidden');setStatus('Please confirm the website to scan.','notice');m.scrollIntoView({behavior:'smooth',block:'nearest'});
   (m.querySelector('.resolve-option')||m).focus?.();
 }
+// v101.1: progress bar. The server says which step a scan is in and which percentage belongs to it (/api/scan/progress); before the
+// server knows the scan (website look-up, upload) the bar moves slowly by itself. The percentage never goes back.
+const progress={on:false,pct:0,base:0,cap:0,start:0,clock:null,poll:null,hide:null,id:'',asking:false,heard:false};
+function showProgress(pct,label,detail){
+  progress.pct=Math.max(progress.pct,Math.min(100,Math.floor(pct)));
+  $('progressPct').textContent=progress.pct+'%';$('progressFill').style.width=progress.pct+'%';$('progressTrack').setAttribute('aria-valuenow',progress.pct);
+  if(label){$('progressLabel').textContent=label;$('progressTrack').setAttribute('aria-valuetext',progress.pct+'%, '+label)}
+  if(detail!==undefined)$('progressDetail').textContent=detail;
+}
+function progressElapsed(){let s=Math.round((Date.now()-progress.start)/1000);$('progressTime').textContent=Math.floor(s/60)+':'+String(s%60).padStart(2,'0')+' elapsed'}
+function stopFollowing(){clearInterval(progress.poll);progress.poll=null;progress.id=''}
+function endProgress(){stopFollowing();clearInterval(progress.clock);clearTimeout(progress.hide);progress.on=false;$('scanProgress').classList.add('hidden')}
+function startProgress(label,cap){
+  endProgress();Object.assign(progress,{on:true,pct:0,base:0,cap:cap||5,start:Date.now(),heard:false,asking:false});
+  showProgress(0,label,'');progressElapsed();$('scanProgress').classList.remove('hidden');
+  progress.clock=setInterval(()=>{progressElapsed();if(!progress.heard&&progress.pct<progress.cap)showProgress(progress.pct+1)},1000);
+}
+function followProgress(id){
+  stopFollowing();Object.assign(progress,{id,base:progress.pct,cap:Math.min(95,progress.pct+5),heard:false,asking:false});
+  progress.poll=setInterval(async()=>{
+    if(progress.asking)return;progress.asking=true;
+    try{
+      let j=await (await fetch('/api/scan/progress?id='+id,{cache:'no-store'})).json();
+      if(progress.id===id&&typeof j.percent==='number'){progress.heard=true;showProgress(progress.base+j.percent*(100-progress.base)/100,j.label,j.detail||'')}
+    }catch(e){}finally{progress.asking=false}
+  },1000);
+}
+function finishProgress(){stopFollowing();clearInterval(progress.clock);showProgress(100,'Scan completed','');progress.on=false;progress.hide=setTimeout(()=>$('scanProgress').classList.add('hidden'),1500)}
+function newProgressId(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')}
 function scanOptions(){let o={},put=(key,id)=>{let v=$(id)?.value;if(v)o[key]=v};put('market_country','marketCountry');put('market_language','marketLanguage');put('customer_type','customerType');return o}
 async function scanUrl(){if($('runUrl').disabled)return; let url=$('url').value.trim(); let companyNumber=$('companyNumber').value.trim(); if(!url&&!companyNumber){setStatus('Please enter a company name, website, or company number.','notice warning');return}
   hideResolveMenu();
   if(looksLikeCompanyName(url)&&!companyNumber){
     $('runUrl').disabled=true;setStatus('<span class="spinner"></span> Looking up the official website of \u201c'+esc(url)+'\u201d.','notice');
+    startProgress('Looking up the official website',8);
     let res=await resolveCompanyChoices(url);
     $('runUrl').disabled=false;
     if(res&&arr(res.candidates).length){
-      if(!res.confident){showResolveMenu(url,res.candidates,companyNumber);return}
+      if(!res.confident){showResolveMenu(url,res.candidates,companyNumber);endProgress();return}
       await runScan('/api/scan/url',{url,chosen_url:res.candidates[0].url,company_number:companyNumber,...scanOptions()});return;
     }
   }
@@ -494,12 +535,15 @@ async function scanDoc(){if($('runDoc').disabled)return; let f=$('file').files[0
     if(pdf&&(f.size>DOC_UPLOAD_LIMIT_BYTES||pdf.numPages>DOC_SERVER_PDF_MAX_PAGES)){
       try{
         $('runDoc').disabled=true;
-        let ex=await extractPdfTextInBrowser(pdf,(i,n)=>setStatus(`<span class="spinner"></span> Reading page ${i} of ${n} in your browser. Only the extracted text is sent for the scan.`,'notice'));
+        setStatus('<span class="spinner"></span> Reading the PDF in your browser. Only the extracted text is sent for the scan.','notice');
+        startProgress('Reading the PDF in your browser',0);
+        let ex=await extractPdfTextInBrowser(pdf,(i,n)=>showProgress(40*i/n,'Reading the PDF in your browser',`Page ${i} of ${n}`));
         $('runDoc').disabled=false;
-        if(ex.text.trim().length<80){setStatus('No selectable text was found in this PDF (it may be a scanned document made of images). Please upload a text-based version or an extract.','notice warning');return}
+        if(ex.text.trim().length<80){endProgress();setStatus('No selectable text was found in this PDF (it may be a scanned document made of images). Please upload a text-based version or an extract.','notice warning');return}
         await runScan('/api/scan/document',{filename:f.name,extracted_text:ex.text,source_total_pages:ex.totalPages,source_pages_read:ex.pagesRead,company_name,company_number});return;
       }catch(e){
         $('runDoc').disabled=false;
+        endProgress();
         setStatus('This large PDF could not be read in your browser ('+esc(e&&e.message?e.message:'unknown error')+'). Please upload a smaller extract, or a text-based version.','notice error');return;
       }
     }
@@ -517,7 +561,7 @@ function sleep(ms){return new Promise(res=>setTimeout(res,ms))}
 // decision) and large uploaded reports can legitimately take a while -- so this is a generous
 // safety net for a truly stuck request, not a normal-case budget.
 const SCAN_FETCH_SAFETY_TIMEOUT_MS=300000;
-async function attemptScan(endpoint,payload){payload=Object.assign({},payload,{access_code:getAccessCode()});let controller=new AbortController();let timeoutId=setTimeout(()=>controller.abort(),SCAN_FETCH_SAFETY_TIMEOUT_MS);let r;try{r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:controller.signal})}catch(e){if(e.name==='AbortError'){throw new Error('The scan is taking much longer than expected and was stopped. Please try again, or try a smaller document or single page if this keeps happening.')}throw e}finally{clearTimeout(timeoutId)}let text=await r.text();let j;try{j=JSON.parse(text)}catch(_){
+async function attemptScan(endpoint,payload){payload=Object.assign({},payload,{access_code:getAccessCode(),progress_id:newProgressId()});followProgress(payload.progress_id);let controller=new AbortController();let timeoutId=setTimeout(()=>controller.abort(),SCAN_FETCH_SAFETY_TIMEOUT_MS);let r;try{r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:controller.signal})}catch(e){if(e.name==='AbortError'){throw new Error('The scan is taking much longer than expected and was stopped. Please try again, or try a smaller document or single page if this keeps happening.')}throw e}finally{clearTimeout(timeoutId)}let text=await r.text();let j;try{j=JSON.parse(text)}catch(_){
   // External UX review: this named the hosting internals ("the free hosting instance was
   // asleep") directly to the user -- too internal for a professional product, and no longer
   // even accurate for the current paid, no-spin-down hosting tier. The retry loop in
@@ -529,7 +573,7 @@ async function attemptScan(endpoint,payload){payload=Object.assign({},payload,{a
   // rather than just surfacing a generic scan-failed message the user can't act on.
   if(j.access_denied){clearAccessCode();$('accessGate')?.classList.remove('hidden')}
   let err=new Error(j.error||'Scan failed');throw err}return j}
-async function runScan(endpoint,payload){lastData=null;$('runUrl').disabled=true;$('runDoc').disabled=true;$('results').classList.add('hidden');let maxAttempts=3;for(let attempt=1;attempt<=maxAttempts;attempt++){try{setStatus(attempt===1?'<span class="spinner"></span> Running scan. This can take a moment while the website and external stakeholder signals are checked.':`<span class="spinner"></span> The service is starting. This may take up to 60 seconds. Retrying (${attempt}/${maxAttempts})...`,'notice');let j=await attemptScan(endpoint,payload);lastData=j;render(j);setStatus('Scan completed. Review the findings below and use the company report download buttons.','notice');break}catch(e){if(e.coldStart&&attempt<maxAttempts){await sleep(4000);continue}setStatus('Scan failed: '+esc(e.message),'notice error');break}}$('runUrl').disabled=false;$('runDoc').disabled=false;}
+async function runScan(endpoint,payload){lastData=null;$('runUrl').disabled=true;$('runDoc').disabled=true;$('results').classList.add('hidden');if(!progress.on)startProgress('Starting the scan',5);let maxAttempts=3;for(let attempt=1;attempt<=maxAttempts;attempt++){try{setStatus(attempt===1?'<span class="spinner"></span> '+(endpoint==='/api/scan/url'?'Running scan. A website scan usually takes 30 seconds to 2 minutes. Keep this page open.':'Running scan. Large documents can take a few minutes. Keep this page open.'):`<span class="spinner"></span> The service is starting. This may take up to 60 seconds. Retrying (${attempt}/${maxAttempts})...`,'notice');let j=await attemptScan(endpoint,payload);lastData=j;render(j);finishProgress();setStatus('Scan completed. Review the findings below and use the company report download buttons.','notice');break}catch(e){if(e.coldStart&&attempt<maxAttempts){stopFollowing();showProgress(progress.pct,'The service is starting','');await sleep(4000);continue}endProgress();setStatus('Scan failed: '+esc(e.message),'notice error');break}}$('runUrl').disabled=false;$('runDoc').disabled=false;}
 function fileToBase64(file){return new Promise((res,rej)=>{let r=new FileReader();r.onload=()=>res(String(r.result).split(',')[1]);r.onerror=rej;r.readAsDataURL(file);});}
 $('runUrl').addEventListener('click',scanUrl);$('runDoc').addEventListener('click',scanDoc);$('url').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();scanUrl();}});$('docCompanyName').addEventListener('keydown',e=>{if(e.key==='Enter'&&$('file').files[0]){e.preventDefault();scanDoc();}});
 function render(d){$('results').classList.remove('hidden');$('summary').textContent=d.assessment_summary_specific||d.report?.summary||'';$('methodology').textContent=d.methodology||'';$('disclaimer').textContent=d.disclaimer||'';let rn=$('resolutionNote');if(d.fallback_note){rn.textContent=d.fallback_note;rn.classList.remove('hidden')}else{rn.classList.add('hidden')}
@@ -629,7 +673,7 @@ function renderScores(d){
     <div class="risk ${inc?'not-assessed':riskClass(s[2])}">${inc?'Inconclusive':esc(s[2]||'')}</div>
     ${inc?'':`<div class="score-bar"><div class="score-bar-fill" style="width:${s[1]}%"></div></div>`}
     <div class="score-interp">${inc?'Too little of the site could be read to rate it. See the note on data reliability.':scoreInterp(s[1])}</div>
-    <div class="small" style="margin-top:4px">${s[0]==='Global'?'Combined green + social':s[0]==='Green'?'Environmental / EmpCo lens':'Social / forced-labour lens'}</div>
+    <div class="small" style="margin-top:4px">${s[3]==='global'?'Combined green + social':s[3]==='green-score'?'Environmental / EmpCo lens':'Social / forced-labour lens'}</div>
   </div>`).join('');
   // v57p: entity/sector/external-signal context is deliberately rendered as a separate,
   // visually distinct card -- not a 0-100 score bar like the claim scores above -- because it

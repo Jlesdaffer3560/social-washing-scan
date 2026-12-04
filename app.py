@@ -62,6 +62,8 @@ def _get_pypdf():
         return None
     try:
         import pypdf as _p
+        import logging as _logging
+        _logging.getLogger('pypdf').setLevel(_logging.CRITICAL)   # v101.2: its warnings can quote bytes of the file
         _pypdf_module = _p
         return _p
     except Exception as e:
@@ -99,9 +101,9 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_0_one_result"
-APP_RELEASE_LABEL="v101.0"
-APP_RELEASE_DATE="2026-12-03"
+APP_VERSION="hostable_v101_2_review_fixes"
+APP_RELEASE_LABEL="v101.2"
+APP_RELEASE_DATE="2026-12-04"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
 # 40 pages), so long annual/ESG reports were analysed only in part. Analysis time grows linearly (about 24 s for
@@ -143,6 +145,96 @@ REPORT_TOKEN_MAX_AGE_SECONDS=max(900,min(86400,int(os.environ.get("REPORT_TOKEN_
 _RATE_LOCK=threading.Lock()
 _RATE_EVENTS={}
 _SCAN_SEMAPHORE=threading.BoundedSemaphore(MAX_CONCURRENT_SCANS)
+
+# v101.1: progress of a running scan, for the bar on the start page. It holds a percentage and the name of the step, never company data,
+# and is found only with the random number the browser sends along with its scan. The weight of a step is its usual duration in seconds,
+# so the percentage follows the time a scan takes.
+_PROGRESS_STEPS={
+    'resolve':(3,'Finding the official website'),'crawl':(25,'Reading the website'),'read':(10,'Reading the document'),
+    'claims':(6,'Checking the wording'),'social':(6,'Searching public sources'),'green':(6,'Searching public sources'),
+    'ai':(40,'Checking the passages in detail'),'score':(3,'Calculating the scores'),'finish':(2,'Preparing your results'),
+}
+_PROGRESS={}
+_PROGRESS_LOCK=threading.Lock()
+_PROGRESS_LOCAL=threading.local()                 # the scan of this thread; helper threads and scans without a number report nothing
+_PROGRESS_ID_RE=re.compile(r'[a-f0-9]{32}')
+_PROGRESS_KEEP_SECONDS=900
+
+def _progress_begin(progress_id, kind):
+    _PROGRESS_LOCAL.entry=None
+    progress_id=str(progress_id or '')
+    if not _PROGRESS_ID_RE.fullmatch(progress_id):
+        return
+    if kind=='url':
+        steps=['resolve','crawl','claims']
+        if external_search_configured():
+            steps+=['social','green']
+        if ai_layer.enabled():
+            steps.append('ai')
+        steps+=['score','finish']
+    else:
+        steps=['read','claims','score','finish']
+    now=time.time()
+    entry={'id':progress_id,'steps':steps,'index':0,'since':now,'fraction':0.0,'detail':'','count':0,'shown':0,'at':now}
+    with _PROGRESS_LOCK:
+        for key in [k for k,v in _PROGRESS.items() if now-v['at']>_PROGRESS_KEEP_SECONDS]:
+            del _PROGRESS[key]
+        if progress_id not in _PROGRESS and len(_PROGRESS)<200:       # v101.2: never take over the entry of a running scan
+            _PROGRESS[progress_id]=entry
+            _PROGRESS_LOCAL.entry=entry
+
+def _progress_end():
+    entry=getattr(_PROGRESS_LOCAL,'entry',None)
+    _PROGRESS_LOCAL.entry=None
+    if entry:
+        with _PROGRESS_LOCK:
+            if _PROGRESS.get(entry['id']) is entry:
+                del _PROGRESS[entry['id']]
+
+def _progress_step(name):
+    """The scan starts the step `name`. A step that is not part of this scan, or lies behind, is ignored."""
+    entry=getattr(_PROGRESS_LOCAL,'entry',None)
+    if not entry or name not in entry['steps']:
+        return
+    with _PROGRESS_LOCK:
+        index=entry['steps'].index(name)
+        if index>entry['index']:
+            entry.update(index=index,since=time.time(),fraction=0.0,detail='',count=0)
+
+def _progress_note(step, done=0, total=0, detail=''):
+    """How far the running step is: `done` of `total`, with an optional short text such as "Page 3 of 40"."""
+    entry=getattr(_PROGRESS_LOCAL,'entry',None)
+    if not entry:
+        return
+    with _PROGRESS_LOCK:
+        if entry['steps'][entry['index']]!=step:
+            return
+        if total:
+            entry['fraction']=max(entry['fraction'],min(1.0,done/total))
+        if detail:
+            entry['detail']=detail
+
+def _progress_page_read():
+    entry=getattr(_PROGRESS_LOCAL,'entry',None)
+    if entry and entry['steps'][entry['index']]=='crawl':
+        entry['count']+=1                         # no fraction: the pages often come in early while the scan still searches further
+        _progress_note('crawl',detail=f"Pages read so far: {entry['count']+1}")
+
+def _progress_view(progress_id):
+    """{'percent','label','detail'} for the browser, or None. The percentage never goes back and stays below 100 until the result is there."""
+    with _PROGRESS_LOCK:
+        entry=_PROGRESS.get(str(progress_id or ''))
+        if not entry:
+            return None
+        now=time.time()
+        weights=[_PROGRESS_STEPS[s][0] for s in entry['steps']]
+        weight,label=_PROGRESS_STEPS[entry['steps'][entry['index']]]
+        # inside a step: what is really done, or the clock. By the clock: evenly to 80% of the step in its usual time, then ever slower
+        spent=(now-entry['since'])/weight
+        within=max(entry['fraction']*0.95,0.8*spent if spent<=1 else 0.8+0.15*(1-2.718281828**(1-spent)))
+        percent=int(100*(sum(weights[:entry['index']])+weight*within)/sum(weights))
+        entry['shown']=max(entry['shown'],min(99,percent))
+        return {'percent':entry['shown'],'label':label,'detail':entry['detail']}
 # v56: standard browser User-Agent instead of a self-identifying scanner UA. A UA string
 # that announces itself as an assessment/scanner tool is the easiest possible fingerprint
 # for corporate bot-protection (Akamai/PerimeterX/Cloudflare-style WAFs) to block on,
@@ -2120,6 +2212,7 @@ def crawl(url,max_extra_pages=None,deadline=None,log=None,candidate_source='prim
                                 label='REPORT (PDF): ' if kind=='pdf' else 'PAGE: '
                                 chunks.append('\n\n'+label+link+'\n'+t)
                                 pages.append(link); successful+=1
+                                _progress_page_read()
                         if not is_duplicate_final:
                             for href in page_links:
                                 full=urljoin(link_base,href)
@@ -4826,13 +4919,26 @@ def enrich_green_finding(f, trigger=''):
 
 
 _V101_FUTURE_RE=re.compile(r"\b(?:will|wants? to|aims? to|aiming to|plans? to|ambition|by 20[2-9]\d|zal|zullen|willen|tegen 20[2-9]\d|souhaite\w*|vise\w*|voulons|d'ici)\b",re.I)
-_V101_COMPANY_RE=re.compile(r"\b(?:we|our|us|group|company|wij|ons|onze|nous|notre|nos)\b",re.I)
-_V101_PRODUCT_RE=re.compile(r"\b(?:products?|this (?:flight|bag|bottle|package)|items?|producten?|produits?)\b",re.I)
+# v101.2: the exception needs the company itself as the subject. "Our flights will be climate neutral" is a claim about a service, and a
+# service is a product under the Directive, so "our" or "we" alone proves nothing. In doubt the Annex I check stays.
+_V1012_ORG=(r"(?:company|group|business|organi[sz]ation|firm|operations|activities|sites|offices|factories|plants|buildings|stores|fleet|emissions|footprint"
+            r"|value chain|supply chain|bedrijf|groep|organisatie|onderneming|activiteiten|vestigingen|kantoren|fabrieken|gebouwen|winkels|wagenpark|bedrijfsvoering"
+            r"|uitstoot|voetafdruk|waardeketen|entreprise|groupe|soci[e\u00e9]t[e\u00e9]|activit[e\u00e9]s|bureaux|usines|b[a\u00e2]timents|magasins|flotte|empreinte)")
+_V1012_ORG_RE=re.compile(r"\b(?:our|the|onze|ons|de|het|notre|nos)\s+(?:(?:own|entire|whole|global|direct|total|eigen|hele|volledige|wereldwijde|directe|propres?)\s+)?"+_V1012_ORG+r"\b",re.I)
+# "we ... become / zijn / atteindre", with no "our ..." or "all ..." in between: "we aim for all our coffee to be neutral" is about coffee
+_V1012_GAP=r"(?:(?!\b(?:our|all|every|each|onze|ons|alle|elke|nos|notre|tous|toutes|chaque)\b)[^.;]){0,50}?"
+_V1012_SELF_RE=re.compile(r"\b(?:we|wij|nous)\b"+_V1012_GAP+r"\b(?:become|be|reach|achieve|get to|operate|aim (?:for|at)|target|commit(?:ted)? to|zijn|worden|bereiken|werken|opereren|ondernemen|devenir|[e\u00ea]tre|atteindre|serons|visons|deviendrons|atteindrons)\b(?!\s+(?:all|every|each|our|alle|onze|nos|tous|toutes)\b)"
+                          r"|\b(?:zijn|worden|zullen|willen)\s+(?:we|wij)\b|\bour (?:ambition|goal|aim|target|commitment)\b|\bons (?:doel|streefdoel)\b|\bonze ambitie\b|\bnotre (?:ambition|objectif)\b",re.I)
+# goods and services the company offers
+_V1012_OFFER_RE=re.compile(r"\b(?:products?|goods|items?|ranges?|collections?|services?|flights?|flying|trips|journeys?|rides?|deliver\w*|shipping|shipments?|parcels?|packag\w*|bottles?|cans\b|bags?|boxes|tickets?|holidays?"
+                           r"|offer(?:s|ed|ing)?|sell\w*|sold|this (?:flight|bag|bottle|package|item|trip|collection|range)"
+                           r"|producten|goederen|diensten|dienst|vluchten|vlucht|reizen|reis|ritten|rit|leveringen|levering|bezorging\w*|verzending\w*|pakjes|pakketten|verpakking\w*|assortiment|collectie\w*|flesje\w*|flessen|aanbieden|bieden|verkopen|verkoopt"
+                           r"|produits?|marchandises|vols|voyages?|trajets?|livraisons?|envois?|colis|emballages?|gammes?|bouteilles?|proposons|offrons|vendons)\b",re.I)
 
 def _v101_company_future_goal(claim_text):
-    """True for "we will become carbon neutral by 2030"; False as soon as a product is the subject, or the claim is about today."""
+    """True for "we will become carbon neutral by 2030"; False for goods and services, for a claim about today and in doubt."""
     c=_normalize_apostrophes(str(claim_text or ''))
-    return bool(_V101_FUTURE_RE.search(c) and _V101_COMPANY_RE.search(c) and not _V101_PRODUCT_RE.search(c))
+    return bool(_V101_FUTURE_RE.search(c) and (_V1012_ORG_RE.search(c) or _V1012_SELF_RE.search(c)) and not _V1012_OFFER_RE.search(c))
 
 
 def green_query_themes(findings):
@@ -5501,6 +5607,7 @@ def extract_pdf_text_best_effort(data, max_pages=60, return_coverage=False, page
             n=min(total_pages, max_pages)
             pages_analyzed=0
             for i in range(n):
+                _progress_note('read',i,n,f'Page {i+1} of {n}')
                 try:
                     t=reader.pages[i].extract_text() or ''
                 except Exception:
@@ -5879,6 +5986,7 @@ def _analyse_uploaded_document_impl(filename, text, company_name_hint='', compan
     scan_inventory=build_scan_inventory([source],documents_checked,[],full_text=text)
     page_segments=[{'url':source,'text':text}]
     document_language=_v99_unsupported_language(text)
+    _progress_step('claims')
     social_fs=_v99_drop_unsupported_findings(detect_claims('' if document_language else text),detect_claims)
     green_fs=_v99_drop_unsupported_findings(detect_green_claims('' if document_language else text),detect_green_claims)
     doubtful=_v99_review_green_findings(green_fs)
@@ -5892,6 +6000,7 @@ def _analyse_uploaded_document_impl(filename, text, company_name_hint='', compan
     social_targeted=[]
     green_targeted=[]
     exttext=''
+    _progress_step('score')
     nace_hint_text='\n'.join(a['description'] for a in (kbo_info or {}).get('nace_activities',[]))
     sec=infer_sector(comp,text+('\n'+nace_hint_text if nace_hint_text else ''),page_segments,
         nace_activities=(kbo_info or {}).get('nace_activities'))
@@ -6354,6 +6463,11 @@ _V100_BROAD_RE=re.compile(r"sustainab|responsib|conscious|duurza|verantwoord|bew
 _V100_PEOPLE_RE=re.compile(r"worker|employee|staff|people|colleague|supplier|human right|labou?r|wage|safety|health|divers|inclusi|equal|communit|child|werknemer|medewerker|leverancier|mensen|loon|veilig|gelijk|gemeenschap|travailleur|salari|collaborateur|fournisseur|droits|sécurité|santé|égalit",re.I)
 _V100_VALIDATED_RE=re.compile(r"\b(?:validated|verified|approved|assured|gevalideerd|geverifieerd|goedgekeurd|valid[eé]\w*|v[eé]rifi[eé]\w*|approuv[eé]\w*)\b",re.I)
 
+# v101.2: a future goal is backed only by a plan AND a check by a named party (UCPD Article 6(2)(d))
+_V1012_PLAN_RE=re.compile(r"\b(?:(?:transition|action|climate|reduction|implementation) plan|roadmap|stappenplan|actieplan|transitieplan|klimaatplan|plan d['\u2019]action|plan de transition|feuille de route)\b",re.I)
+_V1012_NAMED_CHECK_RE=re.compile(r"(?i:validated|verified|approved|assured|audited|gevalideerd|geverifieerd|goedgekeurd|valid[e\u00e9]\w*|v[e\u00e9]rifi[e\u00e9]\w*|approuv[e\u00e9]\w*)"
+                                 r"(?i:\s+(?:annually|every year|each year|jaarlijks))?\s+(?i:by|door|par)\s+(?i:the\s+|de\s+|het\s+|le\s+|la\s+|l['\u2019])?(?=[A-Z])|\bSBTi[- ](?i:validated|approved)")
+
 def _v100_rule_entry(typ, dimension):
     for triggers,name,risk,issue,rewrite in (GREEN_CLAIMS if dimension=='green' else CLAIMS):
         if name==typ:
@@ -6463,12 +6577,14 @@ def _v100_substantiation(claim, dimension, typ, page):
         if not confirmed and not own and _V101_RATER_RE.search(quote):
             return False,('A rating or medal of a third party: check whether it meets the conditions for a certification scheme '
                           '(UCPD Article 2(r)) before you show it to consumers.'),True
-    elif 'future' in t and dimension=='green':   # a figure or a year is no plan: a pointer to it or an outside check is needed
-        own=_v100_pointer(quote) or bool(_V100_VALIDATED_RE.search(quote))
+    elif 'future' in t and dimension=='green':   # a figure or a year is no plan; "independently verified" or a link alone is only a lead
+        has_plan=lambda s:_v100_pointer(s) or bool(_V1012_PLAN_RE.search(s))
+        own=has_plan(quote) and bool(_V1012_NAMED_CHECK_RE.search(quote))
         window=_v100_window(page,quote)
         nearby=_v100_pointer(window) or bool(_V100_VALIDATED_RE.search(window))
-        confirmed=ai_sees and (bool(nearby) or _v100_pointer(ai_quote) or bool(_V100_VALIDATED_RE.search(ai_quote)))
-        note='No link to a plan and no independent check found for this goal.'
+        proof=window+' '+ai_quote
+        confirmed=ai_sees and has_plan(proof) and bool(_V1012_NAMED_CHECK_RE.search(proof))
+        note='No detailed plan with a check by a named independent party found for this goal.'
     elif dimension=='green':
         strip=lambda s:re.sub(r'\b100\s?%',' ',s)                              # "100 % renewable" is the claim, not its evidence
         own=_v100_green_evidence(strip(quote))
@@ -6541,13 +6657,15 @@ def _v100_assess(claim, dimension, typ, note, customers):
         f.update(classify_legal_basis(f))
     if not f.get('blacklisted_practice_indicator') and re.search(r'\bban(?:s|ned)\b',str(f.get('rewrite_note') or '')):
         f['rewrite_note']=''                     # the note about the banned practice does not apply to this passage
+    if dimension=='social':
+        f['claim_score']=_v9811_wording_score(f)          # v101.2: the same wording correction as _v9811_finish_social(), once
     annex=bool(f.get('blacklisted_practice_indicator'))
     rule_check=str(f.get('regulatory_signal') or '')
     if dimension=='green' and customers=='b2b':
         annex=False
         rule_check='Business audience (stated by you): no automatic Annex I rating. Check that the wording does not mislead business customers (Directive 2006/114/EC).'
     return {'status':'To verify','dimension':dimension,'type':typ,'category':'clear_claim' if claim.get('category')=='clear_claim' else 'policy_or_commitment',
-            'claim':quote[:620],'issue':re.sub(r'^EmpCo risk:\s*','',str(f.get('issue') or issue)),'annex_i':annex,
+            'claim':f['claim'],'issue':re.sub(r'^EmpCo risk:\s*','',str(f.get('issue') or issue)),'annex_i':annex,
             'rewrite':str(f.get('suggested_rewrite') or rewrite or ''),'ready_to_use_rewrite':str(f.get('ready_to_use_rewrite') or ''),'rule_check':rule_check,'substantiation_note':note,
             'source_url':url,'source_label':page_name_from_url(url) if str(url).lower().startswith(('http://','https://')) else 'Reviewed page',
             '_finding':f}
@@ -6726,6 +6844,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
                 f'number than the one being scanned ({scanned_host}) -- verify which is the intended target.')
     company_name_hint=kbo_info['name'] if (kbo_info and kbo_info.get('name')) else _v65_scan_input_company_hint(raw, original_url)
     scan_deadline=time.time()+CRAWL_BUDGET_SECONDS
+    _progress_step('crawl')
     try:
         try:
             txt,pages,related_notes,crawl_log,duplicate_content_info=crawl_with_related_sites(original_url,overall_deadline=scan_deadline,company_name_hint=company_name_hint)
@@ -6735,6 +6854,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
         url=original_url
     except Exception as first_error:
         raise ValueError(f'Could not scan {original_url}: {_describe_fetch_error(first_error)} No country-domain substitution was attempted; verify the exact official URL and try again.'+_v96_did_you_mean(original_url,first_error))
+    _progress_step('claims')
     comp=infer_company(url,txt,company_name_hint)
     comp['company']=_v99_display_name(comp.get('company',''),txt)
     pref=_v99_pref()
@@ -6779,12 +6899,17 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     _v96_tag_group_document_findings(green_fs,social_fs,crawl_log)
     # Website scans should include external public-source signals. Uploaded internal
     # documents remain separate and do not run external search in analyse_uploaded_document().
+    _progress_step('social')
     social_ext=external(comp['company'], social_fs, pages)
+    _progress_step('green')
     green_ext=external_green(comp['company'], green_fs, pages)
     ai_review=ai_note=None
     if ai_job is not None:                       # v101.0: one list and one score; waits here, after the slower steps
+        _progress_step('ai')
+        ai_job.on_progress=lambda done,total: _progress_note('ai',done,total)
         green_fs,social_fs,ai_review,ai_note,ai_doubtful=_v101_merge_ai(ai_job,green_fs,social_fs,pref.get('customers',''),page_segments,documents_checked,crawl_log)
         doubtful+=ai_doubtful
+    _progress_step('score')
     green_fs,to_verify=_v101_set_aside(green_fs,ai_review)
     exttext=' '.join(r.get('title','')+' '+r.get('content','') for r in (social_ext.get('results',[])+green_ext.get('results',[])))
     nace_hint_text='\n'.join(a['description'] for a in (kbo_info or {}).get('nace_activities',[]))
@@ -8369,9 +8494,12 @@ def _v92_history_score_fields(result):
             (result.get('green_score'),str(result.get('green_risk','') or '')[:50]),
             (result.get('social_score'),str(result.get('social_risk','') or '')[:50]))
 
-def _v92_save_scan_history(result,scan_type,client_ip):
+def _v92_save_scan_history(result,scan_type,client_ip,entered_company=''):
     """Best-effort log of a completed scan. Never raises -- a database problem must
-    never turn a successful scan into a failed response for the person using the tool."""
+    never turn a successful scan into a failed response for the person using the tool.
+
+    v101.1: for an uploaded document nothing of its content is kept, nor its file name (the privacy text on the start page says so):
+    figures and general categories only, plus the company name and number the user filled in."""
     global _V92_LAST_ERROR
     if not DATABASE_URL:
         return
@@ -8422,6 +8550,15 @@ def _v92_save_scan_history(result,scan_type,client_ip):
         green_retained=len((ext.get('green') or {}).get('compact_sources') or [])
         social_retained=len((ext.get('social') or {}).get('compact_sources') or [])
         identity_check=result.get('company_identity_check') or {}
+        company_name=str(comp.get('company','') or ''); company_sector=str(comp.get('sector','') or '')
+        input_url=str(result.get('original_url') or result.get('source_label') or '')
+        if scan_type=='document':
+            # without a name from the user, the result's company name is guessed from the file name or the text: not kept
+            typed=str(entered_company or '').strip()
+            company_name=typed or str(identity_check.get('official_name') or '') or 'Not given'
+            company_sector=company_sector if typed else ''
+            input_url='Uploaded document'
+            findings=[]                                      # no rows with words from the document
         conn=_v92_db_connect()
         if conn is None:
             return
@@ -8440,9 +8577,9 @@ def _v92_save_scan_history(result,scan_type,client_ip):
                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                        RETURNING id''',
                     (scan_type,
-                     str(comp.get('company','') or '')[:300],
-                     str(comp.get('sector','') or '')[:300],
-                     str(result.get('original_url') or result.get('source_label') or '')[:1000],
+                     company_name[:300],
+                     company_sector[:300],
+                     input_url[:1000],
                      *[v for pair in _v92_history_score_fields(result) for v in pair],
                      str(audience.get('audience','') or '')[:200],
                      len(real_findings),
@@ -9900,7 +10037,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get('Origin') and not self._allowed_origin(): return self._json({'error':'Origin is not allowed.'},403)
         return self._json({'ok':True})
 
+    def log_message(self, format, *args):
+        if str(getattr(self,'path','')).startswith('/api/scan/progress'):
+            return                                # asked every second during a scan: not worth a log line
+        super().log_message(format,*args)
+
     def do_GET(self):
+        if self.path.startswith('/api/scan/progress?'):
+            progress_id=(parse_qs(urlparse(self.path).query).get('id') or [''])[0]
+            return self._send(json.dumps(_progress_view(progress_id) or {'percent':None}),'application/json; charset=utf-8',200,{'Cache-Control':'no-store'})
         if self.path=='/' or self.path.startswith('/?'):
             # v93.47: unique-visitors-per-day counter, shown on /history. Recorded here (the
             # actual homepage GET), not in do_HEAD -- HEAD requests are typically uptime/
@@ -10216,13 +10361,16 @@ class Handler(BaseHTTPRequestHandler):
                 # missing access code never consumes either -- an invited tester's own budget
                 # shouldn't shrink because someone else is guessing codes.
                 _gate=_access_gate(client,data)
-                if _gate is None or _gate[1]!=429: _v96_note_access(data,'scan',str(data.get('url') or data.get('company_name') or data.get('filename') or data.get('company_number') or '')[:200],client)
+                # v101.1: for a document only what the user filled in, never the file name
+                _target=(data.get('url') or data.get('company_number')) if self.path=='/api/scan/url' else (data.get('company_name') or data.get('company_number') or 'Uploaded document')
+                if _gate is None or _gate[1]!=429: _v96_note_access(data,'scan',str(_target or '')[:200],client)
                 if _gate is not None: return self._json(_gate[0],_gate[1])
                 _label=_access_code_label(data) if ACCESS_CODE else None
                 if _label and _label!='shared': print(f"[access] scan started with the code of: {_label}",flush=True)
                 if not _rate_limit_allowed(client,'scan',RATE_LIMIT_SCANS): return self._json({'error':'Scan rate limit reached. Try again later.'},429)
                 if not _SCAN_SEMAPHORE.acquire(blocking=False): return self._json({'error':'The scan service is busy. Try again in a few moments.'},429)
                 try:
+                    _progress_begin(data.get('progress_id'),'url' if self.path=='/api/scan/url' else 'document')
                     if self.path=='/api/scan/url':
                         u=data.get('url','')
                         company_number=data.get('company_number','')
@@ -10247,10 +10395,14 @@ class Handler(BaseHTTPRequestHandler):
                             if not content: return self._json({'error':'No document content provided'},400)
                             txt,doc_coverage=decode_uploaded_document(filename,content,data.get('mime_type',''))
                         result=analyse_uploaded_document(filename,txt,data.get('company_name',''),data.get('company_number',''),document_coverage=doc_coverage)
-                        _v92_save_scan_history(result,'document',client)
+                        _v92_save_scan_history(result,'document',client,str(data.get('company_name','') or '')[:200])
+                    _progress_step('finish')
                     if data.get('format')=='pdf': return self._respond_pdf(result)
                     return self._json(attach_report_signature(result))
-                finally: _SCAN_SEMAPHORE.release()
+                finally:
+                    _v985_release_detection_cache()          # also after a scan that stopped halfway
+                    _progress_end()
+                    _SCAN_SEMAPHORE.release()
             if self.path=='/api/report/pdf':
                 if not _rate_limit_allowed(client,'report',RATE_LIMIT_REPORTS): return self._json({'error':'Report download rate limit reached. Try again later.'},429)
                 payload,err=self._resolve_report_payload(data)
@@ -10837,24 +10989,27 @@ def _v985_start_detection_clock():
     """v98.5: a soft time budget for one run of detect_green_claims() / detect_claims(). Past it no new candidates are examined and what has been found
     so far is returned: a very long page full of claims gives a partial result in seconds instead of a scan that runs for minutes."""
     _V985_TL.deadline=time.time()+DETECTION_BUDGET_SECONDS
+    _V985_TL.keys={}
+
+def _v985_release_detection_cache():
+    """v101.2: the cache holds sentences of the scanned page or document, so it lives no longer than one detection run."""
+    _V985_TL.keys=None
 
 def _v985_detection_out_of_time():
     d=getattr(_V985_TL,'deadline',None)
     return bool(d) and time.time()>d
 
-_V985_KEY_CACHE={}
-
 def _v985_norm_key(text):
     """Lower-case, apostrophes normalised, everything but letters and digits as single spaces. Cached: every candidate sentence is compared with every
     finding so far, and normalising each finding again and again made the detection quadratic in the number of findings (358 s for 150 KB with
-    2,500 distinct claims)."""
+    2,500 distinct claims). The cache belongs to this thread and this detection run only (v101.2)."""
     t=str(text or '')
-    k=_V985_KEY_CACHE.get(t)
+    cache=getattr(_V985_TL,'keys',None)
+    k=None if cache is None else cache.get(t)
     if k is None:
-        if len(_V985_KEY_CACHE)>20000:
-            _V985_KEY_CACHE.clear()
         k=re.sub(r'\W+',' ',_normalize_apostrophes(t.lower())).strip()
-        _V985_KEY_CACHE[t]=k
+        if cache is not None and len(cache)<20000:
+            cache[t]=k
     return k
 
 def _v98_family_reported(excerpt, found, typ):
@@ -12085,15 +12240,54 @@ def _v9811_supplier_requirement_only(c):
             return False
     return True
 
+# v101.2: what a sentence speaks about, in English, Dutch and French (accents removed). A word that only one side has keeps both findings.
+_V1012_CONCEPTS=tuple((name,re.compile(r"\b(?:"+words+r")")) for name,words in (
+    ('chain',r"supply chain|value chain|toeleveringsketen|waardeketen|productieketen|chaine d.approvisionnement|chaine de valeur|chaine logistique"),
+    ('supplier',r"supplier|vendor|subcontract|leverancier|onderaannem|fournisseur|sous-traitant"),
+    ('own',r"own\b|eigen\b|propres?\b"),
+    ('office',r"office|kantoor|kantoren|bureau"),
+    ('site',r"factor(?:y|ies)\b|plants?\b|facilit|sites?\b|fabriek|vestiging|usines?\b"),
+    ('store',r"stores?\b|shops?\b|winkel|magasin"),
+    ('world',r"global|worldwide|wereld|mondial|monde"),
+    ('worker',r"employee|worker|staff\b|colleague|workforce|medewerker|werknemer|personeel|arbeider|collaborat|salarie|employe|travailleur|personnel"),
+    ('rights',r"human rights|mensenrecht|droits (?:de l.homme|humains)|droits de la personne"),
+    ('labour',r"labou?r rights|arbeidsrecht|droits? (?:du|au) travail"),
+    ('child',r"child|kinder|enfant"),
+    ('forced',r"forced|slavery|trafficking|dwang|slavernij|mensenhandel|travail force|esclavage|traite"),
+    ('wage',r"wage|salary|salaries|loon|lonen|salaire|remunerat"),
+    ('safety',r"safe|health|veilig|gezond|securite|sante|surs?\b|sain"),
+    ('diversity',r"diversit"),
+    ('equality',r"equal|gelijk|egalite|egaux"),
+    ('inclusion',r"inclusi"),
+    ('community',r"communit|gemeenschap|communaute"),
+    ('product',r"product|produit"),
+    ('customer',r"customer|client|klant"),
+    ('audit',r"audit|inspect|controle"),
+    ('grievance',r"grievance|complaint|whistleblow|klacht|meldpunt|klokkenluid|plainte|alerte"),
+    ('discrimination',r"discriminat|harass|intimidat|harcelement|pesten"),
+    ('training',r"training|opleiding|formation"),
+    ('all',r"all\b|every|each\b|alle\b|elke?\b|iedere?\b|tous\b|toute?s?\b|chaque|100 ?%"),
+    ('never',r"never|zero\b|no\b|nooit|geen\b|nul\b|jamais|aucune?\b"),
+))
+
+def _v1012_concepts(folded):
+    return {name for name,rx in _V1012_CONCEPTS if rx.search(folded)}
+
 def _v9811_probably_translation(a, b):
-    """Two findings of one page in two languages are one claim when they have the same concept (rewrite_key), a similar length and the same
-    numbers. Two different claims of one type stay two findings."""
+    """Two findings of one page in two languages are one claim when they have the same concept (rewrite_key), a similar length, the same
+    numbers and speak about the same things. In doubt both stay."""
     if str(a.get('rewrite_key') or '')!=str(b.get('rewrite_key') or ''):
         return False
     ta=str(a.get('full_claim_text') or a.get('claim') or ''); tb=str(b.get('full_claim_text') or b.get('claim') or '')
     if not ta or not tb or not (0.55<=len(ta)/max(1,len(tb))<=1.8):
         return False
-    return set(re.findall(r"\d+",ta))==set(re.findall(r"\d+",tb))
+    if set(re.findall(r"\d+",ta))!=set(re.findall(r"\d+",tb)):
+        return False
+    fa=_v9811_fold(ta); fb=_v9811_fold(tb)
+    if _rewrite_lang(ta)==_rewrite_lang(tb):                # not a translation: only (nearly) the same sentence
+        return difflib.SequenceMatcher(None,fa,fb,autojunk=False).ratio()>=0.9
+    about=_v1012_concepts(fa)
+    return bool(about) and about==_v1012_concepts(fb)
 
 def _v9811_social_gate(excerpt, typ, trig):
     """A reason (str) why this candidate sentence is no social claim, or '' when it may stay. See the v98.11 note above."""
@@ -12482,6 +12676,7 @@ def detect_green_claims(text):
     fs=sorted(fs,key=lambda f:f.get('claim_score',0), reverse=True)[:200]
     if not fs:
         fs.append(enrich_green_finding({'dimension':'green','type':'No material problematic green claim retained','risk':'Low','claim':'No exact problematic green claim was retained from the reviewed material.','issue':'The scan did not retain a direct EmpCo blacklisted-practice indicator or high-sensitivity environmental claim. General sustainability context is not scored as a problematic claim unless it contains specific claim wording.','rewrite':'No rewrite is needed unless the company wants to make a specific environmental claim.','claim_score':8,'standards':['General green-claim quality review'],'action':'Keep environmental claims specific, scoped and evidence-backed.','problematic_terms':[]},''))
+    _v985_release_detection_cache()
     return fs
 
 def detect_claims(text):
@@ -12522,6 +12717,7 @@ def detect_claims(text):
     fs=sorted(fs,key=lambda f:f.get('claim_score',0), reverse=True)[:200]
     if not fs:
         fs.append({'dimension':'social','type':'No material problematic social claim retained','risk':'Low','claim':'No exact problematic social claim was retained from the reviewed material.','issue':'The scan did not retain a material high-risk social claim. Neutral references to suppliers, people, communities or employees are not scored unless they imply assurance, control, full coverage, certification, traceability, due diligence, forced-labour assurance or other high-stakes social performance.','rewrite':'No rewrite is needed unless the company wants to make a specific social-performance claim.','claim_score':8,'standards':['General claim-quality review'],'action':'Keep any future social claims specific, scoped and evidenced.','problematic_terms':[]})
+    _v985_release_detection_cache()
     return fs
 
 def _score_cap(material, external_score, regulatory_signal=False):
@@ -15355,6 +15551,8 @@ def _v71_run_query_specs(specs,reviewed_pages=None):
         futures=[pool.submit(_one,spec) for spec in specs]
         for future in as_completed(futures):
             spec,(results,provider_attempts)=future.result(); query=spec['query']; run_queries.append(query)
+            for step in ('social','green'):
+                _progress_note(step,len(run_queries),len(futures))
             attempts.extend([dict(attempt,query=query,topic=spec.get('topic','general')) for attempt in provider_attempts])
             for item in results:
                 key=_v60_canonical_url(item.get('url',''))

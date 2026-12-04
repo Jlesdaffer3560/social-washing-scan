@@ -102,16 +102,35 @@ class _DailySpend:
 
     def __init__(self):
         self.lock, self.day, self.usd = threading.Lock(), '', 0.0
+        self.held = 0.0                  # reserved by requests that are under way
 
     def _roll(self):
         today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
         if today != self.day:
             self.day, self.usd = today, 0.0
 
+    def _free(self):
+        return max(0.0, _number('AI_CLAIMS_DAILY_MAX_USD', 3.0) - self.usd - self.held)
+
     def left(self):
         with self.lock:
             self._roll()
-            return max(0.0, _number('AI_CLAIMS_DAILY_MAX_USD', 3.0) - self.usd)
+            return self._free()
+
+    def reserve(self, usd):
+        """Takes `usd` out of what is left today, in one step with the check. False when it does not fit."""
+        with self.lock:
+            self._roll()
+            if usd > self._free():
+                return False
+            self.held += usd
+            return True
+
+    def settle(self, reserved, spent):
+        with self.lock:
+            self._roll()
+            self.held = max(0.0, self.held - reserved)
+            self.usd += spent
 
     def add(self, usd):
         with self.lock:
@@ -210,18 +229,32 @@ def _client():
     return anthropic.Anthropic(api_key=api_key(), max_retries=2, timeout=_number('AI_CLAIMS_TIMEOUT_SECONDS', 120.0))
 
 
-def _read_batch(client, chosen_model, company, batch):
+def worst_case(chosen_model, company, batch):
+    """The most one request can cost: a low 2.5 characters per token going in, and every output token it is allowed."""
+    chars = len(SYSTEM_PROMPT) + len(json.dumps(SCHEMA)) + len(batch_prompt(company, batch))
+    return (chars / 2.5 * PRICES[chosen_model][0] + MAX_OUTPUT_TOKENS * PRICES[chosen_model][1]) / 1e6
+
+
+def _read_batch(client, chosen_model, company, batch, reserved):
     """One request. Returns (claims, input tokens, output tokens, problem)."""
     output_config = {'format': {'type': 'json_schema', 'schema': SCHEMA}}
     effort = os.environ.get('AI_CLAIMS_EFFORT', '').strip()
     if effort:
         output_config['effort'] = effort
-    with client.messages.stream(model=chosen_model, max_tokens=MAX_OUTPUT_TOKENS, system=SYSTEM_PROMPT,
-                                messages=[{'role': 'user', 'content': batch_prompt(company, batch)}],
-                                output_config=output_config) as stream:
-        response = stream.get_final_message()
-    used = (response.usage.input_tokens, response.usage.output_tokens)
-    SPEND.add((used[0] * PRICES[chosen_model][0] + used[1] * PRICES[chosen_model][1]) / 1e6)
+    spent = reserved                     # unknown (time limit, lost connection): count the most it can have cost
+    try:
+        with client.messages.stream(model=chosen_model, max_tokens=MAX_OUTPUT_TOKENS, system=SYSTEM_PROMPT,
+                                    messages=[{'role': 'user', 'content': batch_prompt(company, batch)}],
+                                    output_config=output_config) as stream:
+            response = stream.get_final_message()
+        used = (response.usage.input_tokens, response.usage.output_tokens)
+        spent = (used[0] * PRICES[chosen_model][0] + used[1] * PRICES[chosen_model][1]) / 1e6
+    except Exception as error:
+        if getattr(error, 'status_code', None):
+            spent = 0.0                  # refused by the service: nothing is billed
+        raise
+    finally:
+        SPEND.settle(reserved, spent)
     if response.stop_reason != 'end_turn':
         return [], used[0], used[1], f'stopped with "{response.stop_reason}"'
     text = next((block.text for block in response.content if block.type == 'text'), '')
@@ -241,28 +274,34 @@ class Job:
         self.deadline = self.started + _number('AI_CLAIMS_TIMEOUT_SECONDS', 120.0)
         self.pages, self.cut = choose_pages(segments, int(_number('AI_CLAIMS_MAX_CHARS', 200000)))
         self.skipped, self.pool, self.futures = '', None, []
+        self.on_progress = None          # optional: called with (requests finished, requests in all) while result() waits
         if not self.pages:
             self.skipped = 'there was no readable page text'
             return
         batches = make_batches(self.pages)
-        # estimate before spending: about 3.5 characters per token in, about 4,000 tokens out per request
-        chars = sum(len(t) for b in batches for _, _, t in b) + len(SYSTEM_PROMPT) * len(batches)
-        estimate = (chars / 3.5 * PRICES[self.model][0] + 4000 * len(batches) * PRICES[self.model][1]) / 1e6
-        if estimate > SPEND.left():
+        # the most all requests together can cost is set aside before the first one is sent
+        holds = [worst_case(self.model, company, batch) for batch in batches]
+        if not SPEND.reserve(sum(holds)):
             self.skipped = 'the daily limit for the AI reader is reached'
             return
         try:
             client = client or _client()
         except Exception as error:
             print(f'[ai] could not start: {type(error).__name__}: {str(error)[:200]}', flush=True)
+            SPEND.settle(sum(holds), 0.0)
             self.skipped = 'the AI service could not be started'
             return
         self.pool = ThreadPoolExecutor(max_workers=MAX_WORKERS)
-        self.futures = [self.pool.submit(_read_batch, client, self.model, company, batch) for batch in batches]
+        for batch, hold in zip(batches, holds):
+            future = self.pool.submit(_read_batch, client, self.model, company, batch, hold)
+            future.add_done_callback(lambda done, hold=hold: done.cancelled() and SPEND.settle(hold, 0.0))
+            self.futures.append(future)
 
     def result(self):
         claims, failed, tokens = [], 0, [0, 0]
         for future in self.futures:
+            if self.on_progress:
+                self.on_progress(sum(f.done() for f in self.futures), len(self.futures))
             try:
                 found, tokens_in, tokens_out, problem = future.result(timeout=max(0.05, self.deadline - time.time()))
             except Exception as error:      # time limit, network, refused key, rate limit ...: the scan itself never fails on this
