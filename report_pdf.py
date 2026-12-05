@@ -29,8 +29,9 @@ from collections import Counter
 from copy import deepcopy
 from html import escape as _escape
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
+import rewrite_examples
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_RIGHT
 from reportlab.lib.pagesizes import A4
@@ -417,6 +418,63 @@ def claim_source(claim, max_name=None):
     return source
 
 
+def _web_address(value):
+    """The address when it is an ordinary web link, else '' (never a javascript: or data: link from scanned content)."""
+    url = clean_text(value or "").replace(" ", "%20")
+    return url if url.lower().startswith(("http://", "https://")) else ""
+
+
+def _address_lines(url, width, font, size):
+    """The address as the reader would type it, broken after a "/", "-" or "_" so that it fits the column."""
+    shown = unquote(re.sub(r"^https?://", "", url)).rstrip("/")
+    if len(shown) > 170:                       # a tracking address: the start and the end identify it, the link stays whole
+        shown = shown[:110] + "…" + shown[-50:]
+    lines, line = [], ""
+    for piece in re.findall(r"[^/\-_?&=]*[/\-_?&=]|[^/\-_?&=]+$", font_safe(shown)):
+        if line and stringWidth(line + piece, font, size) > width:
+            lines.append(line)
+            line = ""
+        line += piece
+        while stringWidth(line, font, size) > width and len(line) > 8:      # one very long word
+            cut = len(line) - 1
+            while cut > 8 and stringWidth(line[:cut], font, size) > width:
+                cut -= 1
+            lines.append(line[:cut])
+            line = line[cut:]
+    return lines + [line] if line else lines
+
+
+def web_link(url, width, style, page=""):
+    """A clickable address. For a PDF with a known page the link opens on that page."""
+    number = re.search(r"\d+", page or "")
+    target = url
+    if number:
+        base, mark, fragment = url.partition("#")
+        if not re.search(r"(?:^|&)page=", fragment):
+            target = f"{base}#page={number.group(0)}" + (f"&{fragment}" if fragment else "")
+    lines = _address_lines(url, width - 2, style.fontName, style.fontSize)
+    return f'<a href="{_escape(target, quote=True)}" color="{_hex(ACCENT)}">' + "<br/>".join(esc(x) for x in lines) + "</a>"
+
+
+def source_markup(claim, width, style=None):
+    """Where the wording stands, so that the reader can check it at once: the web address (and the page of a PDF), or the name of an
+    uploaded document."""
+    style = style or RS["tiny"]
+    url = _web_address(claim.get("source_url"))
+    if not url:
+        return f"Source: {t(claim_source(claim, 60))}"
+    page = clean_text(claim.get("source_page") or "")
+    shown = re.sub(r"^p\. ", "PDF page ", re.sub(r"^pp\. ", "PDF pages ", page))
+    extra = f"<br/><b>{t(shown)}</b>" if page else ""
+    issuer = clean_text(claim.get("source_group_issuer") or "")
+    if issuer:
+        extra += f"<br/>Group document, {t(issuer)}"
+    also = claim.get("source_also_on") or []
+    if isinstance(also, (list, tuple)) and also:
+        extra += f"<br/>Also on {len(also)} more page{'s' if len(also) != 1 else ''}"
+    return f"Source: {web_link(url, width, style, page)}{extra}"
+
+
 def sources_line(occurrences, max_chars):
     """Up to two distinct sources joined by "; ", each with its PDF page, within max_chars: the source NAME is shortened to make room, so
     the page number ("p. 12") is never the part that gets cut off."""
@@ -598,6 +656,28 @@ def rewrite_note_text(claim, max_chars=480):
     """Why the ready-to-use wording follows EmpCo (or the general rules for a social claim), and when it may be used."""
     raw = clean_text(claim.get("rewrite_note") or "")
     return bounded_text(raw, max_chars) if raw else ""
+
+
+# v101.3: the note under the new wording largely repeated "why it is a problem". Only its instructions are kept (when the wording may be
+# used), in English, and they follow the reason in one paragraph.
+_USE_SENTENCE_RE = re.compile(r"^(?:Use|Keep|Do not|Say|Replace|Name|Give|Describe|Publish|A link|Either|This wording|Show|A goal)\b")
+
+
+def wording_conditions(claim, max_chars=480):
+    """The instructions of the note on the new wording, in English whatever the language of the claim; '' when there are none."""
+    raw = clean_text(claim.get("rewrite_note") or "")
+    if not raw:
+        return ""
+    lang = clean_text(claim.get("rewrite_lang") or "en").lower()
+    if lang != "en" and not raw.startswith("A goal for the whole company"):
+        key = clean_text(claim.get("rewrite_key") or "")
+        if not key:
+            return ""
+        raw = clean_text(rewrite_examples.note(key, trigger_phrase(claim), claim_title(claim), "en"))
+    kept = [s for s in re.split(r"(?<=[.!?])\s+(?=[A-Z'‘“])", raw) if _USE_SENTENCE_RE.match(s)]
+    if str(claim.get("legal_basis_category") or "").lower() != "prohibited":
+        kept = [re.sub(r"\s*\((?:EmpCo )?Annex I[^)]*\)", "", s) for s in kept]     # the banned practice does not apply here
+    return _whole_sentences(" ".join(kept), max_chars) if kept else ""
 
 
 def rewrite_example_text(claim, max_chars=520):
@@ -830,6 +910,11 @@ def metadata(data):
             coverage = f"{' and '.join(parts)} reviewed across {domains} domain{'s' if domains != 1 else ''}"
         else:
             coverage = "Coverage not available"
+        reading = (data.get("ai_review") or {}).get("status")
+        if reading in ("done", "partial"):
+            coverage += " · read by fixed rules and an AI model" + (" (AI reading incomplete)" if reading == "partial" else "")
+        elif reading in ("failed", "skipped"):
+            coverage += " · fixed rules only: the AI reading did not run"
     return {
         "source": clean_text(data.get("source_label") or data.get("original_url") or "Reviewed material"),
         "date": clean_text(data.get("analysis_date") or "")[:10],
@@ -1607,19 +1692,23 @@ def _fill_in(template):
     return _BRACKET_RE.sub(lambda m: f'<font color="{_hex(FIX)}"><b>{m.group(0)}</b></font>', t(template))
 
 
-def _evidence_checklist(claim, width):
+def _proof_items(claim):
     needed = claim.get("evidence_needed")
     if isinstance(needed, (list, tuple)):
-        items = [clean_text(x) for x in needed if clean_text(x)][:8]
+        items = [clean_text(x) for x in needed if clean_text(x)]
     else:
         items = [clean_text(needed)] if clean_text(needed) else []
-    items = items or [evidence_gap_text(claim)]
+    return items or [evidence_gap_text(claim)]
+
+
+def _evidence_checklist(claim, width):
+    items = _proof_items(claim)[:12]
     cells = [_box([[_Tick(), Paragraph(t(x[:1].upper() + x[1:]), RS["td_ink"])]], [6 * mm, width / 2 - 8 * mm], pad=(0, 0, 1.5, 1.5)) for x in items]
     rows = [[cells[i], cells[i + 1] if i + 1 < len(cells) else ""] for i in range(0, len(cells), 2)]
     return _box(rows, [width / 2, width / 2])
 
 
-def claim_card(cluster, excerpt_chars=220, material=False, ref=None, show_example=True):
+def claim_card(cluster, excerpt_chars=220, material=False, ref=None, show_example=True, legal_seen=None, proof_seen=None):
     """One claim group in two columns: on the left what is said now and why that is a problem, on the right what to say
     instead. A single table of rows, so a long card continues on the next page between two rows."""
     claim = cluster["representative"]
@@ -1658,65 +1747,89 @@ def claim_card(cluster, excerpt_chars=220, material=False, ref=None, show_exampl
         QUOTE_BG, FIX_BG, top=7, bottom=2, line=True)
 
     template = ready_to_use_rewrite_text(claim, 1600)
-    said = [Paragraph(_highlight(claim, excerpt_chars), RS["quote"]), Spacer(1, 1 * mm), Paragraph(t(claim_source(claim, 60)), RS["tiny"])]
+    said = [Paragraph(_highlight(claim, excerpt_chars), RS["quote"]), Spacer(1, 1.6 * mm), Paragraph(source_markup(claim, left_w - 24), RS["tiny"])]
     words = wording_distribution_text(cluster)
     if words:
         said += [Spacer(1, 3 * mm), Paragraph(f"<b>Words we flagged:</b> {t(words)}", RS["small"])]
-    instead = [Paragraph(t(rewrite_text(claim, 330)), RS["body_ink"])]
-    if template:
-        instead += [Spacer(1, 3 * mm), Paragraph("Reusable wording: fill in the [brackets], then verify", RS["tiny"]), Spacer(1, .8 * mm),
-                    Paragraph(_fill_in(template), RS["fix"])]
+    if template:        # the ready wording says it; the general instruction would only repeat it
+        instead = [Paragraph("Reusable wording: fill in the [brackets], then verify", RS["tiny"]), Spacer(1, .8 * mm),
+                   Paragraph(_fill_in(template), RS["fix"])]
+    else:
+        instead = [Paragraph(t(rewrite_text(claim, 330)), RS["body_ink"])]
     add(said, instead, QUOTE_BG, FIX_BG, top=4, bottom=10)
 
-    why = [Paragraph("WHY IT IS A PROBLEM", RS["label"]), Spacer(1, 1.2 * mm), Paragraph(t(plain_why(claim)), RS["body"])]
+    reason = t(plain_why(claim))
+    conditions = wording_conditions(claim) if template else ""
+    if conditions:
+        reason += f" <b>For the new wording:</b> {t(conditions)}"
+    why = [Paragraph("WHY IT IS A PROBLEM", RS["label"]), Spacer(1, 1.2 * mm), Paragraph(reason, RS["body"])]
     explain = []
     example = rewrite_example_text(claim, 520)
     if template and example and show_example:
-        explain += [Paragraph("Fictional example, for illustration only (not about this company)", RS["tiny"]), Spacer(1, .8 * mm),
-                    Paragraph(t(example), RS["small"]), Spacer(1, 2.4 * mm)]
-    note = rewrite_note_text(claim)
-    if template and note:
-        explain.append(Paragraph(f"<b>Why this wording, and when to use it:</b> {t(note)}", RS["small"]))
-    add(why, explain or "", None, FIX_BG, top=9, bottom=10, line=True)
+        explain = [Paragraph("Fictional example, for illustration only (not about this company)", RS["tiny"]), Spacer(1, .8 * mm),
+                   Paragraph(t(example), RS["small"])]
+    add(why, explain or None, None, FIX_BG if explain else None, top=9, bottom=10, line=True)
 
     shown = {clean_text(claim.get("ready_to_use_rewrite") or "")}
-    others = other_occurrence_excerpts(cluster, max_items=4 if material else 2, max_chars=170)
-    if others:
-        add(Paragraph("ALSO ON YOUR PAGES", RS["label"]), Paragraph(f'<font color="{_hex(FIX)}">FOR THIS PASSAGE</font>', RS["label"]),
-            QUOTE_BG, FIX_BG, top=8, bottom=2, line=True)
-        styles.append(("NOSPLIT", (0, len(rows) - 1), (-1, len(rows))))     # never a heading alone at the foot of a page
-    for position, other in enumerate(others):
-        extra = ""
-        if (claim_risk(other), str(other.get("legal_basis_category") or "").lower()) != (risk, str(claim.get("legal_basis_category") or "").lower()):
-            extra = f" · {claim_risk(other)}, {legal_basis_label(other)[0]}"
-        left = [Paragraph(_highlight(other, 170), RS["quote_s"]), Paragraph(t(claim_source(other, 55) + extra), RS["tiny"])]
+    # only passages that need a different wording are repeated here; every passage is in the full list of findings
+    others = []
+    for other in other_occurrence_excerpts(cluster, max_items=4 if material else 2, max_chars=170):
         own = clean_text(other.get("ready_to_use_rewrite") or "")
         if own and own not in shown:
             shown.add(own)
-            label = trigger_phrase(other) or bounded_text(clean_text(claim_excerpt(other, 200)), 40)
-            right = [Paragraph(f"Different wording, “{t(bounded_text(label, 40))}”: reusable version", RS["tiny"]), Spacer(1, .8 * mm),
-                     Paragraph(_fill_in(bounded_text(own, 1600)), RS["body_ink"])]
-        else:
-            right = Paragraph("Same pattern as above: fill in the facts that belong to this passage.", RS["small"])
-        add(left, right, QUOTE_BG, FIX_BG, top=6, bottom=8, line=position > 0)
+            others.append((other, own))
+    extra_wordings = []
     for label, wording in other_rewrites(cluster, 2 if material else 1):
         if clean_text(wording) not in shown:
             shown.add(clean_text(wording))
-            add(Paragraph(f"Different wording, “{t(label)}”", RS["small"]), Paragraph(_fill_in(wording), RS["body_ink"]), QUOTE_BG, FIX_BG, line=True)
+            extra_wordings.append((label, wording))
+    if others:
+        add(Paragraph("ALSO ON YOUR PAGES", RS["label"]), Paragraph(f'<font color="{_hex(FIX)}">DIFFERENT WORDING FOR THIS PASSAGE</font>', RS["label"]),
+            QUOTE_BG, FIX_BG, top=8, bottom=2, line=True)
+        styles.append(("NOSPLIT", (0, len(rows) - 1), (-1, len(rows))))     # never a heading alone at the foot of a page
+    for position, (other, own) in enumerate(others):
+        extra = ""
+        if (claim_risk(other), str(other.get("legal_basis_category") or "").lower()) != (risk, str(claim.get("legal_basis_category") or "").lower()):
+            extra = f" · {claim_risk(other)}, {legal_basis_label(other)[0]}"
+        left = [Paragraph(_highlight(other, 170), RS["quote_s"]), Paragraph(source_markup(other, left_w - 24) + t(extra), RS["tiny"])]
+        label = trigger_phrase(other) or bounded_text(clean_text(claim_excerpt(other, 200)), 40)
+        right = [Paragraph(f"Different wording, “{t(bounded_text(label, 40))}”: reusable version", RS["tiny"]), Spacer(1, .8 * mm),
+                 Paragraph(_fill_in(bounded_text(own, 1600)), RS["body_ink"])]
+        add(left, right, QUOTE_BG, FIX_BG, top=6, bottom=8, line=position > 0)
+    for label, wording in extra_wordings:
+        add(Paragraph(f"Different wording, “{t(label)}”", RS["small"]), Paragraph(_fill_in(wording), RS["body_ink"]), QUOTE_BG, FIX_BG, line=True)
 
     more = len(cluster["occurrences"]) - 1 - len(others)
     if more > 0:
-        add(Paragraph(f"{more} more passage{'s' if more != 1 else ''} of this kind: see the full list of findings.", RS["small"]), top=6, bottom=6, line=True)
+        add(Paragraph(f"{more} more passage{'s' if more != 1 else ''} with the same issue: use the same pattern, with the facts of that passage. "
+                      "They are in the full list of findings.", RS["small"]), top=6, bottom=6, line=True)
+        styles.append(("NOSPLIT", (0, len(rows) - 2), (-1, len(rows) - 1)))
 
     proof_row = len(rows)
-    add([Paragraph("PROOF YOU NEED BEFORE PUBLISHING", RS["label"]), Spacer(1, 2 * mm), _evidence_checklist(claim, R_W - 24)], top=10, bottom=7, line=True)
+    needed = _proof_items(claim)
+    earlier = None
+    for number, items in (proof_seen or {}).items():
+        if len(items) >= 4 and set(items) <= set(needed) and (earlier is None or len(items) > len(earlier[1])):
+            earlier = (number, items)
+    if earlier:
+        extra_proof = [x for x in needed if x not in earlier[1]]
+        text = f"The same as for finding #{earlier[0]}" + (f", and also: {'; '.join(extra_proof)}." if extra_proof else ".")
+        proof = Paragraph(t(text), RS["body_ink"])
+    else:
+        proof = _evidence_checklist(claim, R_W - 24)
+    if proof_seen is not None and ref:
+        proof_seen[ref] = needed
+    add([Paragraph("PROOF YOU NEED BEFORE PUBLISHING", RS["label"]), Spacer(1, 2 * mm), proof], top=10, bottom=7, line=True)
     legal = _whole_sentences(legal_basis_explanation_text(claim, 5000), 700)
     if legal:
-        add(Paragraph(f"<b>Legal basis:</b> {t(legal)}", RS["small"]), left_bg=PANEL, top=7, bottom=8)
+        if legal_seen is None or legal not in legal_seen:                # the same text is printed once; the label above says which
+            if legal_seen is not None and ref:
+                legal_seen[legal] = ref
+            add(Paragraph(f"<b>Legal basis:</b> {t(legal)}", RS["small"]), left_bg=PANEL, top=7, bottom=8)
 
     if len(rows) - proof_row > 1:                           # the legal basis never ends up alone on the next page
         styles.append(("NOSPLIT", (0, proof_row), (-1, len(rows) - 1)))
-    table = Table(rows, colWidths=[left_w, right_w])
+    table = Table(rows, colWidths=[left_w, right_w], repeatRows=1)
     table.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 12), ("RIGHTPADDING", (0, 0), (-1, -1), 12), ("VALIGN", (0, 0), (-1, -1), "TOP"),
                                ("BOX", (0, 0), (-1, -1), .8, LINE)] + styles))
     return table
@@ -1736,25 +1849,42 @@ def full_claim_inventory_table(data, max_rows=60, ref_lookup=None):
         rows_data = [r for r in (list(data.get("green_findings") or []) + list(data.get("social_findings") or [])) if isinstance(r, dict) and is_material(r)]
     rows_data.sort(key=lambda c: (risk_rank(c), float(c.get("claim_score") or 0)), reverse=True)
     total = len(rows_data)
-    body = []
-    for index, claim in enumerate(rows_data[:max_rows], 1):
-        number = (ref_lookup or {}).get(claim_title(claim).lower())
+    groups = {}
+    for claim in rows_data[:max_rows]:               # highest risk first; a kind of claim stands where its worst passage stands
+        groups.setdefault(claim_title(claim), []).append(claim)
+    body, heading_rows, index = [], [], 0
+    passage_w = R_W - 29 * mm - 12                     # the width of the passage column inside its padding
+    for title, claims in groups.items():
+        number = (ref_lookup or {}).get(title.lower())
         note = f' <font color="{_hex(SOFT)}">(Finding #{number} above)</font>' if number else ""
-        area = (f'<b>{t(bounded_text(claim_title(claim), 44))}</b>{note}<br/>'
-                f'<font color="{_hex(risk_color(claim_risk(claim)))}"><b>{t(claim_risk(claim))}</b></font>')
-        body.append([Paragraph(str(index), RS["td"]), Paragraph(area, RS["td_ink"]), Paragraph(_highlight(claim, 130), RS["td_ink"]),
-                     Paragraph(t(claim_source(claim, 40)), RS["td"])])
+        heading_rows.append(len(body) + 1)
+        body.append([Paragraph(f'<b>{t(title)}</b>{note}', RS["td_ink"]), "", ""])
+        for claim in claims:
+            index += 1
+            risk = f'<font color="{_hex(risk_color(claim_risk(claim)))}"><b>{t(claim_risk(claim))}</b></font>'
+            excerpt = _highlight(claim, 130).replace("Context: ", "", 1)
+            body.append([Paragraph(str(index), RS["td"]), Paragraph(risk, RS["td"]),
+                         [Paragraph(excerpt, RS["td_ink"]), Spacer(1, .6 * mm), Paragraph(source_markup(claim, passage_w), RS["tiny"])]])
     if not body:
-        body.append([Paragraph("—", RS["td"]), Paragraph("No material signal", RS["td"]), Paragraph("—", RS["td"]), Paragraph("Reviewed material", RS["td"])])
-    table = _data_table(("#", "CLAIM AREA", "EXCERPT", "SOURCE"), body, [10 * mm, 48 * mm, R_W - 10 * mm - 48 * mm - 36 * mm, 36 * mm])
+        body.append([Paragraph("—", RS["td"]), Paragraph("—", RS["td"]), Paragraph("No material signal", RS["td"])])
+    table = _group_table(("#", "RISK", "PASSAGE AND SOURCE"), body, heading_rows, [10 * mm, 19 * mm, R_W - 29 * mm])
     if total <= max_rows:
         return [table]
     note = Paragraph(f"Showing the {max_rows} highest-risk of {total} retained findings; the full list remains available in the online scan.", RS["small"])
     return [table, Spacer(1, 2.4 * mm), note]
 
 
+def _group_table(header, body, heading_rows, widths):
+    """A table with a full-width heading row above each group; a heading never stands alone at the foot of a page."""
+    rows = [[Paragraph(h, RS["th"]) for h in header]] + body
+    commands = [("BACKGROUND", (0, 0), (-1, 0), INK), ("LINEBELOW", (0, 1), (-1, -1), .6, LINE)]
+    for i in heading_rows:
+        commands += [("SPAN", (0, i), (-1, i)), ("BACKGROUND", (0, i), (-1, i), PANEL), ("NOSPLIT", (0, i), (-1, min(i + 1, len(rows) - 1)))]
+    return _box(rows, widths, *commands, pad=(6, 6, 5, 6), repeatRows=1)
+
+
 def _why_verify(item):
-    return bounded_text(clean_text(item.get("substantiation_note")), 330)
+    return clean_text(item.get("substantiation_note"))
 
 
 def _verify_block(data):
@@ -1776,16 +1906,28 @@ def to_verify_flow(data):
                         "These passages could be claims, but it is not clear enough to rate them: for example a general intention, or "
                         "possible proof close to the passage. Decide for each one whether you present it to customers as a fact, and "
                         "whether you can back it up.")
-    body = []
-    for number, item in enumerate(sorted(items, key=lambda i: (clean_text(i.get("type")), not i.get("annex_i"))), 1):
-        passage = [Paragraph(f'<b>{t(clean_text(item.get("type")) or "Sustainability claim")}</b>', RS["td_ink"]),
-                   Paragraph(f'“{t(clean_text(item.get("claim")))}”', RS["td_ink"]),       # whole: these are the words to check
-                   Paragraph(t(claim_source(item, 45)), RS["tiny"])]
-        why = [Paragraph(t(_why_verify(item)), RS["td"])]
-        if item.get("annex_i"):
-            why.append(Paragraph(f'<font color="{_hex(RED)}"><b>If it is a claim: resembles a banned practice (Annex I).</b></font>', RS["td"]))
-        body.append([Paragraph(str(number), RS["td"]), passage, why])
-    flow.append(_data_table(("#", "PASSAGE ON YOUR PAGES", "WHAT TO CHECK"), body, [10 * mm, (R_W - 10 * mm) * .56, (R_W - 10 * mm) * .44]))
+    groups = {}
+    for item in sorted(items, key=lambda i: (clean_text(i.get("type")), not i.get("annex_i"))):
+        reason, _, particular = _why_verify(item).partition(". ")
+        groups.setdefault(reason.rstrip("."), []).append((item, particular))
+    widths = [10 * mm, (R_W - 10 * mm) * .64, (R_W - 10 * mm) * .36]
+    body, heading_rows, number = [], [], 0
+    for reason, members in groups.items():
+        heading_rows.append(len(body) + 1)
+        body.append([Paragraph(f"<b>{t(reason)}.</b>" if reason else "<b>Check this passage</b>", RS["td_ink"]), "", ""])
+        for item, particular in members:
+            number += 1
+            passage = [Paragraph(f'<b>{t(clean_text(item.get("type")) or "Sustainability claim")}</b>', RS["td_ink"]),
+                       Paragraph(f'“{t(clean_text(item.get("claim")))}”', RS["td_ink"]),       # whole: these are the words to check
+                       Paragraph(source_markup(item, widths[1] - 12), RS["tiny"])]
+            note = [Paragraph(t(particular), RS["td"])] if particular else []
+            if item.get("annex_i"):
+                note.append(Paragraph(f'<font color="{_hex(RED)}"><b>If it is a claim: resembles a banned practice (Annex I).</b></font>', RS["td"]))
+            body.append([Paragraph(str(number), RS["td"]), passage, note or ""])
+    header = ("#", "PASSAGE ON YOUR PAGES", "ALSO NOTE")
+    if not any(row[2] for row in body):                   # nothing particular to note: no empty column
+        header, widths, body = header[:2], [widths[0], widths[1] + widths[2]], [row[:2] for row in body]
+    flow.append(_group_table(header, body, heading_rows, widths))
     if total > len(items):
         flow += [Spacer(1, 2.4 * mm), Paragraph(f"Showing {len(items)} of {total} passages, the most sensitive first.", RS["small"])]
     return flow
@@ -1813,17 +1955,21 @@ def external_signal_card(signal, width):
     else:
         title_html = t(title)
     rows = [[Paragraph(title_html, RS["item"])],
-            [Paragraph(f'<b>{t(source)}</b> · {t(date)}<br/><font color="{_hex(RED)}"><b>{t(status)}</b></font> · {t(review)}', RS["tiny"])]]
+            [Paragraph(f'<b>{t(source)}</b> · {t(date)}<br/><font color="{_hex(RED)}"><b>{t(status)}</b></font>'
+                       + ("" if review.startswith("Included") else f" · {t(review)}"), RS["tiny"])]]
     if content:
         rows.append([Paragraph(t(content), RS["small"])])
-    rows.append([Paragraph(f'<b>Related claim area:</b> {t(related)} · <b>About this company:</b> {t(_plain_entity_match(signal.get("entity_match")))}', RS["tiny"])])
+    match = _plain_entity_match(signal.get("entity_match"))
+    rows.append([Paragraph(f'<b>Related claim area:</b> {t(related)}'
+                           + ("" if match.startswith("Yes") else f' · <b>About this company:</b> {t(match)}'), RS["tiny"])])
     return _box([[_box(rows, [width - 22], pad=(0, 0, 2, 2))]], [width], ("BACKGROUND", (0, 0), (-1, -1), PANEL), pad=(11, 11, 8, 9))
 
 
 def external_panel(data, limit):
     signals, total = external_signals(data, limit)
     rows = [[Paragraph("Only critical or negative external sources are shown here — positive, neutral and the company's own sources are left out. "
-                       "They were found automatically: check that each one is accurate, about the right company and relevant to the claim.", RS["small"])]]
+                       "They were found automatically and need a human check: is each one accurate, about the right company and relevant to the claim? "
+                       "Where it is not certain that an item is about this company, that is stated.", RS["small"])]]
     if signals:
         rows += [[external_signal_card(signal, R_W)] for signal in signals]
     else:
@@ -1860,11 +2006,12 @@ def _two_columns(left, right, left_share):
 
 
 def assessment_basis(data):
+    left = [Paragraph("ASSESSED", RS["label"]), Paragraph(t(_assessment_scope_text(data)), RS["small"])]
     meta = metadata(data)
-    left = [Paragraph("COVERAGE AND CONFIDENCE", RS["label"]), Paragraph(t(f'{meta["coverage"]} · {meta["confidence"]}'), RS["body_ink"]),
-            Paragraph(t(meta["confidence_reason"]), RS["small"]), Paragraph(t(_assessment_scope_text(data)), RS["small"])]
+    if clean_text(meta["confidence"]).lower() != "high":      # only a limitation needs its reason
+        left.append(Paragraph(t(meta["confidence_reason"]), RS["small"]))
     right = [Paragraph("RELEVANT REGULATIONS", RS["label"]), Paragraph(t(_regulatory_basis_text(data)), RS["small"])]
-    return _two_columns(left, right, .52)
+    return _two_columns(left, right, .42)
 
 
 def coverage_sources_methodology(data, limit=5):
@@ -1885,14 +2032,23 @@ def coverage_sources_methodology(data, limit=5):
         count_line = f"{' and '.join(parts)} reviewed across {n_domains} domain{'s' if n_domains != 1 else ''}"
     else:
         count_line = f"{' and '.join(parts)} reviewed"
-    lines = [inventory_source_label(x) for x in shown]
+    lines = []
+    for item in shown:
+        url = _web_address(item.get("url"))
+        if url:
+            kind = "PAGE" if item.get("source_type") == "Website page" else "DOC"
+            lines.append(f"• {kind} {web_link(url, R_W * .58 - 70, RS['small'])}")
+        else:                                                  # "retrieved" says nothing new here
+            lines.append("• " + t(re.sub(r"\s+-\s+Retriev.*$", "", inventory_source_label(item))))
     if len(combined) > len(shown):
-        lines.append(f"+ {len(combined) - len(shown)} additional reviewed source(s) listed in the online scan")
+        lines.append(f"• + {len(combined) - len(shown)} additional reviewed source(s) listed in the online scan")
     left = [Paragraph("REVIEWED PAGES AND DOCUMENTS", RS["label"]), Paragraph(esc(count_line), RS["body_ink"]),
-            Paragraph("<br/>".join(f"• {t(x)}" for x in lines) if lines else "Source list not available.", RS["small"])]
+            Paragraph("<br/>".join(lines) if lines else "Source list not available.", RS["small"])]
+    confidence = clean_text(metadata(data)["confidence"])
+    if confidence:
+        left.append(Paragraph(f"Confidence in this coverage: {t(confidence)}", RS["tiny"]))
     right = [Paragraph("METHODOLOGY", RS["label"]),
-             Paragraph(t(_methodology_access_note(data)) + " This scan applies the EU's EmpCo Directive, the Forced Labour Regulation and Durably's own "
-                       "claim-risk methodology — see the full methodology PDF for details.", RS["small"])]
+             Paragraph(t(_methodology_access_note(data)) + " Durably's claim-risk methodology is described in the full methodology PDF.", RS["small"])]
     return _two_columns(left, right, .58)
 
 
@@ -1964,9 +2120,10 @@ def _about_flow(data, with_external, external_limit, source_limit):
     scope = scope_panel(data)
     if scope is not None:
         flow += [Spacer(1, 4 * mm), scope]
-    flow += [Spacer(1, 4 * mm), entity_context_bar(data), section_title("Scope and legal frame"), assessment_basis(data),
-             KeepTogether([section_title("What we looked at"), coverage_sources_methodology(data, source_limit)]),
-             KeepTogether([section_title("How scores and findings are determined"), Paragraph(esc(_SCORE_TIER_LEGEND), RS["small"]), Spacer(1, 2 * mm),
+    flow += [Spacer(1, 4 * mm), entity_context_bar(data),
+             KeepTogether([section_title("What we looked at"), coverage_sources_methodology(data, min(source_limit, 5))]),
+             KeepTogether([section_title("Scope and legal frame"), assessment_basis(data)]),
+             KeepTogether([section_title("How scores and findings are determined"),
                            Paragraph(esc(_SCORE_WEIGHTING_METHODOLOGY_NOTE), RS["small"]), Spacer(1, 2 * mm),
                            Paragraph(esc(_FINDING_SELECTION_METHODOLOGY_NOTE), RS["small"])])]
     return flow
@@ -2027,12 +2184,15 @@ def _build_once(data, external_limit=6, excerpt_chars=320, source_limit=8, total
     flow += page_heading("Findings in detail", "Claims to fix",
                          "For each one: what you say now, why that is a problem, what to say instead and which proof to keep.")
     examples_shown = set()
+    legal_seen = {}
+    proof_seen = {}
     for index, cluster in enumerate(cards, 1):
         if index > 1:
-            flow += [Spacer(1, 8 * mm), CondPageBreak(125 * mm)]
+            flow += [Spacer(1, 8 * mm), CondPageBreak(85 * mm)]
         example = rewrite_example_text(cluster.get("representative") or {}, 520)
         flow += [Paragraph("TOP FINDING" if index == 1 else f"FINDING {index}", RS["kicker"]),
-                 claim_card(cluster, excerpt_chars, material=True, ref=index, show_example=example not in examples_shown)]
+                 claim_card(cluster, excerpt_chars, material=True, ref=index, show_example=example not in examples_shown, legal_seen=legal_seen,
+                            proof_seen=proof_seen)]
         examples_shown.add(example)
     if len(clusters) > len(cards):
         flow += [Spacer(1, 4 * mm), Paragraph(f"{len(clusters) - len(cards)} group(s) of lower-priority claims are listed in the full list of findings.", RS["small"])]
@@ -2042,17 +2202,16 @@ def _build_once(data, external_limit=6, excerpt_chars=320, source_limit=8, total
         flow += [CondPageBreak(90 * mm), section_title("External concerns identified"), external_panel(data, external_limit)]
     unclear = to_verify_flow(data)
     if unclear:
-        flow += [PageBreak()] + unclear
+        flow += [Spacer(1, 8 * mm), CondPageBreak(130 * mm)] + unclear
 
     rows = [r for r in (data.get("claim_inventory") or data.get("findings") or []) if isinstance(r, dict) and is_material(r)]
     if not rows:
         rows = [r for r in (list(data.get("green_findings") or []) + list(data.get("social_findings") or [])) if isinstance(r, dict) and is_material(r)]
     heading = "List of findings (highest-risk subset shown)" if len(rows) > inventory_limit else "Full list of findings"
     flow.append(PageBreak())
-    flow += page_heading("Full findings", heading,
-                         "Every claim retained in this scan, highest risk first. These numbers do not correspond to the numbering of the detailed "
+    flow += page_heading(heading, "All passages found",
+                         "Every claim retained in this scan, by kind of claim, highest risk first. These numbers do not correspond to the numbering of the detailed "
                          "findings; a row that belongs to one of them is marked “Finding #N above”.")
-    flow.append(section_title(heading))
     lookup = {claim_title(c["representative"]).lower(): n for n, c in enumerate(cards, 1)}
     flow += full_claim_inventory_table(data, max_rows=inventory_limit, ref_lookup=lookup)
 

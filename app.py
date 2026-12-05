@@ -101,9 +101,9 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_2_review_fixes"
-APP_RELEASE_LABEL="v101.2"
-APP_RELEASE_DATE="2026-12-04"
+APP_VERSION="hostable_v101_3_report_corrections"
+APP_RELEASE_LABEL="v101.3"
+APP_RELEASE_DATE="2026-12-05"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
 # 40 pages), so long annual/ESG reports were analysed only in part. Analysis time grows linearly (about 24 s for
@@ -2345,6 +2345,8 @@ _CLAIM_CONTEXT_RE=re.compile(
     r"|\b(?:energie|\u00e9nergie)s?\s+(?:verte|vertes|renouvelables?|propre|propres|groene|hernieuwbare|duurzame|erneuerbare)\b",
     re.IGNORECASE)
 
+_V1013_SOCIAL_MEDIA_RE=re.compile(r'\b(?:social|sociale|sociaux)[\s\-]*(?:media|m\u00e9dias?)\b|\b(?:m\u00e9dias?|r\u00e9seaux)\s+sociaux\b',re.IGNORECASE)
+
 def _strip_claim_context(text):
     return _CLAIM_CONTEXT_RE.sub(' ',text)
 
@@ -2430,7 +2432,8 @@ def infer_sector(company,text,page_segments=None,homepage_url=None,nace_activiti
     nace_verified=False
     nace_resolved=_v93_nace_sector(nace_activities) if nace_activities else None
     if company.get("sector_risk"):
-        level=company["sector_risk"]; basis="recognised company/sector profile"
+        level=company["sector_risk"]
+        basis="sector confirmed by the user" if company.get("sector_confirmed") else "recognised company/sector profile"
     elif nace_resolved:
         # v93.58: an official NACEBEL activity code from the KBO/BCE register is authoritative
         # -- skip the keyword guess entirely rather than blend it into free text that can
@@ -2471,6 +2474,7 @@ def infer_sector(company,text,page_segments=None,homepage_url=None,nace_activiti
             homepage_text=(match or page_segments[0]).get('text','') or ''
         lower=(company.get("sector","")+" "+(homepage_text[:8000] if homepage_text else text[:15000])).lower()
         lower=_strip_claim_context(_strip_client_industry_clauses(lower))
+        lower=_V1013_SOCIAL_MEDIA_RE.sub(' ',lower)       # v101.3: a "social media" link made a supermarket a media company
         level="Medium"; basis="default medium exposure"
         for lvl,terms,risks in SECTOR_RULES:
             # v93.24: was plain substring containment (`t in lower`) -- reproduced two real
@@ -3987,7 +3991,7 @@ _RECOGNIZED_CERTIFICATION_SCHEMES=(
     'b corp','b corporation','marine stewardship council',' msc ','msc-certified','msc certified',
     'aquaculture stewardship council',' asc certified','globalg.a.p','globalgap',
     'demeter','usda organic','eu organic','eu-bio-logo','biogarantie','ecocert','soil association',
-    'carbon trust standard','leed certified','breeam certified','cotton made in africa',
+    'carbon trust standard','leed certified','breeam','cotton made in africa',
     'better cotton initiative','bci cotton','iso 14001','higg index',
 )
 
@@ -4911,6 +4915,9 @@ def enrich_green_finding(f, trigger=''):
     f['rewrite_lang']=_rewrite_lang(analysis_text)
     f['rewrite_example']=rewrite_examples.example(f['rewrite_key'],'',f['rewrite_subject'],f['rewrite_lang'])
     f['rewrite_note']=rewrite_examples.note(f['rewrite_key'],_rw_trigger,f.get('type',''),f['rewrite_lang'])
+    if f.get('type')=='Specific environmental action or result' and not f.get('blacklisted_practice_indicator'):     # v101.3
+        f['rewrite_note']=' '.join(s for s in re.split(r"(?<=[.!?])\s+",str(f.get('rewrite_note') or ''))
+                                   if not re.search(r"bijlage I|annexe? I\b|punt 4a|point 4a|verboden|\bbanned\b|interdit",s,re.I))
     if f.pop('v101_company_goal',False):
         f['rewrite_note']=('A goal for the whole company is judged case by case (UCPD Article 6(2)(d)): publish the plan, interim targets, resources and the '
                            'independent check, and report reductions separately from offsetting. Do not turn it into a claim that a product is climate neutral.')
@@ -5547,10 +5554,8 @@ def _v97_find_pages(source,claim_text):
         with _V97_PAGE_INDEX_LOCK:
             stored=_V97_PAGE_INDEX.get(_v97_index_key(source)) or _V97_PAGE_INDEX.get(('',_v97_key(source)))
         if not stored: return ''
-        for rows in (stored if isinstance(stored[0],list) else [stored]):
-            label=_v97_find_pages_in_rows(rows,claim_text)
-            if label: return label
-        return ''
+        labels={_v97_find_pages_in_rows(rows,claim_text) for rows in (stored if isinstance(stored[0],list) else [stored])}-{''}
+        return labels.pop() if len(labels)==1 else ''
     except Exception:
         return ''
 
@@ -5994,6 +5999,7 @@ def _analyse_uploaded_document_impl(filename, text, company_name_hint='', compan
     social_fs=assign_sources_to_findings(social_fs,page_segments,documents_checked)
     social_fs=_v9811_page_filter(social_fs,page_segments)       # v98.11: wrong pages, foreign domains, bot-block pages, language duplicates
     green_fs,to_verify=_v101_set_aside(green_fs,None)
+    to_verify=_v1013_tidy(green_fs,social_fs,to_verify)
     # Separate internal-document scan: no website content and no external public-source search.
     social_ext={'enabled':False,'results':[],'compact_sources':[],'targeted_negative_sources':[],'summary':'External public-source search is not performed for internal-document scans.'}
     green_ext={'enabled':False,'results':[],'compact_sources':[],'targeted_negative_sources':[],'summary':'External public-source search is not performed for internal-document scans.'}
@@ -6156,6 +6162,10 @@ def _v99_clean_options(options):
     if country in _V99_COUNTRY_NAMES: out['country']=country
     if language in _V99_SUPPORTED_LANG_CODES: out['language']=language
     if customers in ('b2c','b2b'): out['customers']=customers
+    confirmed=_v1013_clean_name(options.get('confirmed_name'))               # v101.3
+    if confirmed: out['confirmed_name']=confirmed
+    sector=str(options.get('confirmed_sector') or '').strip()
+    if sector and sector in _v1013_sector_levels(): out['confirmed_sector']=sector
     return out
 
 def _v99_url_locale(url):
@@ -6459,7 +6469,7 @@ _V100_EXPLICIT_GENERIC_RE=re.compile(r"eco[- ]?friendly|environmentally[- ](?:fr
 _V100_RECYCLED_RE=re.compile(r"recycl|circul|upcycl",re.I)
 _V100_FORCED_RE=re.compile(r"forced|child|slavery|trafficking|dwangarbeid|kinderarbeid|slavernij|travail forc|travail des enfants|esclavage",re.I)
 # EmpCo recital 9: "responsible" and "conscious" wording is generic wording; without a people topic it is not a social claim
-_V100_BROAD_RE=re.compile(r"sustainab|responsib|conscious|duurza|verantwoord|bewust|durable|durabilit|responsable|environment|milieu",re.I)
+_V100_BROAD_RE=re.compile(r"sustainab|responsib|conscious|duurza|verantwoord(?!ing)|bewust|durable|durabilit|responsable|environment|milieu",re.I)
 _V100_PEOPLE_RE=re.compile(r"worker|employee|staff|people|colleague|supplier|human right|labou?r|wage|safety|health|divers|inclusi|equal|communit|child|werknemer|medewerker|leverancier|mensen|loon|veilig|gelijk|gemeenschap|travailleur|salari|collaborateur|fournisseur|droits|sécurité|santé|égalit",re.I)
 _V100_VALIDATED_RE=re.compile(r"\b(?:validated|verified|approved|assured|gevalideerd|geverifieerd|goedgekeurd|valid[eé]\w*|v[eé]rifi[eé]\w*|approuv[eé]\w*)\b",re.I)
 
@@ -6487,7 +6497,8 @@ def _v100_type(claim):
         dimension='social' if claim.get('dimension')=='social' else 'green'
         typ='Broad social-impact claim' if dimension=='social' else 'Generic environmental claim'
     quote=_normalize_apostrophes(claim.get('quote','').lower())
-    if dimension=='social' and typ in ('Broad social-impact claim','Supply-chain or supplier-responsibility claim') and _V100_BROAD_RE.search(quote) and not _V100_PEOPLE_RE.search(quote):
+    if (dimension=='social' and typ in ('Broad social-impact claim','Supply-chain or supplier-responsibility claim') and _V100_BROAD_RE.search(quote) and not _V100_PEOPLE_RE.search(quote)
+            and not re.search(r"toeleveringsketen|waardeketen|\bketens?\b|supply chain|value chain|cha[i\u00ee]ne",quote)):     # v101.3: "responsible supply chains" stays social
         dimension,typ='green','Generic environmental claim'
     # "we reduce emissions ... with our suppliers" is an environmental claim: naming suppliers does not make it a social one
     if (dimension=='social' and typ=='Supply-chain or supplier-responsibility claim' and re.search(r"environmental|emission|climate|deforestation|biodiversity|milieu|uitstoot|klimaat|environnement|climat",quote)
@@ -6545,8 +6556,10 @@ def _v100_pointer(text):
 
 def _v100_green_evidence(text):
     """A figure, audit, certificate, standard, link or pointer; negated evidence and discounts do not count."""
-    return bool(_V97_EVIDENCE_RE.search(_v97_clean_for_topic(_v97_strip_markers(text),'other'))) or _v100_pointer(text)
+    clean=_v97_clean_for_topic(_v97_strip_markers(text),'other')
+    return bool(_V97_EVIDENCE_RE.search(clean)) or bool(_V1013_MEASURE_RE.search(str(text or ''))) or _v100_pointer(text)
 
+_V1013_MEASURE_RE=re.compile(r"\b\d[\d.,\s]*\s?(?:m\u00b3|m3|ton(?:s|nes?|nen)?|kg|kwh|mwh|gwh|lit(?:er|re)s?|procent|percent|pour ?cent)(?!\w)",re.I)
 _V101_RATER_RE=re.compile(r"ecovadis|\bcdp\b|sustainalytics|\bmsci\b|\bb[- ]corp",re.I)
 
 def _v100_substantiation(claim, dimension, typ, page):
@@ -6586,7 +6599,7 @@ def _v100_substantiation(claim, dimension, typ, page):
         confirmed=ai_sees and has_plan(proof) and bool(_V1012_NAMED_CHECK_RE.search(proof))
         note='No detailed plan with a check by a named independent party found for this goal.'
     elif dimension=='green':
-        strip=lambda s:re.sub(r'\b100\s?%',' ',s)                              # "100 % renewable" is the claim, not its evidence
+        strip=lambda s:re.sub(r'\b100\s?(?:%|procent|percent|pour ?cent)',' ',s)    # "100 % renewable" is the claim, not its evidence
         own=_v100_green_evidence(strip(quote))
         window=_v983_drop_other_scope(strip(_v100_window(page,quote)),_v983_scopes(quote))
         nearby=_v100_green_evidence(window)
@@ -6598,6 +6611,8 @@ def _v100_substantiation(claim, dimension, typ, page):
         nearby=_v97_evidence_nearby(low,page)
         confirmed=ai_sees and (bool(nearby) or _v97_evidence_hit(ai_quote,_v97_claim_topic(low)))
         note='No evidence and no link to more information found for this claim.'
+    if 'comparative' in t and own and not confirmed:      # v101.3: a figure says nothing about what is compared, and how
+        return False,'A figure is given: check what is compared, by which method and with which data, and show that next to the claim.',True
     if own or confirmed:
         return True,'',False
     # v101.0: possible proof near the claim, seen by only one of the two readers, makes it unclear. A pointer elsewhere never
@@ -6607,7 +6622,7 @@ def _v100_substantiation(claim, dimension, typ, page):
     future_goal='future' in t and dimension=='green'
     uncertain=bool(nearby) or (not future_goal and ai_sees and (ai_status=='on_same_page' or not same_page_only))
     if ai_sees:
-        note+=' Not accepted as proof: "'+ai_quote[:200]+'"'
+        note+=' Not accepted as proof: "'+(ai_quote if len(ai_quote)<=200 else ai_quote[:200].rsplit(' ',1)[0]+' ...')+'"'
     elif nearby:
         note+=' There are figures, names or links nearby: check whether they belong to this claim.'
     return False,note,uncertain
@@ -6635,6 +6650,20 @@ def _v101_claim_score(typ, dimension, risk):
         return 62
     return 68 if risk=='High' else (62 if risk=='Medium' else 40)
 
+def _v1013_social_rating(f, quote, typ):
+    """The risk and score of a social passage the AI found: what the fixed rules give this sentence. Where they do not recognise it,
+    a type that the rules rate Medium or High is High only for absolute wording."""
+    family=lambda t:re.sub(r'\W+',' ',str(t or '').lower().replace(' / ',' or ')).strip()
+    for found in detect_claims(quote):
+        if family(found.get('type'))==family(typ):
+            f['risk'],f['claim_score']=found.get('risk'),found.get('claim_score')
+            return
+    levels={risk for _t,name,risk,_i,_r in CLAIMS if family(name)==family(typ)}
+    if len(levels)>1 and not _V9811_ABSOLUTE_RE.search(_v9811_fold(quote)):
+        f['risk']='Medium'
+        f['claim_score']=min(f['claim_score'],40)
+    f['claim_score']=_v9811_wording_score(f)             # v101.2: the same wording correction as _v9811_finish_social(), once
+
 def _v100_assess(claim, dimension, typ, note, customers):
     """An AI passage assessed by the rules: the item for the "to verify" list, with under '_finding' the finding it becomes
     when it is clear enough to count."""
@@ -6658,7 +6687,7 @@ def _v100_assess(claim, dimension, typ, note, customers):
     if not f.get('blacklisted_practice_indicator') and re.search(r'\bban(?:s|ned)\b',str(f.get('rewrite_note') or '')):
         f['rewrite_note']=''                     # the note about the banned practice does not apply to this passage
     if dimension=='social':
-        f['claim_score']=_v9811_wording_score(f)          # v101.2: the same wording correction as _v9811_finish_social(), once
+        _v1013_social_rating(f,quote,typ)
     annex=bool(f.get('blacklisted_practice_indicator'))
     rule_check=str(f.get('regulatory_signal') or '')
     if dimension=='green' and customers=='b2b':
@@ -6671,18 +6700,24 @@ def _v100_assess(claim, dimension, typ, note, customers):
             '_finding':f}
 
 # words that say something about the environment; "genetically modified" or "more than 150 projects" alone do not
-_V101_ENV_RE=re.compile(r"environment|sustainab|responsib|conscious|verantwoord|bewust|responsable|green|eco[- ]|climate|carbon|co\s?[2\u2082]|emission|energy|renewable|recycl|circular|waste|plastic|water|biodivers|nature|planet|pollut"
+_V101_ENV_RE=re.compile(r"environment|sustainab|responsib|conscious|verantwoord(?!ing)|bewust|responsable|green|eco[- ]|climate|carbon|co\s?[2\u2082]|emission|energy|renewable|recycl|circular|waste|plastic|water|biodivers|nature|planet|pollut"
+                        r"|\bgroene?\b|\bgroener|vergroen|emissie|hernieuwba|hulpbron|grondstof|breeam|zonnepane|zonne-?energie|windturbine|elektrisch|elektrific|plantaardig|brandstof|verpakking|voedsel(?:verlies|verspilling)"
+                        r"|renouvelable|\u00e9mission|gaspillage|v\u00e9g\u00e9tal|emballage|\u00e9lectrique"
                         r"|deforest|fossil|pesticide|chemical|organic|\bbio|footprint|raw material|electric|plant-based|fauna|habitat|milieu|duurza|klimaat|uitstoot|afval"
                         r"|environnement|durable|\u00e9colog|climat|d\u00e9chet",re.I)
 _V101_LINK_TAIL_RE=re.compile(r":\s*our [\w\- ]{0,40}(?:initiatives|projects|actions|programmes?)\.?\s*$",re.I)
 _V101_END_STATE_RE=re.compile(r"fully[- ](?:electric|renewable|circular)|zero[- ](?:emission|waste|carbon)|net[- ]?zero|\b(?:carbon|climate)[- ]neutral|100\s?%",re.I)
 _V101_EMBEDDED_RE=re.compile(r"(?:sustainability|environment\w*) (?:is|are) (?:embedded|integrated|at the (?:heart|core))",re.I)
 
+_V1013_FOCUS_RE=re.compile(r"\b(?:wij|we) richten ons\b|\brichten (?:we|wij) ons\b|\bwe (?:are )?focus(?:ing|ed)? on\b|\bour focus is\b|\bnous nous concentrons\b|\bnous misons sur\b",re.I)
+
 def _v101_counts(quote, typ, category, uncertain):
     """('' when the passage counts in the score, else why it is only listed to verify)."""
     low=_normalize_apostrophes(quote)
     if typ in ('Absolute or purity environmental wording','Generic environmental claim') and not _V101_ENV_RE.search(_V101_LINK_TAIL_RE.sub('',low)):
         return 'It is not clear that this passage says anything about environmental performance.'
+    if _V1013_FOCUS_RE.search(low) and not re.search(r"\d",low):          # v101.3: "we focus on themes such as ..."
+        return 'A general intention or policy rather than a stated fact.'
     stated=(category=='clear_claim' or (typ=='Future environmental-performance claim' and _V101_END_STATE_RE.search(low))
             or (typ=='Generic environmental claim' and _V101_EMBEDDED_RE.search(low)))   # "we are becoming fully electric", "sustainability is embedded"
     if not stated:
@@ -6706,6 +6741,11 @@ def _v100_validate(claims, pages, rule_findings, customers=''):
         key=claim.get('key_words','')
         if _V100_NOT_PERFORMANCE_RE.search(_normalize_apostrophes(quote.strip())) or not _v100_is_claim_sentence(quote,key,dimension,typ):
             leave(_V100_NO_CLAIM); continue
+        low=quote.lower()
+        if (typ=='Comparative environmental claim' and re.search(r"\bprij(?:s|zen)\b|\bprices?\b|\bprix\b",low)
+                and not re.search(r"water|emissi|\u00e9mission|uitstoot|energ|\u00e9nerg|\bland\b|co2|co\u2082|impact|klimaat|climat"
+                                  r"|recycl|verpakk|packag|emballag|plasti|afval|waste|d\u00e9chet|duurza|sustainab|durable|milieu|environ|\bgreen|\bgroen|\u00e9colog|ecolog|circul|carbon|footprint|voetafdruk|empreinte",low)):
+            leave(_V100_NO_CLAIM); continue                           # v101.3: equal prices say nothing about the environment
         if dimension=='green' and key and _v99_doubt_reason({'full_claim_text':quote,'matched_phrase':_normalize_apostrophes(key.lower())}):
             leave(_V100_SOCIETY); continue
         backed,note,uncertain=_v100_substantiation(claim,dimension,typ,pages[claim['page_index']]['text'])
@@ -6770,11 +6810,39 @@ def _v101_set_aside(green_fs, ai_review):
         rest=detect_green_claims('')                  # the usual "no material claim" row
     items=[{'status':'To verify','dimension':'green','type':f.get('type',''),'category':'clear_claim',
             'claim':_v93_trigger_centered_truncate(str(f.get('full_claim_text') or f.get('claim') or ''),str(f.get('matched_phrase') or ''),620),
-            'annex_i':False,'substantiation_note':'It is not clear that this is a claim about the company itself: '+str(f.get('needs_check'))+'.',
+            'annex_i':False,'substantiation_note':str(f.get('verify_note') or 'It is not clear that this is a claim about the company itself: '+str(f.get('needs_check'))+'.'),
             'source_url':f.get('source_url',''),'source_label':f.get('source_label') or 'Reviewed material'} for f in doubtful]
     items+=list((ai_review or {}).get('findings') or [])
     total=len(doubtful)+int((ai_review or {}).get('total_to_check') or 0)
     return rest,{'total':total,'findings':items[:_V100_MAX_SHOWN]}
+
+def _v1013_tidy(green_fs, social_fs, to_verify):
+    """The rules and the AI show one name per type, and a passage that (nearly) repeats a counted claim of the same type is not listed
+    again to verify."""
+    old,new='Human-rights / labour-rights claim','Human-rights or labour-rights claim'
+    for item in list(green_fs)+list(social_fs)+list(to_verify.get('findings') or []):
+        if item.get('type')==old:
+            item['type']=new
+    words=lambda x:set(re.findall(r"\w+",str(x or '').lower()))
+    figures=lambda w:{x for x in w if any(c.isdigit() for c in x)}
+    counted=[(f.get('type'),words(f.get('full_claim_text') or f.get('claim')),str(f.get('source_url') or f.get('url') or ''))
+             for f in list(green_fs)+list(social_fs) if not is_placeholder_finding(f.get('type',''))]
+    def repeats(item):
+        mine=words(item.get('claim')); here=str(item.get('source_url') or '')
+        for typ,other,there in counted:
+            if typ!=item.get('type') or not mine or figures(mine)!=figures(other):
+                continue                         # another year or percentage is another claim
+            overlap=len(mine&other)/len(mine|other)
+            if overlap>=0.9 or (overlap>=0.6 and (not here or not there or here==there)):
+                return True
+        return False
+    keep=[item for item in to_verify.get('findings') or [] if not repeats(item)]
+    dropped=len(to_verify.get('findings') or [])-len(keep)
+    for item in keep:                                    # v101.3: the page of a PDF, so the passage can be checked at once
+        page=_v97_find_pages(item.get('source_url',''),item.get('claim',''))
+        if page:
+            item['source_page']=page
+    return {'total':max(0,int(to_verify.get('total') or 0)-dropped),'findings':keep}
 
 def _v101_merge_ai(job, green_fs, social_fs, customers, page_segments, documents, crawl_log):
     """One list of findings: the clear claims the AI found join the rule findings before anything is scored.
@@ -6842,7 +6910,8 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
             fallback_note=(fallback_note+' ' if fallback_note else '')+(
                 f'Note: the KBO/BCE register lists a different official website ({kbo_host}) for this company '
                 f'number than the one being scanned ({scanned_host}) -- verify which is the intended target.')
-    company_name_hint=kbo_info['name'] if (kbo_info and kbo_info.get('name')) else _v65_scan_input_company_hint(raw, original_url)
+    confirmed_name=_v99_pref().get('confirmed_name','')                      # v101.3: the name the user confirmed before the scan
+    company_name_hint=confirmed_name or (kbo_info['name'] if (kbo_info and kbo_info.get('name')) else _v65_scan_input_company_hint(raw, original_url))
     scan_deadline=time.time()+CRAWL_BUDGET_SECONDS
     _progress_step('crawl')
     try:
@@ -6856,8 +6925,10 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
         raise ValueError(f'Could not scan {original_url}: {_describe_fetch_error(first_error)} No country-domain substitution was attempted; verify the exact official URL and try again.'+_v96_did_you_mean(original_url,first_error))
     _progress_step('claims')
     comp=infer_company(url,txt,company_name_hint)
-    comp['company']=_v99_display_name(comp.get('company',''),txt)
+    comp['company']=confirmed_name or _v99_display_name(comp.get('company',''),txt)
     pref=_v99_pref()
+    if pref.get('confirmed_sector'):                                          # v101.3: confirmed by the user, so not "(inferred)"
+        comp.update(sector=pref['confirmed_sector'],sector_risk=_v1013_sector_levels()[pref['confirmed_sector']],sector_confirmed=True)
     company_identity_check=None
     if kbo_info:
         company_identity_check=_v93_company_number_identity_check(kbo_info, txt)
@@ -6911,6 +6982,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
         doubtful+=ai_doubtful
     _progress_step('score')
     green_fs,to_verify=_v101_set_aside(green_fs,ai_review)
+    to_verify=_v1013_tidy(green_fs,social_fs,to_verify)
     exttext=' '.join(r.get('title','')+' '+r.get('content','') for r in (social_ext.get('results',[])+green_ext.get('results',[])))
     nace_hint_text='\n'.join(a['description'] for a in (kbo_info or {}).get('nace_activities',[]))
     sec=infer_sector(comp,txt+'\n'+exttext+('\n'+nace_hint_text if nace_hint_text else ''),page_segments,url,
@@ -7721,7 +7793,7 @@ def _near_sentence(text, trigger, max_len=620):
         out=' '.join(text[max(0,i-80):min(len(text),i+len(trig)+160)].split()).strip()
     return out[:max_len]+('...' if len(out)>max_len else '')
 
-_JSON_TEXT_FIELDS=('email','url','name','company_name','company_number','access_code','chosen_url','filename','content_base64','mime_type','extracted_text','report_token','_report_token')
+_JSON_TEXT_FIELDS=('email','url','name','company_name','company_number','confirmed_name','confirmed_sector','access_code','chosen_url','filename','content_base64','mime_type','extracted_text','report_token','_report_token')
 
 def _safe_equals(a,b):
     """hmac.compare_digest on UTF-8 bytes: on two str it raises TypeError as soon as one of them holds a non-ASCII character (a password
@@ -10356,6 +10428,23 @@ class Handler(BaseHTTPRequestHandler):
                 if _gate is not None: return self._json(_gate[0],_gate[1])
                 if not _rate_limit_allowed(client,'resolve',RATE_LIMIT_SCANS*4): return self._json({'error':'Too many look-ups. Try again later.'},429)
                 return self._json(resolve_company_candidates(str(data.get('name','') or '')[:200]))
+            if self.path=='/api/identify/company':
+                # v101.3: reads one home page for the confirmation card; same access code as a scan, same rate-limit bucket as a look-up.
+                typed=str(data.get('url','') or '')[:300]
+                number=str(data.get('company_number','') or '')[:40]
+                _gate=_access_gate(client,data)
+                if looks_like_domain_or_url(typed) and (_gate is None or _gate[1]!=429): _v96_note_access(data,'lookup',typed[:200],client)
+                if _gate is not None: return self._json(_gate[0],_gate[1])
+                if not _rate_limit_allowed(client,'resolve',RATE_LIMIT_SCANS*4): return self._json({'error':'Too many look-ups. Try again later.'},429)
+                if not typed.strip() and not number.strip(): return self._json({'error':'No company name, website or company number provided'},400)
+                if not _IDENTIFY_SLOTS.acquire(blocking=False):
+                    return self._json({'error':'Many companies are being checked at this moment. Try again in a few seconds.'},429)
+                try:
+                    return self._json(identify_company(typed,number,str(data.get('name','') or '')[:200]))
+                except ValueError as error:
+                    return self._json({'error':str(error)},400)
+                finally:
+                    _IDENTIFY_SLOTS.release()
             if self.path in {'/api/scan/url','/api/scan/document'}:
                 # v93.43: checked before the rate limit and concurrency semaphore so a wrong/
                 # missing access code never consumes either -- an invited tester's own budget
@@ -10382,7 +10471,8 @@ class Handler(BaseHTTPRequestHandler):
                         # name/url was given either.
                         if not u and not company_number: return self._json({'error':'No company name, website or company number provided'},400)
                         chosen_url=str(data.get('chosen_url','') or '').strip()
-                        options=_v99_clean_options({'country':data.get('market_country'),'language':data.get('market_language'),'customers':data.get('customer_type')})
+                        options=_v99_clean_options({'country':data.get('market_country'),'language':data.get('market_language'),'customers':data.get('customer_type'),
+                                                    'confirmed_name':data.get('confirmed_name'),'confirmed_sector':data.get('confirmed_sector')})
                         extra={'scan_options':options} if options else {}
                         result=analyse_url(u,company_number,chosen_url,**extra) if chosen_url else analyse_url(u,company_number,**extra)
                         _v92_save_scan_history(result,'url',client)
@@ -11464,6 +11554,80 @@ def _looks_like_impersonal_non_claim(excerpt):
         return True
     return False
 
+# v101.3 (first online report, Lidl.be): menus, headings and page titles are no claims
+_V1013_VERB_RE=re.compile(r"\b(?:is|are|was|were|be|will|can|has|have|we|our company|wij|zijn|wordt|worden|heeft|hebben|zal|zullen|kan|kunnen|nous|est|sont|ont|sera|peut|peuvent"
+                          r"|works?|worked|helps?|helped|reduces?|reduced|cuts|saves?|saved|protects?|makes?|made|delivers?|delivered|contributes?|ensures?|pays? off|succeeds?|proves?|proven|leads?"
+                          r"|werkt|werken|werkte|helpt|helpen|draagt|dragen|levert|leveren|bespaart|besparen|vermindert|verminderen|verlaagt|verlagen|beschermt|beschermen|maakt|maken|loont|lonen|zorgt|zorgen|bewijst|leidt"
+                          r"|fonctionnen?t?|aident?|r[e\u00e9]duit|r[e\u00e9]duisent|contribuen?t?|prot[e\u00e8]gen?t?|permet|permettent|garantit|garantissent|marchen?t?|portent|assurent|diminue|diminuent)\b",re.I)
+_V1013_HEADING_RE=re.compile(r"^(?:onze?|our|notre|nos)\s+(?:[\w-]+\s+)?(?:verantwoordelijkheid|doelstellingen|doelen|aanpak|maatregelen|engagement(?:en)?|ambities?|visie|beleid"
+                             r"|responsibility|commitments?|approach|goals|targets|ambitions?|measures|policy|responsabilit[e\u00e9]s?|objectifs|d[e\u00e9]marche|engagements?|mesures)"
+                             r"(?P<tail>\s+(?:in|voor|binnen|op|on|for|to|dans|pour|envers|sur)\b[^.:!?\d]{0,60})?\s*\.?$",re.I)
+_V1013_SITE_TITLE_RE=re.compile(r"^[^.!?]{0,110}\s[-\u2013|]\s[\w&'. ]{2,30}\s(?:Belgi[e\u00eb]|Belgium|Belgique|Nederland|France|Luxemb(?:ourg|urg))\s*\.?$")
+
+def _v1013_is_menu_or_title(excerpt):
+    """A heading ("Onze verantwoordelijkheid in de toeleveringsketen"), a page title ("... - Lidl België") or a row of menu items."""
+    s=' '.join(str(excerpt or '').split())
+    if not s:
+        return False
+    heading=_V1013_HEADING_RE.match(s)
+    if heading and not _V1013_VERB_RE.search(heading.group('tail') or ''):
+        return True
+    if _V1013_VERB_RE.search(s):
+        return False
+    if _V1013_SITE_TITLE_RE.match(s):
+        return True
+    if re.search(r"[\d,;:!?]",s):
+        return False
+    words=[w for w in s.rstrip('.').split() if re.search(r"\w",w)]
+    if len(words)<6:
+        return False
+    jumps=sum(1 for a,b in zip(words,words[1:]) if a[:1].islower() and b[:1].isupper())
+    caps=[w for w in words[1:] if w[:1].isupper() and len(w)>=5]
+    return jumps>=3 or (jumps>=2 and len(caps)!=len(set(caps)))
+
+# v101.3: "we lower the ecological impact of our supply chains" speaks about an impact; it does not call anything environmentally
+# friendly, so it is no generic claim (Annex I 4a). It stays a claim to substantiate, case by case. A "small ecological footprint" of a
+# product is not covered by this.
+_V1013_ECO_WORDS=('ecological','ecologisch','ecologische','\u00e9cologique','\u00e9cologiques')
+_V1013_IMPACT_RE=re.compile(r"\becologische(?:\s+en\s+\w+e)?\s+(?:impact|voetafdruk|gevolgen|effecten|druk|schade)\b|\becological(?:\s+and\s+\w+)?\s+(?:impact|footprint|effects?)\b"
+                            r"|\b(?:impact|empreinte|pression|effets?)\s+(?:\w+\s+et\s+)?[e\u00e9]cologiques?\b",re.I)
+_V1013_REDUCE_RE=re.compile(r"verlag|verlaag|vermind|verklein|beperk|\breduc|\blower|\bcut\b|\bdecreas|\bshrink|r[e\u00e9]dui|diminu|limit",re.I)
+_V1013_SMALL_RE=re.compile(r"\b(?:lage?|kleine?|minimale?|geringe?|low|small|minimal|faible|petite)\b",re.I)
+_V1013_AIM_RE=re.compile(r"\brichten\b.{0,25}\bons\b|\brichten ons\b|\bwerken\b.{0,70}\baan\b|\b(?:willen|wil|streven|streeft|ambitie|doelstelling\w*)\b|\bons doel\b|maatregelen in om|\bom\b.{0,80}\bte (?:verlagen|verminderen|verkleinen|beperken)"
+                         r"|\bwe (?:aim|want|strive|plan|work towards)\b|\bour (?:aim|goal|ambition)\b|\bnous (?:voulons|visons|souhaitons|travaillons)\b|\bnotre (?:objectif|ambition)\b",re.I)
+
+def _v1013_only_impact_wording(sentence, trigger):
+    """The word "ecological" stands here only inside "ecological impact / footprint" in a sentence about lowering it."""
+    if str(trigger or '').lower() not in _V1013_ECO_WORDS:
+        return False
+    s=str(sentence or '')
+    hits=list(_V1013_IMPACT_RE.finditer(s))
+    words=len(re.findall(r"\b(?:ecological|ecologische?|[e\u00e9]cologiques?)\b",s,re.I))
+    return bool(hits) and words==len(hits) and bool(_V1013_REDUCE_RE.search(s)) and not any(_V1013_SMALL_RE.search(s[max(0,m.start()-25):m.start()]) for m in hits)
+
+def _v1013_impact_findings(text, fs, seen):
+    """The sentences about lowering an ecological impact, as what they are: an environmental result or comparison. A mere aim is only
+    listed to verify."""
+    risk,issue,rewrite=_V100_EXTRA_TYPES['Specific environmental action or result']
+    # a comparison keeps the explanation and advice of the comparison rule
+    compare_issue,compare_rewrite=next((i,w) for _,t,_,i,w in GREEN_CLAIMS if t=='Comparative environmental claim')
+    low=_normalize_apostrophes(str(text or '').lower())
+    tried=set()
+    for m in _V1013_IMPACT_RE.finditer(low):
+        trig=m.group(0)
+        if trig in tried:
+            continue
+        tried.add(trig)
+        only=lambda c:any(_v1013_only_impact_wording(c,w) for w in _V1013_ECO_WORDS)
+        comparative=lambda c:bool(re.search(r"\b(?:minder|less|fewer|moins)\b.{0,90}\b(?:dan|than|que)\b",c,re.I))
+        before=len(fs)
+        for typ,why,advice,check in (('Comparative environmental claim',compare_issue,compare_rewrite,lambda c:only(c) and comparative(c)),
+                                     ('Specific environmental action or result',issue,rewrite,lambda c:only(c) and not comparative(c))):
+            _v55_add_finding(fs,seen,text,trig,typ,'Medium',why,advice,'green',45,extra_check=check)
+        for f in fs[before:]:
+            if _V1013_AIM_RE.search(str(f.get('full_claim_text') or f.get('claim') or '')):
+                f.update({'needs_check':'it states an aim, not a result','verify_note':'A general intention or policy rather than a stated fact.'})
+
 def _v55_claim_context_ok(excerpt, trigger, dimension):
     c=_normalize_apostrophes((excerpt or '').lower()); trig=(trigger or '').lower()
     # v73: a blanket 25-character minimum previously rejected short-but-material claims
@@ -11473,7 +11637,9 @@ def _v55_claim_context_ok(excerpt, trigger, dimension):
     # claims, so the absolute-length floor is dropped in favour of that grammar/context logic.
     if not c.strip():
         return False
-    if _looks_like_toc_or_index(excerpt):
+    if _looks_like_toc_or_index(excerpt) or _v1013_is_menu_or_title(excerpt):
+        return False
+    if dimension=='green' and _v1013_only_impact_wording(excerpt,trigger):     # v101.3: judged by _v1013_impact_findings()
         return False
     if _looks_like_impersonal_non_claim(excerpt):
         return False
@@ -12123,9 +12289,29 @@ def social_rewrite_example(claim_type, claim_text='', trigger='', sector=''):
     """The same sentence completed for an invented company in the sector of the scanned company."""
     return rewrite_examples.example(social_rewrite_key(claim_type,claim_text,trigger),sector,'',_rewrite_lang(claim_text))
 
+_V1013_RIGHTS_GENERIC=('Human-rights or labour-rights wording is a high-sensitivity social claim where due diligence, salient risks, grievance channels and remedy are not visible.')
+_V1013_RIGHTS_PARTS=(
+    ('how due diligence is done',r"due diligence|zorgvuldigheid|zorgplicht|devoir de vigilance|diligence raisonnable"),
+    ('which risks matter most',r"\brisks?\b|risico|risques?\b"),
+    ('how people can raise a concern',r"grievance|complaint|whistleblow|hotline|klacht|meldpunt|meldlijn|klokkenluid|plainte|alerte"),
+    ('how harm is put right',r"remed(?:y|ies|iat)|corrective|herstel|recht ?(?:te )?zetten|r[e\u00e9]par|mesures correctives"),
+)
+
+def _v1013_rights_explanation(text):
+    missing=[name for name,rx in _V1013_RIGHTS_PARTS if not re.search(rx,str(text or ''),re.I)]
+    if len(missing)==len(_V1013_RIGHTS_PARTS):
+        return _V1013_RIGHTS_GENERIC
+    if not missing:
+        return 'Human-rights or labour-rights wording is a high-sensitivity claim: back up each step you name here with its scope, period and results.'
+    listed=missing[0] if len(missing)==1 else ', '.join(missing[:-1])+' and '+missing[-1]
+    return 'Human-rights or labour-rights wording is a high-sensitivity claim: this passage does not show '+listed+'. Back up what it does mention with scope and results.'
+
 def enrich_social_finding(f, trigger=''):
     analysis_text=_v93_analysis_text(f)
     f['regulatory_signal']=social_blacklisted_indicator(f.get('type',''), trigger, analysis_text)
+    for field in ('issue','why_flagged'):
+        if str(f.get(field) or '').endswith(_V1013_RIGHTS_GENERIC):
+            f[field]=str(f[field]).replace(_V1013_RIGHTS_GENERIC,_v1013_rights_explanation(f.get('full_claim_text') or f.get('claim')))
     # Social/human-rights characteristics are not covered by a fixed EmpCo Annex I blacklist entry
     # (unlike the specific environmental practices in points 2a/4a/4b/4c/10a) -- they are always
     # assessed case-by-case under general UCPD rules, so this is explicitly False here.
@@ -12255,6 +12441,9 @@ _V1012_CONCEPTS=tuple((name,re.compile(r"\b(?:"+words+r")")) for name,words in (
     ('child',r"child|kinder|enfant"),
     ('forced',r"forced|slavery|trafficking|dwang|slavernij|mensenhandel|travail force|esclavage|traite"),
     ('wage',r"wage|salary|salaries|loon|lonen|salaire|remunerat"),
+    ('livingwage',r"(?:living|decent) (?:wage|salar|pay)|leefba(?:ar|re) (?:loon|lonen|inkom)|salaires? (?:vita|decent)|revenu (?:vital|decent)"),
+    ('fairwage',r"fair(?:er)? (?:wage|salar|pay|remunerat)|eerlijke? (?:loon|lonen|verloning|vergoeding)|(?:salaires?|remunerations?) (?:justes?|equitables?)|justes? (?:salaires?|remunerations?)"),
+    ('minimumwage',r"minimum (?:wage|salar|pay)|minimumlo[on]|salaires? minim"),
     ('safety',r"safe|health|veilig|gezond|securite|sante|surs?\b|sain"),
     ('diversity',r"diversit"),
     ('equality',r"equal|gelijk|egalite|egaux"),
@@ -12661,6 +12850,7 @@ def detect_green_claims(text):
                 hits += 1
     # v98.1: future goals, "100 %" wording, comparatives and self-made labels in everyday wording
     _v981_green_extras(text, fs, seen)
+    _v1013_impact_findings(text, fs, seen)
     # v93.31: this used to cap at 12 here, inside the analysis function itself -- so every
     # downstream consumer (scoring, source/page attribution, red flags, the action plan,
     # regulatory summary) only ever saw the top 12 findings, not just the report's displayed
@@ -13639,12 +13829,36 @@ def compact_sources(results,limit=6,dimension=None):
     return out
 
 
+# v101.3: a planning refusal or a delivery-hours fine says nothing about sustainability claims
+_V1013_LOCAL_NEWS_RE=re.compile(r"\bplanning (?:application|permission|committee)\b|\bplans? (?:refused|rejected|approved|submitted)\b|\b(?:delivery|opening|trading) hours\b|\bparking\b|\bnoise (?:complaint|nuisance)\b"
+                                r"|\bbouwaanvraag\b|\bvergunning geweigerd\b|\bopeningsuren\b|\bparkeer\w*|\bgeluidsoverlast\b|\bpermis de (?:construire|b[a\u00e2]tir)\b",re.I)
+
+# ... but an explicit sustainability allegation is never dropped, nor a title that also names the chosen market
+_V1013_ALLEGATION_RE=re.compile(r"green\s?wash|social\s?wash|\bmislead|\bmisleid|\btrompeu|forced[- ]labou?r|child[- ]labou?r|slavery|dwangarbeid|kinderarbeid|slavernij|travail (?:forc|des enfants)|esclavage"
+                                r"|human[- ]rights|mensenrecht|droits (?:de l.homme|humains)|deforest|ontbossing|d[e\u00e9]forest|exploitation|uitbuiting",re.I)
+_V1013_MARKET_NAMES={'be':r"belgium|belgian|belgi[e\u00eb]|belgisch\w*|belgique|belges?",'nl':r"netherlands|dutch|nederland\w*|pays-bas|n[e\u00e9]erlandais\w*",
+                     'fr':r"france|french|frankrijk|frans[e]?|fran[c\u00e7]ais\w*",'lu':r"luxembourg\w*|luxemburg\w*"}
+
+def _v1013_off_topic_signal(result, company_name):
+    title=str((result or {}).get('title','') or '')
+    if _V1013_ALLEGATION_RE.search(title):
+        return False
+    if _V1013_LOCAL_NEWS_RE.search(title):
+        return True
+    market=(getattr(_V99_PREF,'value',None) or {}).get('country','')
+    name=str(company_name or '').split()
+    if market in _V1013_MARKET_NAMES and re.search(r"\b(?:"+_V1013_MARKET_NAMES[market]+r")\b",title,re.I):
+        return False
+    return bool(market in ('be','nl','fr','lu') and name
+                and re.search(r"\b"+re.escape(name[0])+r"\s+(?:Great Britain|GB|UK|Northern Ireland|Ireland|USA|US|Australia)\b",title,re.I))
+
 def targeted_negative_sources(results,company_name,limit=5,reviewed_pages=None,negative_fn=None):
     dimension='green' if negative_fn is is_green_negative_source else 'social'
     eligible=[]
     for r in results or []:
         if is_company_owned_source(r,company_name,reviewed_pages): continue
         if _v99_is_own_announcement(r,company_name): continue          # v99.0: "<company> launches an anti-greenwashing tool"
+        if _v1013_off_topic_signal(r,company_name): continue            # v101.3
         if not entity_match_details(r,company_name,reviewed_pages)['matched']: continue
         if not (negative_fn or is_negative_external_source)(r): continue
         eligible.append(r)
@@ -14243,6 +14457,94 @@ def resolve_company_candidates(name, max_candidates=5):
                and not any(c['score']>=80 for c in ranked[1:]))
     return {'confident':confident,'candidates':ranked}
 
+
+# v101.3: "is this the company you mean?" -- the tool sometimes took a website or a name for the wrong company, so the user
+# confirms the company (and may correct its name and sector) before anything is scanned.
+def _v1013_sector_levels():
+    """{sector name: exposure level} for the list the user can pick from; the keyword rules decide the level where they know it."""
+    rank={'Low':1,'Medium':2,'High':3}
+    levels={}
+    for level,terms,_risks in SECTOR_RULES:
+        for term in terms:
+            name=SECTOR_KEYWORD_NAMES.get(term,'')
+            if name and rank[level]>rank.get(levels.get(name),0):
+                levels[name]=level
+    for level,name in [(lv,n) for _lo,_hi,lv,n in _NACE_SECTION_DEFAULT]+list(_NACE_DIVISION_OVERRIDE.values())+list(_NACE_CODE_OVERRIDE.values()):
+        levels.setdefault(name,level)
+    bases={re.sub(r'\s*\(NACE \w\)$','',name) for name in levels}
+    for profile in PROFILES.values():
+        if profile[1] not in bases:                          # not twice in the list, with and without the NACE letter
+            levels.setdefault(profile[1],profile[2] if profile[2] in rank else 'Medium')
+    return levels
+
+def _v1013_listed_sector(name,levels):
+    """The name as it stands in the list ("Food retail and supermarkets" -> "... (NACE G)"), or ''."""
+    if name in levels: return name
+    return next((listed for listed in levels if name and re.sub(r'\s*\(NACE \w\)$','',listed)==name),'')
+
+def _v1013_clean_name(value):
+    return re.sub(r'\s+',' ',re.sub(r'[\x00-\x1f\x7f<>]',' ',str(value or ''))).strip()[:80]
+
+_IDENTIFY_SLOTS=threading.BoundedSemaphore(4)       # each look-up reads a home page and may ask the AI
+
+def identify_company(raw, company_number='', typed_name=''):
+    """What the confirmation card shows: name, website, what the company does and its sector. Reads the home page only; nothing is
+    scanned and nothing is stored. Raises ValueError for input that cannot be scanned at all."""
+    raw=re.sub(r'\s+',' ',str(raw or '')).strip()[:300]
+    kbo=_v93_lookup_kbo_company(company_number) if company_number else None
+    target=raw
+    if kbo and kbo.get('website') and not looks_like_domain_or_url(raw): target=kbo['website']
+    elif kbo and not looks_like_domain_or_url(raw): target=kbo['name']
+    if not target and company_number:
+        raise ValueError(f'The company number "{company_number}" could not be verified against the Belgian KBO/BCE public register. Enter a company name or website as well.')
+    url,_note=resolve_scan_input(target)
+    levels=_v1013_sector_levels()
+    typed_name=_v1013_clean_name(typed_name)
+    typed=kbo['name'] if (kbo and kbo.get('name')) else (typed_name if typed_name and not looks_like_domain_or_url(typed_name) else raw)
+    out={'url':url,'input_is_address':bool(raw) and looks_like_domain_or_url(raw),'host':(urlparse(url).hostname or '').lower().removeprefix('www.'),'reachable':False,'warning':'',
+         'name':_v65_scan_input_company_hint(typed,url),'what':'','what_source':'','sector':'','sectors':sorted(levels)}
+    final_url,page=url,None
+    try:
+        try:
+            data,ctype,final_url=_open_public_url(url,timeout=12,accept='text/html,application/xhtml+xml;q=0.9,*/*;q=0.5',max_bytes=700000)
+        except Exception as error:
+            other=_v99_www_variant(url,error)
+            if not other: raise
+            data,ctype,final_url=_open_public_url(other,timeout=12,accept='text/html,application/xhtml+xml;q=0.9,*/*;q=0.5',max_bytes=700000)
+        if 'html' in ctype: page=data.decode('utf-8',errors='ignore')
+    except Exception as error:
+        out['warning']=('We could not read the home page: '+_describe_fetch_error(error).rstrip('.')+'.'+_v96_did_you_mean(url,error)
+                        +' Check the address. You can still run the scan.')
+        return out
+    if page is None:
+        out['warning']='The address does not give a web page. Check it before you run the scan.'
+        return out
+    out['reachable']=True
+    landed=(urlparse(final_url or url).hostname or '').lower().removeprefix('www.')
+    if landed and _root_domain(landed)!=_root_domain(out['host']):
+        out['warning']=f'This address forwards to another website: {landed}. Check that it is the company you mean.'
+    text,_links,_meta=parse_html(page)
+    _v99_remember_page_info(final_url or url,page)
+    title,description=_V99_PAGE_INFO.get(landed,('',''))
+    company=infer_company(url,text,'' if looks_like_domain_or_url(typed) else typed)
+    name=_v99_display_name(company.get('company',''),title+' '+text)
+    if name: out['name']=name
+    answer=ai_layer.describe_company(landed or out['host'],title,description,text,out['sectors'])
+    if answer and answer.get('clear') and str(answer.get('what_they_do') or '').strip():
+        out['what']=re.sub(r'\s+',' ',str(answer['what_they_do'])).strip()[:240]
+        out['what_source']='ai'
+        out['sector']=answer.get('sector') if answer.get('sector') in levels else ''
+        said=_v1013_clean_name(answer.get('company_name'))
+        # the name as typed stays; for a website address the company's own spelling is better than the domain label
+        if said and looks_like_domain_or_url(typed): out['name']=said
+    else:
+        out['what']=(description or title)[:240]
+        out['what_source']='site' if out['what'] else ''
+        sector=infer_sector(dict(company,sector=''),text,homepage_url=final_url or url)
+        out['sector']=_v1013_listed_sector(sector['name'],levels) or _v1013_listed_sector(company.get('sector',''),levels)
+        if len(text.strip())<200 and not out['warning']:
+            out['warning']='The home page shows very little text. Check the address before you run the scan.'
+    return out
 
 def resolve_company_website(name):
     """Resolve a bare company name to a website URL.

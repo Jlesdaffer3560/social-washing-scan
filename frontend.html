@@ -114,6 +114,15 @@
     .claim-rewrite-help{font-size:12.5px;color:#3c5b49;margin-bottom:6px}
     .claim-rewrite-example{margin-top:9px;padding-top:8px;border-top:1px dashed #b9e0cf}
     .claim-rewrite-example-label .claim-rewrite-copy{margin-left:8px}
+    .rewrite-group{margin:0 0 14px;padding-bottom:14px;border-bottom:2px solid var(--line)}
+    .rewrite-group h5{margin:12px 0 4px;font-size:14px}
+    .confirm-box label{display:block;margin:10px 0 3px;font-weight:700;font-size:13px}
+    .confirm-box input,.confirm-box select{width:100%;max-width:460px}
+    .confirm-box select{padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:#fff;font:inherit}
+    .confirm-box p{margin:8px 0}
+    .confirm-box .confirm-source{margin-top:-6px;color:var(--muted)}
+    .confirm-box .confirm-guess{margin-top:4px;color:var(--muted)}
+    .confirm-box .resolve-open{margin-left:10px}
     .claim-rewrite-example-label{display:block;font-size:12px;font-weight:700;color:#5c7a68;margin-bottom:3px}
     .claim-rewrite-text{font-family:Consolas,monospace;font-size:12.5px;line-height:1.5;color:#1f3d2c;white-space:pre-wrap}
     .show-more-claims{border:1px dashed #b9c6d2;border-radius:10px;margin-top:8px;background:#fbfcfe}
@@ -204,7 +213,7 @@
         <li><strong>External context:</strong> relevant public signals that may contradict or qualify the claim.</li>
         <li><strong>Regulatory lens:</strong> EmpCo (Directive (EU) 2024/825, "Empowering Consumers for the Green Transition") for consumer-facing green claims and social characteristics; the EU Forced Labour Regulation (Regulation (EU) 2024/3015) as an additional lens for forced-labour, sourcing and traceability claims.</li>
       </ol>
-      <div class="toolbar"><a class="btn secondary" href="/methodology.pdf" target="_blank" rel="noopener">Download detailed methodology PDF</a></div>
+      <div class="toolbar"><a class="btn secondary" href="/methodology.pdf" target="_blank" rel="noopener">How the scan works (PDF)</a></div>
     </details>
   </section>
 
@@ -228,7 +237,7 @@
         <p class="small" style="margin-top:2px;color:var(--muted)">The scan assesses English, Dutch and French. EmpCo is about communication to consumers: for a business-only company the green findings get no automatic rating.</p>
         <div class="toolbar"><button id="runUrl" class="btn">Run website scan</button></div>
         <div id="resolveMenu" class="resolve-menu hidden" role="group" aria-labelledby="resolveTitle"></div>
-        <p class="small" style="margin-top:8px;color:var(--muted)">Public sources only. If a bare company name cannot be confidently matched to an official domain, the scan reports how it resolved the name so you can verify it.</p>
+        <p class="small" style="margin-top:8px;color:var(--muted)">Public sources only. Before the scan starts, you are asked to confirm which company is meant.</p>
       </div>
       <div class="card">
         <h2>Internal document scan &mdash; non-public upload</h2>
@@ -259,7 +268,7 @@
       <p id="resolutionNote" class="notice warning hidden" style="margin-bottom:12px"></p>
       <p id="companyIdentityCheck" class="notice hidden" style="margin-bottom:12px;padding:10px 14px;border-radius:8px;font-weight:600"></p>
       <p id="summary" class="muted"></p>
-      <div id="scoreCards" class="scores"></div>
+      <p id="aiLine" class="small hidden" style="margin:0 0 10px"></p><div id="scoreCards" class="scores"></div>
       <div class="download-panel" style="background:#f0f9ff;border:1px solid #bfd7f0;border-radius:12px;padding:16px;margin-top:16px">
         <h3 style="color:#1C2D56;margin-bottom:6px">&#8595; Download company report</h3>
         <p class="small"><strong>PDF report:</strong> a board-ready claim-risk report with scores, red flags, claim signals, score drivers and action plan &mdash; generated as a native PDF, 2&ndash;4 pages depending on findings.</p>
@@ -329,7 +338,7 @@
     <div class="card section">
       <h2>Methodology and limitations</h2>
       <p id="methodology" class="muted"></p>
-      <div class="toolbar"><a class="btn secondary" href="/methodology.pdf" target="_blank" rel="noopener">Download detailed methodology PDF</a></div>
+      <div class="toolbar"><a class="btn secondary" href="/methodology.pdf" target="_blank" rel="noopener">How the scan works (PDF)</a></div>
       <p id="disclaimer" class="small"></p>
     </div>
   </section>
@@ -443,16 +452,72 @@ function showResolveMenu(name,candidates,companyNumber){
     if(c.title){let t=document.createElement('span');t.className='resolve-title';t.textContent=c.title;b.appendChild(t)}
     if(c.description&&c.description!==c.title){let t=document.createElement('span');t.className='resolve-desc';t.textContent=c.description;b.appendChild(t)}
     if(c.covers===false&&c.reason==='Matches only part of the name'){let t=document.createElement('span');t.className='resolve-warn';t.textContent='Matches only part of the name: check that this is the right organisation.';b.appendChild(t)}
-    b.addEventListener('click',()=>{hideResolveMenu();runScan('/api/scan/url',{url:name,chosen_url:c.url,company_number:companyNumber,...scanOptions()})});
+    b.addEventListener('click',()=>{confirmThenScan(name,c.url,companyNumber)});
     row.appendChild(b);
     let a=document.createElement('a');a.className='resolve-open';a.href=c.url;a.target='_blank';a.rel='noopener noreferrer';a.textContent='Open site \u2197';row.appendChild(a);
     m.appendChild(row);
   });
   let none=document.createElement('button');none.type='button';none.className='btn secondary';none.textContent='None of these \u2014 I will enter the website myself';
-  none.addEventListener('click',()=>{hideResolveMenu();setStatus('Enter the exact website (for example company.com) and run the scan again.','notice warning');$('url').focus();$('url').select()});
+  none.addEventListener('click',enterWebsiteMyself);
   m.appendChild(none);
   m.classList.remove('hidden');setStatus('Please confirm the website to scan.','notice');m.scrollIntoView({behavior:'smooth',block:'nearest'});
   (m.querySelector('.resolve-option')||m).focus?.();
+}
+// v101.3: before anything is scanned the user confirms which company is meant (the tool sometimes took a name or website for
+// another company). The name and the sector can be corrected; the scan then uses what was confirmed.
+async function identifySite(body){
+  let controller=new AbortController(),timer=setTimeout(()=>controller.abort(),60000);
+  try{let r=await fetch('/api/identify/company',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,access_code:getAccessCode()}),signal:controller.signal});return await r.json()}
+  catch(e){return null}finally{clearTimeout(timer)}
+}
+function enterWebsiteMyself(){hideResolveMenu();setStatus('Enter the exact website (for example company.com) and run the scan again.','notice warning');$('url').focus();$('url').select()}
+async function confirmThenScan(input,chosenUrl,companyNumber){
+  hideResolveMenu();
+  $('runUrl').disabled=true;setStatus('<span class="spinner"></span> Checking which company this is.','notice');
+  startProgress('Checking which company this is',90);
+  let info=await identifySite({url:chosenUrl||input,name:input,company_number:companyNumber});
+  $('runUrl').disabled=false;endProgress();
+  if(info&&info.access_denied){clearAccessCode();$('accessGate')?.classList.remove('hidden');setStatus(esc(info.error||'Please enter your access code.'),'notice warning');return}
+  if(info&&info.error){setStatus(esc(info.error),'notice warning');return}
+  showConfirm(info||{name:input,host:chosenUrl||input,url:'',input_is_address:true,sectors:[],warning:'We could not check this website in advance. Check the name and address yourself.'},input,chosenUrl,companyNumber);
+}
+function showConfirm(info,input,chosenUrl,companyNumber){
+  let m=$('resolveMenu');m.textContent='';
+  let el=(tag,cls,text)=>{let e=document.createElement(tag);if(cls)e.className=cls;if(text)e.textContent=text;return e};
+  let line=(label,value)=>{let p=el('p');p.appendChild(el('strong','',label+': '));p.appendChild(document.createTextNode(value));return p};
+  let h=el('h3','','Is this the company you want to scan?');h.id='resolveTitle';m.appendChild(h);
+  let box=el('div','confirm-box');
+  let nameLabel=el('label','','Company name (correct it if needed)');nameLabel.htmlFor='confirmName';
+  let name=el('input');name.id='confirmName';name.type='text';name.maxLength=80;name.value=info.name||'';
+  box.append(nameLabel,name);
+  let site=line('Website',info.host||'');
+  if(/^https?:\/\//i.test(info.url||'')){let a=el('a','resolve-open','Open site \u2197');a.href=info.url;a.target='_blank';a.rel='noopener noreferrer';site.appendChild(a)}
+  box.appendChild(site);
+  box.appendChild(line('What they do',info.what||'Not clear from the home page.'));
+  if(info.what)box.appendChild(el('p','small confirm-source',info.what_source==='ai'?'Summarised by an AI model from the home page.':'Taken from the website\u2019s own description.'));
+  let sectorLabel=el('label','','Sector');sectorLabel.htmlFor='confirmSector';
+  let sector=el('select');sector.id='confirmSector';
+  sector.appendChild(new Option('Not sure \u2014 let the scan decide',''));
+  arr(info.sectors).forEach(s=>sector.appendChild(new Option(s,s)));
+  sector.value=info.sector||'';
+  box.append(sectorLabel,sector);
+  if(sector.value&&info.what_source!=='ai')box.appendChild(el('p','small confirm-guess','Guessed from words on the home page: check it and change it if it is wrong.'));
+  if(info.warning)box.appendChild(el('p','resolve-warn',info.warning));
+  m.appendChild(box);
+  let bar=el('div','toolbar');
+  let yes=el('button','btn','Yes, scan this company');yes.type='button';yes.id='confirmYes';
+  let no=el('button','btn secondary','No, change it');no.type='button';no.id='confirmNo';
+  let go=()=>{
+    if($('runUrl').disabled)return;
+    let payload={url:input,company_number:companyNumber,confirmed_name:name.value.trim(),confirmed_sector:sector.value,...scanOptions()};
+    let target=chosenUrl||(info.input_is_address?'':info.url);if(target)payload.chosen_url=target;
+    hideResolveMenu();runScan('/api/scan/url',payload)};
+  yes.addEventListener('click',go);
+  name.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();go()}});
+  no.addEventListener('click',enterWebsiteMyself);
+  bar.append(yes,no);m.appendChild(bar);
+  m.classList.remove('hidden');setStatus('Please confirm the company before the scan starts.','notice');m.scrollIntoView({behavior:'smooth',block:'nearest'});
+  yes.focus({preventScroll:true});
 }
 // v101.1: progress bar. The server says which step a scan is in and which percentage belongs to it (/api/scan/progress); before the
 // server knows the scan (website look-up, upload) the bar moves slowly by itself. The percentage never goes back.
@@ -493,10 +558,10 @@ async function scanUrl(){if($('runUrl').disabled)return; let url=$('url').value.
     $('runUrl').disabled=false;
     if(res&&arr(res.candidates).length){
       if(!res.confident){showResolveMenu(url,res.candidates,companyNumber);endProgress();return}
-      await runScan('/api/scan/url',{url,chosen_url:res.candidates[0].url,company_number:companyNumber,...scanOptions()});return;
+      endProgress();await confirmThenScan(url,res.candidates[0].url,companyNumber);return;
     }
   }
-  await runScan('/api/scan/url',{url,company_number:companyNumber,...scanOptions()});}
+  await confirmThenScan(url,'',companyNumber);}
 // Large PDFs (over the 8 MB upload limit, or over 60 pages, which the server would cut off) are read in the
 // BROWSER with pdf.js, served from our own server, and only the extracted text (a few hundred kB) is sent. The
 // file itself then never leaves the computer. Smaller PDFs and all other file types keep the unchanged upload path.
@@ -575,6 +640,7 @@ async function attemptScan(endpoint,payload){payload=Object.assign({},payload,{a
   let err=new Error(j.error||'Scan failed');throw err}return j}
 async function runScan(endpoint,payload){lastData=null;$('runUrl').disabled=true;$('runDoc').disabled=true;$('results').classList.add('hidden');if(!progress.on)startProgress('Starting the scan',5);let maxAttempts=3;for(let attempt=1;attempt<=maxAttempts;attempt++){try{setStatus(attempt===1?'<span class="spinner"></span> '+(endpoint==='/api/scan/url'?'Running scan. A website scan usually takes 30 seconds to 2 minutes. Keep this page open.':'Running scan. Large documents can take a few minutes. Keep this page open.'):`<span class="spinner"></span> The service is starting. This may take up to 60 seconds. Retrying (${attempt}/${maxAttempts})...`,'notice');let j=await attemptScan(endpoint,payload);lastData=j;render(j);finishProgress();setStatus('Scan completed. Review the findings below and use the company report download buttons.','notice');break}catch(e){if(e.coldStart&&attempt<maxAttempts){stopFollowing();showProgress(progress.pct,'The service is starting','');await sleep(4000);continue}endProgress();setStatus('Scan failed: '+esc(e.message),'notice error');break}}$('runUrl').disabled=false;$('runDoc').disabled=false;}
 function fileToBase64(file){return new Promise((res,rej)=>{let r=new FileReader();r.onload=()=>res(String(r.result).split(',')[1]);r.onerror=rej;r.readAsDataURL(file);});}
+$('url').addEventListener('input',hideResolveMenu);$('companyNumber').addEventListener('input',hideResolveMenu);
 $('runUrl').addEventListener('click',scanUrl);$('runDoc').addEventListener('click',scanDoc);$('url').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();scanUrl();}});$('docCompanyName').addEventListener('keydown',e=>{if(e.key==='Enter'&&$('file').files[0]){e.preventDefault();scanDoc();}});
 function render(d){$('results').classList.remove('hidden');$('summary').textContent=d.assessment_summary_specific||d.report?.summary||'';$('methodology').textContent=d.methodology||'';$('disclaimer').textContent=d.disclaimer||'';let rn=$('resolutionNote');if(d.fallback_note){rn.textContent=d.fallback_note;rn.classList.remove('hidden')}else{rn.classList.add('hidden')}
 let cic=$('companyIdentityCheck'),idc=d.company_identity_check;
@@ -583,7 +649,7 @@ if(idc){let nace=arr(idc.nace_activities).map(a=>`${esc(a.code)} – ${esc(a.des
   cic.style.background=colours.bg;cic.style.border='1px solid '+colours.border;cic.style.color=colours.text;
   cic.innerHTML=esc(idc.note)+(nace?`<br><span style="font-weight:400;font-size:0.92em">Officially registered NACE activity (KBO/BCE): ${nace}</span>`:'');
   cic.classList.remove('hidden')}else{cic.classList.add('hidden')}
-let sn=$('scopeNotes');sn.textContent='';if(arr(d.scope_notes).length){let h=document.createElement('strong');h.textContent='Scope of this scan';sn.appendChild(h);let ul=document.createElement('ul');ul.style.margin='6px 0 0';ul.style.paddingLeft='18px';arr(d.scope_notes).forEach(note=>{let li=document.createElement('li');li.textContent=note;ul.appendChild(li)});sn.appendChild(ul);sn.classList.remove('hidden')}else{sn.classList.add('hidden')}
+let al=$('aiLine'),ar=(d.ai_review||{}).status,at=ar==='done'?'The public pages were read by fixed rules and by an AI model.':ar==='partial'?'The public pages were read by fixed rules and by an AI model; part of the AI reading did not finish.':(ar==='failed'||ar==='skipped')?'Only the fixed rules were applied: the AI reading did not run. See the note on the scope of this scan.':'';al.textContent=at;al.classList.toggle('hidden',!at);let sn=$('scopeNotes');sn.textContent='';if(arr(d.scope_notes).length){let h=document.createElement('strong');h.textContent='Scope of this scan';sn.appendChild(h);let ul=document.createElement('ul');ul.style.margin='6px 0 0';ul.style.paddingLeft='18px';arr(d.scope_notes).forEach(note=>{let li=document.createElement('li');li.textContent=note;ul.appendChild(li)});sn.appendChild(ul);sn.classList.remove('hidden')}else{sn.classList.add('hidden')}
 let rw=$('reliabilityWarning');if(d.data_reliability_warning){let cd=d.crawl_diagnostics||{};
   // The warning text already states its own page/content figures for most cases (e.g. "9 of 11
   // reviewed page(s) returned the same text..."); only add the raw fetch-failure count below
@@ -751,18 +817,6 @@ function evidenceGap(x){let e=x.evidence_needed;if(Array.isArray(e)&&e.length)re
 function suggestedImprovement(x){return x.suggested_rewrite||x.rewrite||'Use precise, claim-specific wording and disclose scope, methodology, evidence, reporting period and limitations.'}
 function readyToUseRewrite(x){return x.ready_to_use_rewrite||''}
 function rewriteExample(x){return x.rewrite_example||''}
-// One group (claim type) can hold wording about different things (packaging, suppliers, a biodegradable bag):
-// each distinct wording gets the rewrite that fits IT, so no quoted wording keeps a rewrite that does not match.
-function otherRewritesHtml(cluster){
-  let rep=cluster.representative,seen=new Set([readyToUseRewrite(rep)]),out='';
-  for(let x of arr(cluster.items).slice().sort((a,b)=>riskRank(b)-riskRank(a)||Number(b.claim_score||0)-Number(a.claim_score||0))){
-    let t=readyToUseRewrite(x);if(!t||seen.has(t))continue;seen.add(t);
-    let label=String(x.matched_phrase||arr(x.problematic_terms)[0]||'').trim();
-    out+=`<div class="claim-rewrite-example"><span class="claim-rewrite-example-label">Different wording${label?` “${esc(label)}”`:''} — reusable version<button type="button" class="claim-rewrite-copy" data-rewrite="${esc(t)}" onclick="copyRewriteText(this)">Copy</button></span><div class="claim-rewrite-text">${esc(t)}</div></div>`;
-    if(seen.size>=4)break;
-  }
-  return out;
-}
 function clusterClaims(rows){let m=new Map();for(let x of arr(rows).filter(isMaterialClaim)){let title=String(x.claim_type||x.type||'Claim signal').trim();let key=title.toLowerCase();if(!m.has(key))m.set(key,{title,items:[],representative:x});let c=m.get(key);c.items.push(x);if(riskRank(x)>riskRank(c.representative)||(riskRank(x)===riskRank(c.representative)&&Number(x.claim_score||0)>Number(c.representative.claim_score||0)))c.representative=x;}return [...m.values()].sort((a,b)=>riskRank(b.representative)-riskRank(a.representative)||Number(b.representative.claim_score||0)-Number(a.representative.claim_score||0));}
 function claimSourceCompact(r){let label=(r.source_label||r.source_url||'Reviewed material')+(r.source_group_issuer?' (group document, '+r.source_group_issuer+')':'');let url=r.source_url||'';let host='';if(url && /^https?:/i.test(url)){try{host=new URL(url).hostname.replace(/^www\./,'')}catch(e){}}let text=String(label).replace(/^https?:\/\//,'').replace(/\/$/,'').slice(0,105)+(r.source_page?', '+r.source_page:'');return host?`${host} — ${text}`:text}
 function claimSourceLink(r){let url=r.source_url||'';let text=claimSourceCompact(r);let pg=String(r.source_page||'').match(/^p\. (\d+)$/);if(pg&&/^https?:/i.test(url)&&!/[#&]page=/i.test(url))url+=(url.indexOf('#')<0?'#page=':'&page=')+pg[1];return (url && /^https?:/i.test(url))?`<a href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}</a>`:esc(text)}
@@ -778,12 +832,32 @@ function copyRewriteText(btn){
   let done=()=>{let orig=btn.textContent;btn.textContent='Copied';btn.classList.add('copied');setTimeout(()=>{btn.textContent=orig;btn.classList.remove('copied')},1500)};
   if(navigator.clipboard?.writeText){navigator.clipboard.writeText(text).then(done).catch(()=>{})}
 }
+// v101.3: passages that get the same new wording stand together, with that wording directly under them, so that it is clear
+// which wording belongs to which claim. (Before, all wordings of a claim type stood together below all its passages.)
+function rewriteGroups(cluster){
+  let order=(a,b)=>riskRank(b)-riskRank(a)||Number(b.claim_score||0)-Number(a.claim_score||0),m=new Map();
+  for(let x of arr(cluster.items).slice().sort(order)){let key=readyToUseRewrite(x);if(!m.has(key))m.set(key,[]);m.get(key).push(x)}
+  return [...m.entries()];
+}
+function groupLabel(items){
+  let words=new Map();
+  for(let x of items){let w=String(x.matched_phrase||arr(x.problematic_terms)[0]||'').trim();if(w&&!words.has(w.toLowerCase()))words.set(w.toLowerCase(),w)}
+  let list=[...words.values()];
+  return list.length?'Wording '+list.slice(0,4).map(w=>`\u201c${w}\u201d`).join(', ')+(list.length>4?` and ${list.length-4} more`:''):'Passages';
+}
+function rewriteBoxHtml(rewrite,r,example,count){
+  return `<div class="claim-rewrite"><div class="claim-rewrite-head"><strong>Ready-to-use rewrite for ${count===1?'the passage above':`the ${count} passages above`}</strong><button type="button" class="claim-rewrite-copy" data-rewrite="${esc(rewrite)}" onclick="copyRewriteText(this)">Copy</button></div><div class="claim-rewrite-help">Copy this sentence and replace each [bracket] with your own facts. Nothing in brackets is assumed to be true.</div><div class="claim-rewrite-text">${esc(rewrite)}</div>${r.rewrite_note?`<div class="claim-rewrite-help"><strong>Why this wording, and when to use it:</strong> ${esc(r.rewrite_note)}</div>`:''}${example?`<div class="claim-rewrite-example"><span class="claim-rewrite-example-label">Fictional example, for illustration only (not about this company)</span><div class="claim-rewrite-text">${esc(example)}</div></div>`:''}</div>`;
+}
+function rewriteGroupsHtml(cluster){
+  let shown=new Set();
+  return rewriteGroups(cluster).map(([rewrite,items])=>{
+    let example=rewriteExample(items[0]),show=example&&!shown.has(example);if(show)shown.add(example);
+    return `<div class="rewrite-group"><h5>${esc(groupLabel(items))} <span class="small">\u00b7 ${items.length} passage${items.length===1?'':'s'}</span></h5>${items.map(occurrenceHtml).join('')}${rewrite?rewriteBoxHtml(rewrite,items[0],show?example:'',items.length):''}</div>`;
+  }).join('');
+}
 function clusterCard(cluster,bucket){
   let r=cluster.representative;let dim=String(r.dimension||r.claim_dimension||'').toLowerCase().includes('green')?'green':'social';let sources=[...new Set(cluster.items.map(claimSourceCompact))];let trigger=String(r.matched_phrase||arr(r.problematic_terms)[0]||'').trim();let snippet=String(r.claim_text||r.claim||'').replace(/\s+/g,' ').trim();if(snippet.length>115)snippet=snippet.slice(0,112)+'…';let snippetHtml=snippet?`&ldquo;${esc(snippet)}&rdquo;`:'';let count=cluster.items.length;let regLabel=bucket==='empco_environmental'?'EmpCo environmental':bucket==='social_characteristics'?'Social characteristics':bucket==='forced_labour'?'Forced-labour readiness':'Other claim';
-  let rewrite=readyToUseRewrite(r);
-  let example=rewriteExample(r);
-  let rewriteHtml=rewrite?`<div class="claim-rewrite"><div class="claim-rewrite-head"><strong>Ready-to-use rewrite</strong><button type="button" class="claim-rewrite-copy" data-rewrite="${esc(rewrite)}" onclick="copyRewriteText(this)">Copy</button></div><div class="claim-rewrite-help">Copy this sentence and replace each [bracket] with your own facts. Nothing in brackets is assumed to be true.</div><div class="claim-rewrite-text">${esc(rewrite)}</div>${r.rewrite_note?`<div class="claim-rewrite-help"><strong>Why this wording, and when to use it:</strong> ${esc(r.rewrite_note)}</div>`:''}${example?`<div class="claim-rewrite-example"><span class="claim-rewrite-example-label">Fictional example, for illustration only (not about this company)</span><div class="claim-rewrite-text">${esc(example)}</div></div>`:''}${otherRewritesHtml(cluster)}</div>`:'';
-  return `<details class="claim-card compact ${dim}"><summary class="claim-head"><div style="min-width:0"><div class="claim-title">${esc(cluster.title)}${count>1?` <span class="small">· ${count} occurrences</span>`:''}</div><div class="claim-summary-line"><span class="badge reg">${esc(regLabel)}</span><span class="badge legalbasis ${legalBasisCategory(r)}" title="${esc(r.legal_basis_short||'')}">${esc(legalBasisBadgeLabel(r))}</span><span>${snippetHtml}</span><span>· Source: ${esc(sources.slice(0,2).join('; '))}</span></div><div class="claim-gap"><strong>Main gap:</strong> ${esc(evidenceGap(r))}</div></div><div style="text-align:right"><span class="risk ${riskClass(r.risk_level||r.risk)}">${esc(r.risk_level||r.risk||'Review')}</span><div class="view-details">View details</div></div></summary><div class="claim-detail-body">${cluster.items.map(occurrenceHtml).join('')}<div class="claim-detail-grid"><div class="claim-detail-box"><strong>Why it matters</strong><br>${esc(r.why_flagged||r.risk_reason||r.issue||r.analysis||'The wording requires claim-specific substantiation and audience review.')}</div><div class="claim-detail-box"><strong>Evidence required</strong><br>${esc(evidenceGap(r))}</div><div class="claim-detail-box"><strong>Legal basis</strong><br>${esc(r.legal_basis_short||'')}</div></div><div class="claim-recommendation"><strong>Recommended improvement</strong><br>${esc(suggestedImprovement(r))}</div>${rewriteHtml}</div></details>`
+  return `<details class="claim-card compact ${dim}"><summary class="claim-head"><div style="min-width:0"><div class="claim-title">${esc(cluster.title)}${count>1?` <span class="small">· ${count} occurrences</span>`:''}</div><div class="claim-summary-line"><span class="badge reg">${esc(regLabel)}</span><span class="badge legalbasis ${legalBasisCategory(r)}" title="${esc(r.legal_basis_short||'')}">${esc(legalBasisBadgeLabel(r))}</span><span>${snippetHtml}</span><span>· Source: ${esc(sources.slice(0,2).join('; '))}</span></div><div class="claim-gap"><strong>Main gap:</strong> ${esc(evidenceGap(r))}</div></div><div style="text-align:right"><span class="risk ${riskClass(r.risk_level||r.risk)}">${esc(r.risk_level||r.risk||'Review')}</span><div class="view-details">View details</div></div></summary><div class="claim-detail-body">${rewriteGroupsHtml(cluster)}<div class="claim-detail-grid"><div class="claim-detail-box"><strong>Why it matters</strong><br>${esc(r.why_flagged||r.risk_reason||r.issue||r.analysis||'The wording requires claim-specific substantiation and audience review.')}</div><div class="claim-detail-box"><strong>Evidence required</strong><br>${esc(evidenceGap(r))}</div><div class="claim-detail-box"><strong>Legal basis</strong><br>${esc(r.legal_basis_short||'')}</div></div><div class="claim-recommendation"><strong>Recommended improvement</strong><br>${esc(suggestedImprovement(r))}</div></div></details>`
 }
 function groupedClaimsHtml(clusters,bucket){if(!clusters.length)return '<p class="empty">No material claim signal was retained in this category.</p>';let groups={};clusters.forEach(c=>{let sub=claimSubcategory(c.title,bucket);(groups[sub]||(groups[sub]=[])).push(c)});let ordered=Object.entries(groups);let all=ordered.flatMap(([sub,cs])=>cs.map(c=>({sub,c})));let visible=all.slice(0,5),rest=all.slice(5);function render(items){let last='',html='';for(let {sub,c} of items){if(sub!==last){html+=`<h4 class="claim-subheading">${esc(sub)}</h4>`;last=sub}html+=clusterCard(c,bucket)}return html}let html=render(visible);if(rest.length)html+=`<details class="show-more-claims"><summary>Show ${rest.length} more claim group${rest.length===1?'':'s'}</summary><div>${render(rest)}</div></details>`;return html}
 function renderClaims(d){let all=arr(d.claim_inventory).length?arr(d.claim_inventory):[...arr(d.green_findings),...arr(d.social_findings),...arr(d.findings)];all=all.filter(isMaterialClaim);let clusters=clusterClaims(all);let by={empco_environmental:[],social_characteristics:[],forced_labour:[],other:[]};clusters.forEach(c=>{let r=c.representative;by[claimRegulatoryBucket(c.title,r.dimension||r.claim_dimension)].push(c)});let high=all.filter(x=>riskRank(x)>=3).length,medium=all.filter(x=>riskRank(x)===2).length,consumer=all.filter(isConsumerFacing).length;let prohibited=all.filter(x=>legalBasisCategory(x)==='prohibited').length,problematic=all.length-prohibited;let aud=d.document_audience||{};let channelCaveat=String(aud.empco_relevance||'').toLowerCase().startsWith('indirect')?` <strong>Channel note:</strong> the material reviewed in this scan is mainly ${esc((aud.audience||'investor/internal material').toLowerCase())}, not client-facing commercial communication. EmpCo/UCPD applies most directly to consumer-facing claims, so for this material these classifications reflect wording-pattern screening and substantiation risk rather than confirmed direct EmpCo applicability.`:'';let legalBasisBox=`<div class="legal-basis-summary"><div class="legal-basis-stats"><div class="legal-basis-stat prohibited"><strong>${prohibited}</strong><span>Potentially Prohibited (UCPD Annex I, as amended by EmpCo)</span></div><div class="legal-basis-stat problematic"><strong>${problematic}</strong><span>Problematic, not prohibited (case-by-case)</span></div></div><div class="legal-basis-explain"><strong>Potentially Prohibited</strong> claims match the wording of a fixed practice EmpCo adds to Annex I of the Unfair Commercial Practices Directive (self-declared labels, generic claims, offset-based "neutral" wording, legal compliance sold as a benefit) as detected by this screening. Once EmpCo applies (27 September 2026), practices that actually meet the described conditions become automatically unfair &mdash; no case-by-case test needed; this scan flags the wording pattern, not a confirmed finding. <strong>Problematic</strong> claims are not on that list, but can still be found misleading after an individual assessment under general UCPD rules (Art. 6/7, or Art. 6(2)(d) for future claims) &mdash; the outcome depends on context, evidence and consumer impact.${channelCaveat}</div></div>`;let overview=`<div class="claim-overview"><div class="metric"><strong>${all.length}</strong><span>material occurrences</span></div><div class="metric"><strong>${high}</strong><span>high-risk signals</span></div><div class="metric"><strong>${medium}</strong><span>medium-risk signals</span></div><div class="metric"><strong>${consumer}</strong><span>consumer-facing</span></div></div>${legalBasisBox}<div class="claim-framework-note">The categories below indicate the most relevant assessment lens (green/social/forced-labour). The Potentially Prohibited/Problematic split above indicates the legal test that applies. Neither constitutes a legal conclusion or finding of non-compliance.</div>`;function section(cls,title,bucket,note){let n=by[bucket].reduce((a,c)=>a+c.items.length,0);return `<h3 class="claim-group-heading ${cls}"><span>${title}</span><span class="group-count">${n} signal${n===1?'':'s'}</span></h3>${note?`<div class="small" style="margin:0 4px 8px">${note}</div>`:''}${groupedClaimsHtml(by[bucket],bucket)}`}

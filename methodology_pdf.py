@@ -1,556 +1,313 @@
-"""Generates methodology.pdf: the static methodology summary document.
-Rebuilt to reflect the scan's actual scope (EmpCo + EU Forced Labour Regulation only)
-and to match the score bands the live scan actually produces.
-Visual style follows the same navy/teal/green/amber/red palette family as
-report_pdf.py, consistent with the original methodology.pdf.
+"""Generates methodology.pdf: the short document that explains how the scan works.
+
+v101.3: same look as the company report (fonts, colours and building blocks come from report_pdf.py). Written to be read
+quickly by someone who is neither a lawyer nor a technician: four pages, pictures before text, no internal settings.
+Everything stated here must match what app.py does; test_v68_pytest.py checks the facts that drift most easily.
+methodology.pdf is served as a static file: run `python methodology_pdf.py` after every change and commit the result.
 """
 import io
-from html import escape as _escape
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.units import mm
-from reportlab.lib import colors
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable, CondPageBreak
-from reportlab.lib.styles import ParagraphStyle
 
-NAVY = colors.HexColor('#1C2D56')
-INK = colors.HexColor('#1C2D56')
-MUTED = colors.HexColor('#5A6B8A')
-LINE = colors.HexColor('#E2E6EA')
-SOFT = colors.HexColor('#F1F1F2')
-ACCENT = colors.HexColor('#F26649')
-GREEN = colors.HexColor('#117A37')
-AMBER = colors.HexColor('#8A6100')
-DANGER = colors.HexColor('#B42318')
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.platypus import Flowable, PageBreak, Paragraph, SimpleDocTemplate, Spacer
+
+import report_pdf as rp
+from report_pdf import (ACCENT, AMBER, AMBER_SOFT, DISPLAY_BOLD, DISPLAY_REGULAR, FIX, GREEN, INK, LINE, PANEL, RED, RS, R_W, SOFT,
+                        WHITE, _box, _Chip, _FRAME_PAD, page_heading, section_title)
+
+# A plain date, not the app's release tag: this file changes only when the explanation itself changes.
+LAST_UPDATED = '5 December 2026'
 
 PAGE_W, PAGE_H = A4
-MARGIN = 14 * mm
+MARGIN_X, MARGIN_TOP, MARGIN_BOTTOM = rp.R_MARGIN_X, rp.R_MARGIN_TOP, rp.R_MARGIN_BOTTOM
+VERY_HIGH = colors.HexColor('#A8221A')
 
-def _style(name, **kw):
-    base = dict(fontName='Helvetica', fontSize=8.5, leading=11.5, textColor=INK)
-    base.update(kw)
-    return ParagraphStyle(name, **base)
 
-STY = {
-    'title': _style('title', fontName='Helvetica-Bold', fontSize=18, textColor=NAVY, leading=21),
-    'sub': _style('sub', fontSize=10, textColor=MUTED, leading=13),
-    'tag': _style('tag', fontSize=9, textColor=INK, leading=12.5),
-    'tagsmall': _style('tagsmall', fontSize=8.5, textColor=MUTED, leading=11.5),
-    'intro': _style('intro', fontSize=9, leading=12.5),
-    'h2': _style('h2', fontName='Helvetica-Bold', fontSize=11.7, textColor=NAVY, leading=14, spaceBefore=9, spaceAfter=4),
-    'body': _style('body', fontSize=8.5, leading=12),
-    'th': _style('th', fontName='Helvetica-Bold', fontSize=8, textColor=colors.white, leading=10.5),
-    'td_b': _style('td_b', fontName='Helvetica-Bold', fontSize=8, textColor=NAVY, leading=11),
-    'td': _style('td', fontSize=8, leading=11),
-    'note_b': _style('note_b', fontName='Helvetica-Bold', fontSize=8.5, leading=11.5),
-    'foot': _style('foot', fontName='Helvetica-Oblique', fontSize=7.8, leading=10.5, textColor=MUTED),
-}
+# larger than in the report: there is little text, so it can be read comfortably
+SIZES = {'body': (11.4, 16.6), 'small': (10.2, 15), 'td': (10, 14.2), 'td_ink': (10, 14.2), 'tiny': (9, 12.4), 'item': (11.4, 15),
+         'quote_s': (10.4, 15), 'label': (9, 12)}
+STYLES = dict(RS, **{name: ParagraphStyle('m_' + name, parent=RS[name], fontSize=size, leading=leading) for name, (size, leading) in SIZES.items()})
 
-def esc(s):
-    return _escape(str(s), quote=False)
 
-def section_table(rows, col_widths, header_bg=NAVY):
-    """rows[0] is the header row (plain strings), rest are (Paragraph, Paragraph, ...)."""
-    data = [[Paragraph(esc(h), STY['th']) for h in rows[0]]]
-    for r in rows[1:]:
-        data.append(list(r))
-    t = Table(data, colWidths=col_widths, repeatRows=1)
-    t.setStyle(TableStyle([
-        ('BACKGROUND', (0, 0), (-1, 0), header_bg),
-        ('LINEBELOW', (0, 0), (-1, 0), 0.6, header_bg),
-        ('LINEBELOW', (0, 1), (-1, -1), 0.4, LINE),
-        ('LEFTPADDING', (0, 0), (-1, -1), 7), ('RIGHTPADDING', (0, 0), (-1, -1), 7),
-        ('TOPPADDING', (0, 0), (-1, -1), 4), ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
-        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
-    ]))
-    return t
+def p(markup, style='small'):
+    return Paragraph(markup, STYLES[style])
 
-def draw_footer(canvas, doc):
+
+def gap(height=3):
+    return Spacer(1, height * mm)
+
+
+def tiles(items, columns, background=PANEL, space=5):
+    """Equal tiles in rows: (edge colour, [flowables]). The tile of each cell is as high as its row."""
+    width = R_W / columns
+    flow = []
+    for start in range(0, len(items), columns):
+        row = items[start:start + columns]
+        cells = [content for _, content in row] + [''] * (columns - len(row))
+        commands = []
+        for index, (color, _) in enumerate(row):
+            commands += [('BACKGROUND', (index, 0), (index, 0), background), ('LINEABOVE', (index, 0), (index, 0), 3.2, color)]
+        commands += [('LINEAFTER', (index, 0), (index, 0), space, WHITE) for index in range(columns - 1)]
+        flow.append(_box([cells], [width] * columns, *commands, pad=(9, 11, 8, 10)))
+        if start + columns < len(items):
+            flow.append(Spacer(1, space))
+    return flow
+
+
+def lines(rows, shares):
+    """A quiet two-column list: a bold term and one line about it, separated by thin rules."""
+    data = [[p(f'<font name="{DISPLAY_BOLD}">{term}</font>', 'td_ink'), p(text, 'td')] for term, text in rows]
+    return _box(data, [R_W * share for share in shares], ('LINEBELOW', (0, 0), (-1, -1), 0.6, LINE),
+                ('LINEABOVE', (0, 0), (-1, 0), 0.6, LINE), pad=(2, 7, 4, 5))
+
+
+def bullets(items):
+    rows = [[p('<font color="#2457E6">•</font>'), p(item)] for item in items]
+    return _box(rows, [4 * mm, None], pad=(0, 2, 1, 2))
+
+
+def note(title, text, color=ACCENT, background=PANEL):
+    return _box([[[p(title, 'label'), gap(1), p(text)]]], [R_W], ('BACKGROUND', (0, 0), (-1, -1), background),
+                ('LINEBEFORE', (0, 0), (0, -1), 3.2, color), pad=(11, 11, 7, 9))
+
+
+class _Cover(Flowable):
+    """The title band of page 1, as in the company report."""
+
+    def __init__(self):
+        Flowable.__init__(self)
+        self.width, self.height = R_W, 40 * mm
+
+    def wrap(self, availWidth, availHeight):
+        return (self.width, self.height)
+
+    def draw(self):
+        c = self.canv
+        c.saveState()
+        top = self.height + MARGIN_TOP + _FRAME_PAD
+        c.setFillColor(INK)
+        c.rect(-MARGIN_X, 0, PAGE_W, top, stroke=0, fill=1)
+        c.setFillColor(ACCENT)
+        c.rect(-MARGIN_X, 0, PAGE_W, 1.4 * mm, stroke=0, fill=1)
+        c.setFillColor(colors.HexColor('#9DB4FF'))
+        c.setFont(DISPLAY_BOLD, 8.6)
+        c.drawString(0, top - 11 * mm, 'DURABLY SUSTAINABILITY CLAIMS RISK SCAN')
+        c.setFillColor(colors.HexColor('#C9D2EE'))
+        c.setFont(DISPLAY_REGULAR, 8.2)
+        c.drawRightString(self.width, top - 11 * mm, 'In collaboration with Novarisq Consulting')
+        c.setFillColor(WHITE)
+        c.setFont(DISPLAY_BOLD, 34)
+        c.drawString(0, top - 29 * mm, 'How the scan works')
+        c.setFillColor(colors.HexColor('#E4E9FA'))
+        c.setFont(DISPLAY_REGULAR, 10.5)
+        c.drawString(0, 16 * mm, 'What we read, what we flag and what the scores mean')
+        c.setFillColor(colors.HexColor('#B7C2E6'))
+        c.setFont(DISPLAY_REGULAR, 8.6)
+        c.drawString(0, 9 * mm, f'Methodology · Last updated {LAST_UPDATED}')
+        c.restoreState()
+
+
+class _Bar(Flowable):
+    """A share of 100% as a rounded horizontal bar."""
+
+    def __init__(self, share, width):
+        Flowable.__init__(self)
+        self.share, self.width, self.height = share, width, 4.2 * mm
+
+    def wrap(self, availWidth, availHeight):
+        return (self.width, self.height)
+
+    def draw(self):
+        c = self.canv
+        c.saveState()
+        c.setFillColor(LINE)
+        c.roundRect(0, 0, self.width, self.height, 2.1 * mm, stroke=0, fill=1)
+        c.setFillColor(ACCENT)
+        c.roundRect(0, 0, max(self.height, self.width * self.share), self.height, 2.1 * mm, stroke=0, fill=1)
+        c.restoreState()
+
+
+def step_strip():
+    steps = (('Confirm', 'You check that we found the right company.'),
+             ('Read', 'We read its website or your document.'),
+             ('Find', 'We pick out the sustainability claims.'),
+             ('Weigh', 'We rate the wording and the proof.'),
+             ('Report', 'You get scores, reasons and better wording.'))
+    width = R_W / len(steps)
+    cells = [[_Chip(str(number), ACCENT, 8.4 * mm), gap(2), p(title, 'item'), p(text, 'tiny')] for number, (title, text) in enumerate(steps, 1)]
+    commands = [('BACKGROUND', (0, 0), (-1, -1), PANEL)] + [('LINEAFTER', (i, 0), (i, 0), 4, WHITE) for i in range(len(steps) - 1)]
+    return _box([cells], [width] * len(steps), *commands, pad=(8, 8, 9, 10))
+
+
+def band_row():
+    bands = (('0 – 24', 'Low', GREEN, 'Little or nothing to change.'),
+             ('25 – 49', 'Medium', AMBER, 'Some points to review.'),
+             ('50 – 74', 'High', RED, 'Review these first.'),
+             ('75 – 100', 'Very high', VERY_HIGH, 'Act before publishing again.'))
+    return tiles([(color, [p(f'<font color="{rp._hex(color)}">{span}</font>', 'lead'), p(label, 'item'), p(text, 'tiny')])
+                  for span, label, color, text in bands], 4, space=4)
+
+
+def claim_tiles():
+    kinds = ((FIX, 'Generic green words', '“eco-friendly”, “sustainable product”', 'Too vague, unless explained right there or backed by recognised excellent performance.'),
+             (FIX, 'Climate and offsetting', '“carbon neutral”, “climate neutral”', 'High risk when it rests on offsetting.'),
+             (FIX, 'Labels and logos', '“our Eco Promise label”', 'A label needs a certification scheme or a public authority behind it.'),
+             (FIX, 'Future goals', '“plastic-free packaging by 2028”', 'Needs a realistic plan that is independently checked.'),
+             (ACCENT, 'Supply chain', '“responsibly sourced”, “audited suppliers”', 'Show what is covered and how it is checked.'),
+             (ACCENT, 'Forced labour', '“free from forced labour”', 'A very strong promise that needs very strong proof.'),
+             (ACCENT, 'Social ambitions', '“we are working towards living wages”', 'Empty without a starting point, a date or a result.'),
+             (ACCENT, 'Assurances', '“safety is our top priority”', 'Flagged when the page gives no proof.'))
+    return tiles([(color, [p(title, 'item'), p(example, 'quote_s'), gap(1), p(why, 'tiny')]) for color, title, example, why in kinds], 2)
+
+
+# --- the four pages ----------------------------------------------------------------------------------------------------------
+
+def page_overview():
+    return [_Cover(), gap(8),
+            p('A quick first check of your sustainability claims, before someone else checks them.', 'lead'), gap(3),
+            p('The scan reads what a company says in public about the environment and people. It shows which wording could cause '
+              'trouble, why, and how to say it better.', 'body'), gap(5),
+            section_title('From website to report'), step_strip(), gap(5),
+            section_title('Three scores'),
+            p('<b>Green</b>, <b>Social</b> and <b>Global</b> (overall). They measure the <b>risk of a claim</b>, not how sustainable a '
+              'company is: the higher the score, the more there is to review.'),
+            gap(3), *band_row(), gap(6),
+            note('GOOD TO KNOW', 'This is a first screening, not legal advice, a certification or an audit. Have a person check the '
+                 'results before you act on them or share them.', AMBER, AMBER_SOFT)]
+
+
+def page_read_and_flag():
+    flow = page_heading('Reading', 'What we read')
+    flow += tiles([
+        (ACCENT, [p('Your website', 'item'), p('First you see the company we found and are asked to confirm it. We then read the home page, up to '
+                                               '10 further pages and linked PDF reports. A large site is sampled, not read completely.')]),
+        (ACCENT, [p('Your document', 'item'), p('Upload a report or text of up to about 400 pages. It is read and then discarded: its content and '
+                                                'file name are not saved, and it is not sent to an AI model or a search engine.')])], 2)
+    flow += [gap(2.5),
+             p('We assess <b>Dutch, French and English</b>. On websites, an AI model (Claude, by Anthropic) can read along to catch wording '
+               'that fixed rules miss. Images and pages behind a log-in are not read.'),
+             gap(4), section_title('What we flag'),
+             p('<font color="#08703F"><b>Green claims</b></font> and <font color="#2457E6"><b>social claims</b></font>: wording that presents '
+               'the company, its products or its supply chain as good or responsible.'), gap(2.5)]
+    flow += claim_tiles()
+    flow += [gap(4), note('WHAT WE LEAVE OUT', 'Menus and headings, general information, advice to consumers, job adverts and legal or privacy '
+                          'text. Proof on the same page that really concerns the claim is taken into account. A claim that is repeated or '
+                          'translated counts once.')]
+    return flow
+
+
+def page_labels_and_scores():
+    flow = page_heading('Rating', 'Labels and scores')
+    flow += tiles([
+        (RED, [p('Potentially prohibited', 'item'), gap(1), p('Looks like a practice on the EU list of practices that are always unfair '
+                                                              '(“Annex I”). Counts heavily.')]),
+        (AMBER, [p('Problematic', 'item'), gap(1), p('Not on that list, but it can still mislead. Judged case by case. Counts in the score.')]),
+        (ACCENT, [p('To verify', 'item'), gap(1), p('Not clear enough to rate, such as a general intention. You check it. '
+                                                    '<b>Not in the score.</b>')])], 3)
+    flow += [gap(3),
+             p('<b>Typical “potentially prohibited” wording:</b> a vague green word without explanation; “climate neutral” for a product '
+               'because of offsetting; a self-made sustainability label; a legal duty presented as a special benefit. The scan recognises '
+               'the wording only. Whether the legal conditions are met needs a person.'),
+             gap(5), section_title('What makes up a score')]
+    bar = R_W * 0.24
+    weights = (('Wording', 0.50, '50%', 'How serious and absolute the claim is'),
+               ('Missing evidence', 0.22, '22%', 'No scope, method, date or verification'),
+               ('Outside reports', 0.20, '20%', 'Criticism, complaints or enforcement'),
+               ('Sector and audience', 0.08, '8%', 'Consumer-facing or closely watched sectors'))
+    rows = [[p(name, 'item'), _Bar(share, bar), p(percent, 'item'), p(text, 'tiny')] for name, share, percent, text in weights]
+    flow.append(_box(rows, [R_W * 0.25, R_W * 0.27, R_W * 0.08, R_W * 0.40], ('LINEBELOW', (0, 0), (-1, -2), 0.6, LINE),
+                     ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), pad=(0, 6, 6, 7)))
+    flow += [gap(4),
+             bullets(['The <b>Global</b> score mainly follows the higher of the Green and Social scores.',
+                      'Material for <b>consumers</b> weighs most; material for investors or internal use scores lower.',
+                      'A few claims alone do not reach the top band, unless they match the EU list or outside reports support them.',
+                      'A match with the EU list in consumer material normally puts the Green and Global scores at <b>75 or higher</b>.',
+                      'If about 40% or more of the pages could not be read and no claim was found, you see <b>Inconclusive</b> instead of a score.']),
+             gap(5), section_title('The law behind it'),
+             lines([('EmpCo', 'Directive (EU) 2024/825, which amends the Unfair Commercial Practices Directive (UCPD). The main framework for '
+                              'green claims; it also applies to misleading social claims. Applies since 27 September 2026.'),
+                    ('Forced Labour Regulation', 'Regulation (EU) 2024/3015. It bans products made with forced labour; main rules apply from 14 December 2027. '
+                                                 'It is an extra lens on forced-labour risk: misleading claims are judged under consumer law.'),
+                    ('Good practice', 'OECD, UN (UNGPs), ILO and GRI standards help to judge whether a social claim is well supported.')],
+                   [0.24, 0.76])]
+    return flow
+
+
+def page_report_and_limits():
+    flow = page_heading('Using the result', 'Your report')
+    flow += tiles([
+        (FIX, [p('What to fix', 'item'), p('Each claim with its source and page, why it is a problem and the three actions to take first.')]),
+        (FIX, [p('Reusable wording', 'item'), p('A sentence in the language of the claim. Fill in each [bracket] with your own facts.')]),
+        (FIX, [p('Fictional example', 'item'), p('The same sentence filled in for an invented company, to show what good looks like.')]),
+        (FIX, [p('Proof to keep', 'item'), p('A short checklist of the evidence to have ready before you publish.')])], 2)
+    flow += [gap(4), section_title('Outside reports'),
+             p('Where an external search is available, we also look in news and with non-governmental organisations (NGOs), regulators and unions '
+               'for negative reports about the company.'),
+             gap(2),
+             lines([('Candidate', 'Found, but not through all checks. Not shown and not counted.'),
+                    ('Retained', 'About this company and relevant. Can count; check it before you use it.'),
+                    ('Verified', 'Checked by a person.'),
+                    ('Excluded', 'Own, positive, duplicate or unrelated sources. Not counted.')], [0.2, 0.8]),
+             gap(4), section_title('Coverage, confidence and source status'),
+             p('The report lists which pages and documents were read, partly read or skipped, and how confident we are in that coverage. '
+               'Company material clearly dated before 2025 is left out. <b>A low score with limited coverage does not prove there is no '
+               'risk</b>, and unusual wording can be missed.'),
+             gap(4), section_title('Abbreviations and terms explained')]
+    terms = (('Annex I', 'EU list of always unfair practices'), ('B2C', 'Business-to-consumer'),
+             ('EmpCo', 'Empowering Consumers Directive'), ('UCPD', 'Unfair Commercial Practices Directive'),
+             ('NGO', 'Non-governmental organisation'), ('OECD', 'Organisation for Economic Co-operation and Development'),
+             ('ILO', 'International Labour Organization'), ('GRI', 'Global Reporting Initiative'),
+             ('UNGPs', 'UN Guiding Principles on Business and Human Rights'), ('Offsetting', 'Compensating emissions elsewhere'))
+    half = (len(terms) + 1) // 2
+    cell = lambda term: [p(f'<font name="{DISPLAY_BOLD}">{term[0]}</font>', 'tiny'), p(term[1], 'tiny')]
+    rows = [cell(left) + cell(right) for left, right in zip(terms[:half], terms[half:])]
+    flow.append(_box(rows, [R_W * 0.12, R_W * 0.38, R_W * 0.12, R_W * 0.38], ('LINEBELOW', (0, 0), (-1, -1), 0.6, LINE), pad=(0, 6, 2, 3)))
+    return flow
+
+
+def _footer(canvas, doc):
     canvas.saveState()
+    canvas.setFillColor(WHITE)
+    canvas.rect(0, 0, PAGE_W, PAGE_H, stroke=0, fill=1)
     canvas.setStrokeColor(LINE)
-    canvas.setLineWidth(.5)
-    canvas.line(MARGIN, 9 * mm, PAGE_W - MARGIN, 9 * mm)
-    canvas.setFont('Helvetica-Oblique', 6.5)
-    canvas.setFillColor(MUTED)
-    canvas.drawString(MARGIN, 5.8 * mm, 'Durably Sustainability Claims Risk Scan — Methodology summary · Last updated 4 December 2026')
-    canvas.drawRightString(PAGE_W - MARGIN, 5.8 * mm, f'Page {canvas.getPageNumber()}')
+    canvas.setLineWidth(.8)
+    page = canvas.getPageNumber()
+    if page > 1:
+        canvas.setFont(DISPLAY_BOLD, 8)
+        canvas.setFillColor(INK)
+        canvas.drawString(MARGIN_X, PAGE_H - 11 * mm, 'How the scan works')
+        canvas.setFont(DISPLAY_REGULAR, 8)
+        canvas.setFillColor(SOFT)
+        canvas.drawRightString(PAGE_W - MARGIN_X, PAGE_H - 11 * mm, 'Durably Sustainability Claims Risk Scan')
+        canvas.line(MARGIN_X, PAGE_H - 13.5 * mm, PAGE_W - MARGIN_X, PAGE_H - 13.5 * mm)
+    canvas.line(MARGIN_X, 12 * mm, PAGE_W - MARGIN_X, 12 * mm)
+    canvas.setFont(DISPLAY_REGULAR, 6.8)
+    canvas.setFillColor(SOFT)
+    canvas.drawString(MARGIN_X, 8.4 * mm, 'Indicative screening only — not legal advice. Results require legal, compliance and subject-matter review before external use.')
+    canvas.drawString(MARGIN_X, 5 * mm, '© Durably, in collaboration with Novarisq Consulting')
+    canvas.drawRightString(PAGE_W - MARGIN_X, 5 * mm, f'Page {page} of {doc.total_pages_hint}' if doc.total_pages_hint else f'Page {page}')
     canvas.restoreState()
 
 
-def build_methodology_pdf():
+def _build_once(total_pages=None):
     buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=MARGIN, rightMargin=MARGIN,
-                             topMargin=MARGIN, bottomMargin=MARGIN + 4 * mm)
-    W = PAGE_W - 2 * MARGIN
-    flow = []
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=MARGIN_X - _FRAME_PAD, rightMargin=MARGIN_X - _FRAME_PAD,
+                            topMargin=MARGIN_TOP, bottomMargin=MARGIN_BOTTOM - _FRAME_PAD, title='How the scan works — Methodology',
+                            author='Durably', subject='Durably Sustainability Claims Risk Scan methodology')
+    doc.total_pages_hint = total_pages
+    flow = page_overview()
+    for part in (page_read_and_flag, page_labels_and_scores, page_report_and_limits):
+        flow += [PageBreak()] + part()
+    doc.build(flow, onFirstPage=_footer, onLaterPages=_footer)
+    return buf.getvalue(), doc.page
 
-    flow.append(Paragraph('Durably Sustainability Claims Risk Scan', STY['title']))
-    # A plain "last updated" date (not the app's release tag): this file is regenerated by hand
-    # only when the methodology content itself changes.
-    flow.append(Paragraph('Methodology summary &mdash; how the scan works &middot; Last updated 4 December 2026', STY['sub']))
-    flow.append(Spacer(1, 5))
-    flow.append(Paragraph(
-        'Legal basis: the EU Empowering Consumers Directive (&ldquo;EmpCo&rdquo;, Directive (EU) 2024/825) '
-        '&bull; the EU Forced Labour Regulation (Regulation (EU) 2024/3015)', STY['tag']))
-    flow.append(Spacer(1, 6))
-    flow.append(HRFlowable(width='100%', thickness=1.2, color=NAVY, spaceBefore=0, spaceAfter=8))
 
-    flow.append(Paragraph(
-        'This scan is a first-pass screening tool. It is not a legal opinion, a certification or an audit. It reads a '
-        'company&rsquo;s public sustainability statements and points out wording that may be too vague, may lack '
-        'supporting evidence, may fall under the EU rules on claims made to consumers, may suggest a stronger guarantee '
-        'about forced labour in the supply chain than the company can show, or may be contradicted by public information '
-        'from other sources.', STY['intro']))
-    flow.append(Spacer(1, 3))
-    flow.append(Paragraph(
-        'Technical terms are explained where they first appear. A list of all abbreviations and terms is given in Section 11.',
-        STY['tagsmall']))
-
-    flow.append(Paragraph('1. What the scan checks', STY['h2']))
-    flow.append(Paragraph(
-        'The scan tests claims against two EU legal frameworks. Wider frameworks for responsible business (last row of '
-        'the table) are used only as a reference to judge whether social claims are supported by evidence. They are not '
-        'scored separately.', STY['body']))
-    flow.append(Spacer(1, 5))
-    lens_rows = [
-        ('Framework', 'How the scan uses it'),
-        (Paragraph('<b>EmpCo</b> (Directive (EU) 2024/825)', STY['td_b']),
-         Paragraph('EmpCo is the short name for the &ldquo;Empowering Consumers for the Green Transition&rdquo; Directive. '
-                   'It is the scan&rsquo;s main framework for green claims. It also covers some social claims: under Article 6(1)(b) '
-                   'of the Unfair Commercial Practices Directive, as amended, claims about environmental or social '
-                   'characteristics (for example wages, safety, human rights, equal treatment, inclusion and diversity) must '
-                   'not be misleading. EU Member States had to put EmpCo into national law by 27 March 2026. The rules apply '
-                   'from 27 September 2026.<br/>The scan pays most attention to: generic environmental claims, '
-                   'climate-neutral or offsetting claims, self-made sustainability labels, broad absolute wording, claims about '
-                   'future environmental performance, comparisons, and legal requirements presented as a sustainability benefit.', STY['td'])),
-        (Paragraph('<b>EU Forced Labour Regulation</b> (Regulation (EU) 2024/3015)', STY['td_b']),
-         Paragraph('The scan&rsquo;s main framework for claims about forced labour and supply chains. The Regulation bans products made '
-                   'with forced labour from the EU market. It is about market access and customs checks, not about advertising claims. '
-                   'Article 1(3) confirms that it creates no new due-diligence duty of its own. The scan uses it to flag wording '
-                   'that suggests products, suppliers or supply chains are free from forced labour, or that traceability, due '
-                   'diligence or import and export controls give more assurance than the company can show. The main ban and '
-                   'enforcement rules apply from 14 December 2027. A few governance rules have applied since 13 December 2024.', STY['td'])),
-        (Paragraph('<b>Unfair Commercial Practices Directive (UCPD)</b>: what counts as an environmental claim', STY['td_b']),
-         Paragraph('Supports the EmpCo check. The scan looks at whether text, images, symbols, labels, brand names or the way '
-                   'something is presented suggest a positive, zero, reduced, comparative or improved effect on the environment.', STY['td'])),
-        (Paragraph('<b>Supporting frameworks</b>: OECD Guidelines, UN Guiding Principles (UNGPs), ILO standards, GRI', STY['td_b']),
-         Paragraph('Reference points for social and forced-labour claims. The scan checks whether a claim explains how the company '
-                   'identifies, prevents and limits harm to people, and how specific, balanced and evidenced the claim is. '
-                   'The full names are given in Section 11.', STY['td'])),
-    ]
-    flow.append(section_table(lens_rows, [W * 0.30, W * 0.70]))
-
-    flow.append(Paragraph('2. Potentially prohibited vs. problematic claims (EmpCo)', STY['h2']))
-    flow.append(Paragraph(
-        'Every green or social claim the scan keeps also receives one of two labels in the report: <b>Potentially '
-        'Prohibited (Annex I)</b> or <b>Problematic (case-by-case)</b>. These labels are a screening indicator, not a legal '
-        'finding.', STY['body']))
-    flow.append(Spacer(1, 5))
-    legal_basis_rows = [
-        ('Label', 'Meaning'),
-        (Paragraph('<b>Potentially Prohibited (Annex I)</b>', ParagraphStyle('lb1', parent=STY['td_b'], textColor=DANGER)),
-         Paragraph('Annex I of the Unfair Commercial Practices Directive (UCPD) is a list of practices that are always unfair. EmpCo '
-                   '(Directive (EU) 2024/825) added new practices to it. A claim gets this label when its wording looks like one of '
-                   'them:<br/>&bull; a sustainability label that is not based on a recognised certification scheme or set up by public authorities;'
-                   '<br/>&bull; a generic environmental claim (such as &ldquo;eco-friendly&rdquo;) that is not clearly specified in the same place '
-                   'and not backed by recognised excellent environmental performance;<br/>&bull; a claim that a specific <b>product</b> is climate '
-                   'neutral, or has a reduced or positive climate impact, because of offsetting;<br/>&bull; a legal requirement presented as a '
-                   'special sustainability feature.<br/>From 27 September 2026, these practices are unfair automatically when the conditions are '
-                   'met. No separate test of the effect on consumers is needed.', STY['td'])),
-        (Paragraph('<b>What the scan can and cannot confirm</b>', STY['td_b']),
-         Paragraph('The scan only recognises the <i>wording pattern</i>. '
-                   'It cannot confirm the legal conditions, such as whether the claim is addressed to consumers (a business-to-consumer, or B2C, '
-                   'practice), whether it is about a product, brand or company, whether the specification is clear and prominent in the same place '
-                   'as the claim (on a website the scan looks for it on the same page, but cannot judge how prominent it is), and whether the company can show recognised excellent environmental performance. A claim such as &ldquo;carbon '
-                   'neutral&rdquo; without a stated scope is treated as a generic claim (point 4a), even when it concerns the whole company. Only '
-                   'wording that names its scope or basis, or is clearly specified in the same place, falls outside this list and is assessed '
-                   'case by case. A company&rsquo;s goal for the future (such as being carbon neutral by 2030, with or without offsetting) is not a '
-                   'product claim under point 4c: it is assessed case by case under Article 6(2)(d).', STY['td'])),
-        (Paragraph('<b>Problematic (case-by-case)</b>', ParagraphStyle('lb2', parent=STY['td_b'], textColor=AMBER)),
-         Paragraph('Not on the Annex I list, so not automatically unfair &mdash; but not automatically acceptable either. The claim can '
-                   'still be judged misleading after an individual assessment under the general UCPD rules (Articles 6 and 7, or Article '
-                   '6(2)(d) for claims about future environmental performance).<br/>Under Article 12(a) and (b) UCPD (a rule that already '
-                   'existed before EmpCo), national courts and authorities can, where appropriate, ask a company to provide evidence that its '
-                   'factual claims are accurate. If the evidence is not provided or is not good enough, they can treat the claims as inaccurate. '
-                   'Companies should therefore be able to support their factual claims. How this works in practice depends on national procedure.'
-                   '<br/>Whether the wording is finally judged misleading depends on the context and the likely effect on consumers. '
-                   'The scan does not decide this.', STY['td'])),
-    ]
-    flow.append(section_table(legal_basis_rows, [W * 0.22, W * 0.78]))
-    flow.append(Spacer(1, 6))
-    flow.append(Paragraph(
-        '<b>Automatic minimum score.</b> When at least one green claim is labelled <b>Potentially Prohibited (Annex I)</b>, the green '
-        'score and the overall score are automatically raised to a minimum, whatever the normal calculation in Section 6 gives. '
-        'The wording match with the fixed Annex I list is an automated indicator, not a confirmed legal finding. It is treated as more '
-        'serious than a case-by-case claim, and averaging it with the other score components would hide that.<br/>'
-        'For material aimed at clients or consumers, the minimum is 75/100 (the Very high band), because EmpCo and the UCPD apply most '
-        'directly there. For material that is mainly investor or internal/governance content, the minimum is lower (about 56&ndash;68/100, '
-        'usually the High band), because the rules reach that material only indirectly.<br/>'
-        'The full minimum applies when two or more claims match, or when one claim is worded as a present-tense statement. When the only '
-        'match is a single wording that is an <b>ambition</b> (for example &ldquo;our ambition is to offer sustainable solutions&rdquo;), '
-        'the minimum is 50/100 (the High band) instead. A claim taken from a document of a parent or group company does not trigger the '
-        'minimum at all, because that is not advertising by the scanned company.<br/>'
-        'The rule can only raise a score. If the normal calculation already reaches the minimum, nothing changes. Social claims have no '
-        'fixed Annex I list (they are assessed case by case, using the Forced Labour Regulation framework in Section 1), so this rule '
-        'never raises the social score.', STY['body']))
-
-    flow.append(Paragraph('3. What the scan keeps as a claim', STY['h2']))
-    flow.append(Paragraph(
-        'The scan does not simply search for keywords. A word is kept (&ldquo;retained&rdquo;) only when the text around it seems to '
-        'make, suggest or visually imply a claim about environmental or social performance. Neutral mentions such as <i>working with '
-        'suppliers</i> or <i>backing local suppliers</i> are not kept, unless they also suggest assurance, compliance, certification, '
-        'traceability, audits, due diligence or full supply-chain coverage. The scan follows relevant links on the website. When a PDF '
-        'report (for example an annual or sustainability report) is linked directly from the company&rsquo;s own site, the scan reads it '
-        'as well as the web pages.', STY['body']))
-    flow.append(Spacer(1, 4))
-    flow.append(Paragraph(
-        '<b>Choosing the website.</b> If you enter a company name instead of a web address, the scan looks for the official website and '
-        'asks you to confirm it whenever it is not certain which one is meant. If the web address does not exist, the error message may '
-        'suggest the address of a company with a similar name (&ldquo;Did you mean&hellip;?&rdquo;); the suggestion is never scanned '
-        'automatically. <b>Language.</b> The scan reads the language version that the website returns to it and also the entry page of '
-        'the other languages the site announces (for example Dutch next to French), but it does not read every page in every language, '
-        'so scan a specific language page separately if you need full coverage. <b>Pages that are read.</b> Besides pages whose address '
-        'mentions sustainability, the scan reads About, Values, Mission and Ambition pages, where labels and certifications are often '
-        'described. A page that does not exist (HTTP 404) is never read through a fallback method. On a very slow website the scan '
-        'retries the homepage once with a longer limit and tries only the links the homepage really contains. <b>Where a claim was found.</b> '
-        'Every claim is shown with the page or document it comes from and, for a PDF, the page number (for example &ldquo;p. 12&rdquo;), so it can be '
-        'found quickly in the original. A claim that cannot be traced to one page with certainty is shown without a page number. Web pages have no page numbers. <b>Uploaded documents.</b> A document is analysed in full up to about 1,000,000 '
-        'characters (roughly 400 pages). Large PDFs are read in your own browser, and only their text is sent. Anything beyond the limit is '
-        'reported as not analysed. <b>Documents of a parent or other company.</b> A document hosted outside the company&rsquo;s own website that names the '
-        'scanned company only once or twice (for example the human-rights policy of its parent group) is analysed, but it is labelled as a '
-        'group document with the name of its issuer, because it describes the group&rsquo;s policy. A document that does not name the '
-        'scanned company at all is not analysed as its own communication and is listed in the coverage register as excluded. In the '
-        'score, claims taken from a group document count at 60% of their weight, and only every other one is counted in the number of '
-        'claims. When the scan reads several language versions of a site, the same statement in three languages counts once: only the '
-        'language with the most findings is counted in the score, although every finding is still shown.', STY['body']))
-    flow.append(Spacer(1, 5))
-    signal_rows = [
-        ('Type of claim kept', 'Examples', 'Why it matters'),
-        (Paragraph('Generic environmental claims', STY['td_b']),
-         Paragraph('eco-friendly, green choice, sustainable product, conscious collection, planet friendly', STY['td']),
-         Paragraph('Can fall under EmpCo when the claim is not clearly explained and supported in the same place.', STY['td'])),
-        (Paragraph('Climate and offsetting claims', STY['td_b']),
-         Paragraph('carbon neutral, climate neutral, carbon compensated, net zero product, reduced climate impact', STY['td']),
-         Paragraph('Product claims of neutral or reduced impact that rely on offsetting are a top EmpCo risk.', STY['td'])),
-        (Paragraph('Labels, badges, icons', STY['td_b']),
-         Paragraph('eco label, green badge, certified sustainable, leaf/planet/recycled icons used as trust marks', STY['td']),
-         Paragraph('A sustainability label that is not based on a recognised certification scheme or set up by public authorities can mislead.', STY['td'])),
-        (Paragraph('Supplier / sourcing assurance', STY['td_b']),
-         Paragraph('responsible sourcing, ethical sourcing, audited suppliers, traceable supply chain, all suppliers comply', STY['td']),
-         Paragraph('May suggest control over the supply chain, audit quality or compliance. This must be backed by evidence on scope, coverage, method and follow-up.', STY['td'])),
-        (Paragraph('Forced-labour assurance', STY['td_b']),
-         Paragraph('forced-labour free, modern-slavery free, no forced labour, product traceability', STY['td']),
-         Paragraph('Companies must be able to support such claims already under the general UCPD rules. Evidence on traceability, risk assessment, prevention and remediation may also matter for enforcement of Regulation (EU) 2024/3015, which does not itself create a separate due-diligence duty (Article 1(3)).', STY['td'])),
-        (Paragraph('Aspirational / future social-performance wording', STY['td_b']),
-         Paragraph('working towards a foundation for living wages, wish to build a world where human rights are respected, our ambition is...', STY['td']),
-         Paragraph('Vague promises about wages, human rights or working conditions, with no starting point, timeline or achieved result. This is treated as a sign of possible &ldquo;social washing&rdquo; (presenting a company as more socially responsible than it is) on that basis alone. It is not treated as proof of how common this pattern is in any sector.', STY['td'])),
-        (Paragraph('Future goals with a year', STY['td_b']),
-         Paragraph('we will cut our carbon footprint in half by 2032, tegen 2028 is elke verpakking plasticvrij, d&rsquo;ici 2030 nos magasins fonctionneront &agrave; l&rsquo;&eacute;nergie renouvelable', STY['td']),
-         Paragraph('A promise about future environmental performance needs a detailed, realistic and independently verified plan (Article 6(2)(d) UCPD). The scan reads a sentence as a future claim when it names a year (2027 or later, or 2026 with a future verb), an environmental topic and the company itself as the subject. A legal obligation (<i>the EU requires&hellip;</i>), a result already achieved and reported, a target validated by a third party and a target stated as a percentage against a named baseline are left out. A target is not also shown as an achieved result.', STY['td'])),
-        (Paragraph('&ldquo;100 %&rdquo; and absolute wording', STY['td_b']),
-         Paragraph('100 % biodegradable, 100% recycleerbaar, 100 % naturelle, 100&nbsp;% compostables', STY['td']),
-         Paragraph('Written with or without a space, in every gender, number and language. &ldquo;100% cotton&rdquo;, &ldquo;100% online&rdquo; and &ldquo;100% waterproof&rdquo; are not environmental claims and are left alone.', STY['td'])),
-        (Paragraph('Comparisons and own labels', STY['td_b']),
-         Paragraph('greener than the leading brand, duurzamer dan elk ander merk, plus durables que, our Eco Promise logo, ons Groen Garantie-keurmerk, notre sceau Plan&egrave;te Verte', STY['td']),
-         Paragraph('A comparison needs a method and the products compared (Article 7(7) UCPD). A label the company made itself, with a brand-like name, is a sustainability label not based on a certification scheme (Annex I, point 2a). A public scheme such as the EU Ecolabel or Fairtrade, and a plain logo that only happens to be green, are left alone.', STY['td'])),
-    ]
-    flow.append(section_table(signal_rows, [W * 0.24, W * 0.36, W * 0.40]))
-
-    flow.append(Paragraph('4. Avoiding false alarms on social and forced-labour claims', STY['h2']))
-    flow.append(Paragraph(
-        'Words such as <i>supplier</i>, <i>audit</i>, <i>human rights</i> or <i>compliant</i> appear all the time in ordinary '
-        'business writing that is not a sustainability claim. Flagging every occurrence would bury the real risks in noise. A social '
-        'or forced-labour match is therefore kept only if it passes all the checks below. If it fails any check, it is dropped without '
-        'notice: it does not appear in the report and has no effect on the score.', STY['body']))
-    flow.append(Spacer(1, 5))
-    fp_rows = [
-        ('Check', 'What it filters out'),
-        (Paragraph('Minimum context length', STY['td_b']),
-         Paragraph('A match with fewer than about 35 characters of surrounding text is dropped, because there is too little context to '
-                   'judge whether it is a claim.', STY['td'])),
-        (Paragraph('Neutral supplier references', STY['td_b']),
-         Paragraph('Ordinary mentions such as <i>supporting local suppliers</i>, <i>our suppliers include&hellip;</i> or <i>become a '
-                   'supplier</i> are not kept on their own. They count only if the same passage also contains a real assurance or '
-                   'control term: audited, certified, traceable, forced labour, human rights or due diligence.', STY['td'])),
-        (Paragraph('Requests vs. completed assurance', STY['td_b']),
-         Paragraph('Wording that <i>asks</i> suppliers to do something (<i>we ask all our suppliers to sign our code</i>) is a '
-                   'governance step, not a compliance claim. It is flagged only if the same passage also shows that it has happened, '
-                   'for example a stated compliance rate, &ldquo;have signed&rdquo; or &ldquo;audited&rdquo;. A mention of &ldquo;all '
-                   'suppliers&rdquo; alone is not treated as a claim of assurance.', STY['td'])),
-        (Paragraph('Future commitments checked for real evidence', STY['td_b']),
-         Paragraph('A forward-looking statement about wages, human rights or working conditions (<i>we are working towards&hellip;</i>, '
-                   '<i>our ambition is&hellip;</i>) is flagged only when the same or the next sentence, or the rest of the <b>same page</b>, gives '
-                   '<b>no</b> concrete evidence of a process, such as due diligence, a complaints mechanism, a social audit programme or '
-                   'tracking, and does not point to a full policy or report. A commitment backed by real process detail is treated as a '
-                   'supported policy statement, not as empty ambition. Text that sounds like evidence but is about an unrelated topic (for '
-                   'example a sentence on a financial audit after a human-rights commitment) does not count, and neither does evidence '
-                   'that only appears on a different page.', STY['td'])),
-        (Paragraph('Extra support per topic', STY['td_b']),
-         Paragraph('Wording on forced labour, human rights, workplace safety and diversity/inclusion each needs an extra strong phrase '
-                   'in the same passage (for example <i>traceability</i> next to a forced-labour reference, or <i>living wage</i> or '
-                   '<i>worker rights</i> next to a human-rights reference). The trigger word alone is never enough.', STY['td'])),
-        (Paragraph('Everyday assurance sentences', STY['td_b']),
-         Paragraph('Besides the fixed phrases, the scan also picks up ordinary assurance sentences in English, Dutch and French, such as '
-                   '<i>we do not tolerate child labour</i>, <i>safety is our top priority</i>, <i>we champion diversity and inclusion</i>, '
-                   '<i>all our workers are free to join a trade union</i>, <i>we never use forced labour</i>, <i>nobody in our supply chain is forced to work</i>, '
-                   '<i>we pay our staff a fair salary</i>, <i>our partners are carefully selected</i>, <i>we invest in training and development</i> or <i>we support the '
-                   'local communities</i>. A sentence is read as an assurance when it names a social topic, has the form of a promise and speaks for the company '
-                   '(<i>we</i>, <i>our</i>) or for everyone in its chain. A risk (<i>child labour is a known risk</i>), a hedge (<i>we are not aware of&hellip;</i>), '
-                   'a description of a document (<i>our policy covers&hellip;</i>) and a job ad are not assurances. Such a sentence is reported <b>only if no evidence is given on the same page</b>: in or next to the sentence '
-                   'any figure, audit, verification, certificate, named standard, report, link, grievance channel or collective agreement; '
-                   'elsewhere on the page evidence that concerns the same subject (audits, a named standard, a grievance channel, a collective '
-                   'agreement, human-rights due diligence, safety rates, independent verification). A sentence that points to another page for '
-                   'more explanation (<i>see our report</i>, <i>lees meer in ons beleid</i>, <i>pour plus de d&eacute;tails, consultez&hellip;</i>) '
-                   'is not reported either. Evidence that only exists on a different page does not count. Vacancy texts, questions and sentences '
-                   'addressed to &ldquo;you&rdquo; are skipped. These findings are rated Medium and weigh less than the fixed phrases.', STY['td'])),
-        (Paragraph('Same page, same medium', STY['td_b']),
-         Paragraph('EmpCo asks whether a generic environmental claim is specified &ldquo;in clear and prominent terms on the <b>same medium</b>&rdquo; '
-                   '(the same advertisement, the packaging or the online selling interface; the Commission adds: next to, or as part of, the '
-                   'claim). For a website that medium is the page. A specification, a certification scheme or social evidence found elsewhere '
-                   'on the same page is therefore taken into account for green and social claims alike, and the report says so. A pointer to '
-                   '<b>another page</b> is not accepted as the specification of a generic environmental claim, but it is accepted for the plan '
-                   'and the expert findings behind a future-performance claim and for social claims, which fall under the general UCPD rules.', STY['td'])),
-        (Paragraph('Evidence must belong to this claim', STY['td_b']),
-         Paragraph('Evidence on the same page only counts when it can back up <b>this</b> claim. The scan ignores a figure, audit or '
-                   'certificate that is <b>negated</b> (<i>audits are not available</i>), that is a <b>discount</b> (<i>save 20%</i>), that '
-                   'belongs to <b>another company, brand or product</b>, or that concerns <b>another subject</b> or <b>another product or material chain</b> (an audit of coffee suppliers is no evidence for a claim about the cotton chain), a <b>bare assertion</b> such as <i>all our suppliers are fully audited</i> (that is itself a claim, not proof), or a <b>percentage that says nothing about people or sites</b> (<i>100% sustainable</i>) (accident rates do not support '
-                   'a child-labour claim; a statement about the vehicle fleet does not specify a claim about packaging). Where a page has no '
-                   'real page structure (a long uploaded document) only the surroundings of the claim count as &ldquo;the same page&rdquo;. '
-                   'A pointer to a report or policy only counts when it is a sustainability document, not a returns or privacy policy. The scan '
-                   'cannot judge whether a linked plan or report really meets the legal requirements; a person has to check that.', STY['td'])),
-        (Paragraph('Not a claim about the company', STY['td_b']),
-         Paragraph('Some sentences only look like a claim, and the scan skips them: consumer advice (<i>6 tips for choosing eco-friendly devices</i>), '
-                   'the definition of sustainability as a balance of <i>economic, ecological and social</i> factors, an expectation (<i>customers expect '
-                   'our products to become more sustainable</i>), a job title (<i>Group Responsible Sourcing Specialist</i>), <i>Zero Harm to '
-                   'biodiversity</i> (an environmental slogan, not workplace safety), cyber security, and a statement about the law (<i>the EU requires '
-                   'recyclable packaging by 2030</i>).', STY['td'])),
-        (Paragraph('Company, market, customers', STY['td_b']),
-         Paragraph('A domain with only part of a company name is confirmed with you first. Own impact pages are read before news and services; a chosen market or language '
-                   'leaves out other versions. Only English, Dutch and French are assessed. <i>Sustainable finance</i> is not a claim; wording about the reader or society, and an '
-                   'instruction in a policy, are listed <i>to verify</i> and not scored; business-only companies get no automatic Annex I rating.', STY['td'])),
-        (Paragraph('Social claims: what is not a claim', STY['td_b']),
-         Paragraph('A social finding must be a real sentence about the company&rsquo;s own people or supply chain: no headings, menus, link titles, table rows, '
-                   'truncated sentences, bot-block, privacy, cookie or terms pages, or encyclopedia and review sites. <b>Safety</b> counts only in a workplace context. '
-                   '<i>Committed to</i>, <i>community</i>, <i>dignity</i> or <i>union</i> need a social topic in the same sentence; <i>biodiversity</i>, the <i>European '
-                   'Union</i>, framework memberships, environmental sentences and requirements for suppliers are not social claims. Repeats, also in another language, '
-                   'are reported once. Absolute wording scores higher, hedged or evidenced wording lower.', STY['td'])),
-        (Paragraph('Same page under another address', STY['td_b']),
-         Paragraph('A page that is reachable under two addresses (for example with a tracking parameter such as <i>?zone=footer</i>) is read once. '
-                   'Its text is not counted twice and does not use up part of the page allowance.', STY['td'])),
-        (Paragraph('No claim kept = no inflated score', STY['td_b']),
-         Paragraph('If nothing passes these checks, the social score says &ldquo;No material problematic social claim retained&rdquo; '
-                   'instead of assuming a risk level.', STY['td'])),
-    ]
-    flow.append(section_table(fp_rows, [W * 0.26, W * 0.74]))
-    flow.append(Spacer(1, 5))
-    flow.append(Paragraph(
-        'These checks are deliberately cautious and are applied before scoring. They reduce noise but are not exhaustive: social or '
-        'forced-labour wording that is misleading but phrased in an unusual way may be missed. An absence of social claims in the '
-        'results is therefore not proof that a company&rsquo;s communication is free of social-washing risk. It only means that no '
-        'wording matched the scan&rsquo;s criteria.', STY['body']))
-
-    flow.append(Spacer(1, 5))
-    flow.append(Paragraph(
-        '<b>AI reading (when switched on).</b> On website scans an AI model (Claude, by Anthropic) also reads the public page '
-        'text, next to the fixed rules; uploaded documents are never sent. A passage found this way must quote the page literally '
-        'and pass the same filters and legal assessment as a rule finding. A clear claim without backing joins the findings and '
-        'counts in the score. A general intention or policy, or a claim with possible proof close by, is listed <i>to verify</i> '
-        'and does not count. An AI reading can differ slightly from one scan to the next, so a score can differ too.',
-        STY['body']))
-
-    flow.append(Paragraph('5. What the report shows for each claim', STY['h2']))
-    flow.append(Spacer(1, 3))
-    field_rows = [
-        ('Field in the report', 'Meaning'),
-        (Paragraph('Source', STY['td_b']), Paragraph('The web page, uploaded document or linked page where the wording was found.', STY['td'])),
-        (Paragraph('Exact wording', STY['td_b']), Paragraph('A short passage around the claim, normally one sentence. The scan avoids mixing long paragraphs with isolated words.', STY['td'])),
-        (Paragraph('Trigger phrase(s)', STY['td_b']), Paragraph('The specific words that made the passage relevant, for example carbon neutral, eco-friendly, responsible sourcing or forced-labour free.', STY['td'])),
-        (Paragraph('Why it matters', STY['td_b']), Paragraph('A short explanation of the risk under EmpCo, the Forced Labour Regulation or the need for evidence.', STY['td'])),
-        (Paragraph('Suggested improvement', STY['td_b']), Paragraph('A practical tip for rewriting the claim: state the scope, evidence, method, time period, conditions and limits.', STY['td'])),
-        (Paragraph('Reusable wording', STY['td_b']), Paragraph('A fill-in sentence in plain language that fits the topic and type of the claim (for example supplier cooperation, energy, water, a label or a comparison). Every [bracket] shows what the company still has to fill in with its own facts. Nothing in a bracket is assumed to be true, and the sentence must be checked before it is used. The sentence is written to meet the EmpCo rules: a generic wording is replaced by one specific fact; a climate-neutrality claim based on offsetting is not repeated and funded projects are shown as a separate contribution; a future goal comes with interim targets, a published plan and an independent third-party expert who publishes the findings; a label names its certification scheme. A short note below the sentence says which rule it follows and what must be true before it is used. A broad claim about a product, range or collection keeps that subject. The sentence, the fictional example and the note are written in the language of the claim: English, Dutch or French (other languages get English).', STY['td'])),
-        (Paragraph('Fictional example', STY['td_b']), Paragraph('The same sentence completed for an invented company in the same sector as the scanned company, only to show what a good answer looks like, in the wording of the type of claim and of the sector. It is not about the scanned company and is not a finding. Where one group of claims contains wording on different topics, each wording gets its own reusable sentence.', STY['td'])),
-    ]
-    flow.append(section_table(field_rows, [W * 0.28, W * 0.72]))
-
-    flow.append(Paragraph('6. How the score is calculated', STY['h2']))
-    flow.append(Paragraph(
-        'The scan gives three scores: a <b>Green score</b>, a <b>Social score</b> and a <b>Global score</b> (the overall result). They are '
-        '<b>risk scores, not performance scores</b>. A higher score means a higher exposure to claim risk, or a stronger need for a '
-        'legal, communication or evidence review. It does not say how sustainable a company is.', STY['body']))
-    flow.append(Spacer(1, 5))
-    driver_rows = [
-        ('Component', 'Weight', 'What raises the score'),
-        (Paragraph('Claim wording severity', STY['td_b']), Paragraph('50% (main factor)', STY['td']),
-         Paragraph('Wording that matches EmpCo&rsquo;s fixed list of unfair practices (generic claims, offsetting, labels, absolute wording), '
-                   'wording that promises supplier or forced-labour assurance, and several claim signals found together.', STY['td'])),
-        (Paragraph('Evidence gaps', STY['td_b']), Paragraph('22%', STY['td']),
-         Paragraph('Little visible support for the claim: missing scope, method, dates, verification, supplier coverage or follow-up on problems.', STY['td'])),
-        (Paragraph('Negative outside context', STY['td_b']), Paragraph('20%', STY['td']),
-         Paragraph('Relevant criticism, allegations, enforcement, lawsuits, concerns from non-governmental organisations (NGOs), unions or regulators, or negative press linked to the same claim area.', STY['td'])),
-        (Paragraph('Sector and channel', STY['td_b']), Paragraph('8% (adjustment)', STY['td']),
-         Paragraph('Communication aimed at consumers, high-risk supply chains, or sectors where green and social claims face more scrutiny, such as fashion, food, retail, energy, chemicals and logistics. The sector comes from the official activity code when a company number is known, otherwise from how the company describes its own business. Words that only appear inside sustainability claims (for example &ldquo;chemical-free&rdquo; or &ldquo;renewable energy&rdquo;) are not used to decide the sector.', STY['td'])),
-    ]
-    flow.append(section_table(driver_rows, [W * 0.26, W * 0.20, W * 0.54]))
-    flow.append(Spacer(1, 6))
-    flow.append(Paragraph(
-        'The calculation is <b>deliberately cautious</b>. A single isolated wording signal normally leads to a limited or medium concern. '
-        'High or very high scores need a stronger combination of serious wording, evidence gaps, legal relevance and/or negative outside '
-        'signals that were kept.', STY['body']))
-    flow.append(Spacer(1, 4))
-    flow.append(Paragraph(
-        '<b>How the pieces are combined.</b> The Green and Social scores are each calculated from the four components above. The weighted '
-        'result is then multiplied by an <b>audience factor</b>: 1.0 for material aimed at clients or consumers, 0.9 for a mixed set of '
-        'sources (for example a press centre with policy documents) and 0.75 for mainly investor or internal content, because EmpCo and '
-        'the UCPD apply most directly to consumer communication. The result is also <b>capped</b> according to how many claims were kept, so '
-        'that one or two claims cannot reach the top band on their own without outside context or an Annex I wording match. The Global score '
-        'lies between the two dimension scores, close to the higher one, and is never higher than the higher of the two. This also means '
-        'that the same wording can score differently depending on which pages are scanned (for example a consumer website versus a press '
-        'centre).', STY['body']))
-    flow.append(Spacer(1, 6))
-    band_rows = [
-        ('Score band', 'What it means'),
-        (Paragraph('0 &ndash; 24  Low', ParagraphStyle('bl', parent=STY['td_b'], textColor=GREEN)),
-         Paragraph('No material problematic claim kept, or only limited wording risk.', STY['td'])),
-        (Paragraph('25 &ndash; 49  Medium', ParagraphStyle('bm', parent=STY['td_b'], textColor=AMBER)),
-         Paragraph('Some claim signals, wording risks or evidence gaps worth reviewing.', STY['td'])),
-        (Paragraph('50 &ndash; 74  High', ParagraphStyle('bh', parent=STY['td_b'], textColor=DANGER)),
-         Paragraph('Strong wording risk, evidence gaps and/or negative outside signals. Review these first.', STY['td'])),
-        (Paragraph('75 &ndash; 100  Very high', ParagraphStyle('bv', parent=STY['td_b'], textColor=colors.HexColor('#7a1e1e'))),
-         Paragraph('Reached either by several serious claim signals together with strong outside or legal context, or automatically for '
-                   'client- or consumer-facing material when a green claim is labelled Potentially Prohibited (Annex I) &mdash; see '
-                   'Section 2. For material that is mainly investor or internal/governance content, the automatic minimum is lower and '
-                   'usually lands in the High band.', STY['td'])),
-    ]
-    flow.append(section_table(band_rows, [W * 0.28, W * 0.72]))
-
-    flow.append(Paragraph('7. Signals from outside sources', STY['h2']))
-    flow.append(Paragraph(
-        'Besides the company&rsquo;s own website, the scan looks for public reports by other parties, such as news media, NGOs, '
-        'regulators and unions. Each result gets one of the statuses below.', STY['body']))
-    flow.append(Spacer(1, 3))
-    ext_rows = [
-        ('Status', 'Meaning and effect on the score'),
-        (Paragraph('Candidate', STY['td_b']), Paragraph('Found automatically, but it did not pass all checks on company match, independence, negative content and relevance. Not shown as a signal and no effect on the score.', STY['td'])),
-        (Paragraph('Retained', STY['td_b']), Paragraph('Passed the automatic checks: it is about this company, comes from an outside source, is negative, and relates to green or social claims. It may influence the context assessment, but a person must check it before it is used outside the company.', STY['td'])),
-        (Paragraph('Verified', STY['td_b']), Paragraph('Checked by a person for the type of source, the link to the company, the date and the relevance to the claim. This is the strongest status in the scan results.', STY['td'])),
-        (Paragraph('Excluded', STY['td_b']), Paragraph('Company-owned sources, positive or neutral news, articles mainly about competitors, duplicates, or results with too little evidence of a link to the company or the claim. No effect on the score.', STY['td'])),
-    ]
-    flow.append(section_table(ext_rows, [W * 0.22, W * 0.78]))
-    flow.append(Spacer(1, 3))
-    flow.append(Paragraph(
-        'Search engines do not return exactly the same list every time. To keep two scans of the same company comparable, the answer to each '
-        'search is remembered for 24 hours, so a repeat scan within that time reads the same outside sources. A search that failed or found '
-        'nothing is not remembered. A scan only treats a search provider as unavailable after two failed requests in a row. Signals that '
-        'were retained in an earlier scan of the same company are kept for 180 days and added to later scans, after passing the same '
-        'checks again; the report marks them as found in an earlier scan. Each scan also searches the Business &amp; Human Rights Resource '
-        'Centre separately, because that site keeps case profiles per company.', STY['body']))
-
-    flow.append(CondPageBreak(60 * mm))
-    flow.append(Paragraph('8. Coverage, confidence and source status', STY['h2']))
-    flow.append(Paragraph('Every page and document the scan reads gets one of the statuses below.', STY['body']))
-    flow.append(Spacer(1, 3))
-    coverage_rows = [
-        ('Source status', 'Meaning'),
-        (Paragraph('Retrieved and analysed', STY['td_b']), Paragraph('Usable text from the source was included in the analysis (shown as &ldquo;Reviewed&rdquo; on the results page).', STY['td'])),
-        (Paragraph('Retrieved and partially analysed', STY['td_b']), Paragraph('Only part of the text from the source was included in the analysis (&ldquo;Partly reviewed&rdquo;).', STY['td'])),
-        (Paragraph('Limited text extracted', STY['td_b']), Paragraph('The page or document gave too little usable text for a full assessment, for example because it builds its content with scripts the scan cannot read, or because the text could not be extracted.', STY['td'])),
-        (Paragraph('Retrieved but not analysed', STY['td_b']), Paragraph('The source was fetched, but it was not analysed because the scan reached its limit on how much text it can process.', STY['td'])),
-        (Paragraph('Failed / skipped', STY['td_b']), Paragraph('The source could not be opened, was a duplicate, had low relevance, or fell outside the number of pages the scan reads. A page that does not exist (HTTP 404) is listed here and is not retried through a fallback text-extraction method. It does not support any finding.', STY['td'])),
-        (Paragraph('Excluded as outdated', STY['td_b']), Paragraph('The source was retrieved, but it is dated before the screening cut-off (see below) for a company&rsquo;s own communication, so it was not analysed.', STY['td'])),
-    ]
-    flow.append(section_table(coverage_rows, [W * 0.31, W * 0.69]))
-    flow.append(Spacer(1, 5))
-    flow.append(Paragraph(
-        '<b>Confidence</b> shows how much of the company&rsquo;s communication the scan could read. It reflects the coverage of sources, the '
-        'quality of the text extraction, access failures, the use of fallback methods, whether claims were found, and whether an external '
-        'search was done. It is reported separately from claim risk. A low risk score combined with limited coverage must never be read as '
-        'proof that risky claims are absent. When about 40% or more of the pages could not be read (or could only be read through a fallback text-extraction method) and no claim was kept from the rest, '
-        'the scan shows <b>Inconclusive</b> instead of a score, because the numbers would then only reflect a fixed starting value and say '
-        'nothing about the company.', STY['body']))
-    flow.append(Spacer(1, 6))
-    flow.append(Paragraph(
-        '<b>Screening cut-off for the company&rsquo;s own communication.</b> A page or document from the company&rsquo;s own website is left '
-        'out of the analysis when it is clearly dated before 1 January 2025. &ldquo;Clearly dated&rdquo; means a year next to a word such as '
-        'report, annual or sustainability in the web address or in the heading of a page or the first page of a PDF, or a statement such '
-        'as &ldquo;last updated May 2020&rdquo; at the start or end of the text. A link on a page to &ldquo;our 2023 report&rdquo; does '
-        'not make that page itself old. Sustainability communication changes quickly, so an '
-        'older report no longer reflects the company&rsquo;s current claims. The cut-off applies only to the company&rsquo;s own pages and '
-        'documents. It never removes outside signals (news, NGO, regulator or union coverage, Section 7), which are independent reporting. '
-        'A signal that is six or more years old, or that reports a closed, settled or withdrawn case, stays in the report but counts only '
-        'as background in the score, and the report says so. A signal without a date is labelled &ldquo;age not verified&rdquo;.', STY['body']))
-
-    flow.append(Paragraph('9. Score example', STY['h2']))
-    example_rows = [
-        ('Illustrative input', 'Effect on the score'),
-        (Paragraph('Generic environmental claim aimed at consumers', STY['td_b']), Paragraph('Raises claim wording severity. The exact effect depends on the pattern found and the channel.', STY['td'])),
-        (Paragraph('Missing scope, method and verification', STY['td_b']), Paragraph('Raises the evidence-gap risk.', STY['td'])),
-        (Paragraph('Regulator investigation in the same claim area', STY['td_b']), Paragraph('Raises the outside-context risk. Several articles about the same incident count as one incident.', STY['td'])),
-        (Paragraph('Sensitive sector and consumer channel', STY['td_b']), Paragraph('Applies a limited sector and channel adjustment.', STY['td'])),
-        (Paragraph('Result', STY['td_b']), Paragraph('The weighted components are capped at 100 and mapped to the published Low / Medium / High / Very high bands. The example is illustrative, not a fixed list of points for every claim.', STY['td'])),
-    ]
-    flow.append(section_table(example_rows, [W * .38, W * .62]))
-    flow.append(Spacer(1, 5))
-    flow.append(Paragraph(
-        '<b>Worked example</b> (fictional, for illustration only): a claim scores 65/100 on wording severity, 70/100 on evidence gaps, '
-        '30/100 on outside context and 40/100 on the sector and channel adjustment. With the weights from Section 6: '
-        '65&times;50% + 70&times;22% + 30&times;20% + 40&times;8% = 32.5 + 15.4 + 6.0 + 3.2 = 57.1, rounded to <b>57/100</b> (High band). '
-        'This shows how the four components combine. It does not disclose the full internal point schedule, which varies by claim type, '
-        'channel and the evidence found. If this consumer-facing claim were also labelled Potentially Prohibited (Annex I), the automatic '
-        'minimum from Section 2 would apply instead, and the score would be at least 75/100, whatever this calculation gives. For material '
-        'that is mainly investor or internal/governance content, that minimum is lower (see Section 2).', STY['body']))
-
-    flow.append(Paragraph('10. Limits of the scan', STY['h2']))
-    flow.append(Paragraph(
-        'The scan is a structured screening and prioritisation tool. It does not decide whether greenwashing or social washing legally '
-        'took place. A final assessment needs a person to review the complete communication, the applicable law, the product context, the '
-        'evidence files, the claim approval process, the language versions and the enforcement practice in the relevant country.', STY['body']))
-    flow.append(Spacer(1, 5))
-    flow.append(Paragraph(
-        'If a website blocks automated access, or gives unusually little text on most pages checked, the report carries a clear '
-        'data-reliability warning. Under those conditions a low score may reflect limited access to the site&rsquo;s content rather than a '
-        'real absence of risky claims, and should be treated with caution. If a website answers slowly, the scan retries a page once with '
-        'a longer waiting time and reduces the number of parallel requests. Pages that still do not answer count as failed, so a very '
-        'slow site can end up with a limited or inconclusive result.', STY['body']))
-    flow.append(Spacer(1, 5))
-    flow.append(Paragraph(
-        'The scan reads the home page and up to 10 further pages of the same website per run (up to 24 attempts, within about 35 seconds), '
-        'chosen from the site&rsquo;s own menu, its sitemap, its language versions and a short list of common sustainability paths. A large '
-        'website is therefore sampled, not read completely, and the report lists which pages were read. Pages that only exist after scripts '
-        'run, pages behind a login and images are not analysed. The scan recognises wording patterns in Dutch, French and English; a claim '
-        'in everyday wording that no pattern covers can still be missed, and a sentence that only looks like a claim can still be reported. '
-        'Both are why a person has to check every result.', STY['body']))
-    flow.append(Spacer(1, 5))
-    flow.append(Paragraph(
-        'The tool is most useful before a publication, campaign, website or packaging change, or the reuse of a supplier claim.', STY['body']))
-
-    flow.append(Paragraph('11. Abbreviations and terms explained', STY['h2']))
-    gloss_rows = [
-        ('Term', 'Meaning'),
-        (Paragraph('Annex I', STY['td_b']), Paragraph('The list attached to the UCPD of commercial practices that are unfair in all circumstances (sometimes called the &ldquo;blacklist&rdquo;). EmpCo added new practices to it.', STY['td'])),
-        (Paragraph('B2C', STY['td_b']), Paragraph('Business-to-consumer: a company that communicates or sells to consumers.', STY['td'])),
-        (Paragraph('Directive / Regulation', STY['td_b']), Paragraph('Types of EU law. A directive must be put into national law by each Member State. A regulation applies directly in all Member States.', STY['td'])),
-        (Paragraph('Due diligence', STY['td_b']), Paragraph('The process a company follows to identify, prevent and deal with risks, here mainly risks to people in its supply chain.', STY['td'])),
-        (Paragraph('EmpCo', STY['td_b']), Paragraph('Short name for Directive (EU) 2024/825, the &ldquo;Empowering Consumers for the Green Transition&rdquo; Directive.', STY['td'])),
-        (Paragraph('EU', STY['td_b']), Paragraph('European Union.', STY['td'])),
-        (Paragraph('Greenwashing / social washing', STY['td_b']), Paragraph('Presenting a company or product as more environmentally friendly (greenwashing) or more socially responsible (social washing) than it really is.', STY['td'])),
-        (Paragraph('GRI', STY['td_b']), Paragraph('Global Reporting Initiative: a widely used set of standards for sustainability reporting.', STY['td'])),
-        (Paragraph('ILO', STY['td_b']), Paragraph('International Labour Organization: the United Nations agency that sets international labour standards.', STY['td'])),
-        (Paragraph('NGO', STY['td_b']), Paragraph('Non-governmental organisation, for example an environmental or human-rights organisation.', STY['td'])),
-        (Paragraph('OECD', STY['td_b']), Paragraph('Organisation for Economic Co-operation and Development. Its Guidelines for Multinational Enterprises describe what is expected from responsible business conduct.', STY['td'])),
-        (Paragraph('Offsetting', STY['td_b']), Paragraph('Compensating for greenhouse gas emissions by paying for emission reductions or removals elsewhere.', STY['td'])),
-        (Paragraph('Retained', STY['td_b']), Paragraph('Kept by the scan after its checks. A retained claim appears in the results and can affect the score.', STY['td'])),
-        (Paragraph('Same medium', STY['td_b']), Paragraph('In the same place as the claim, for example on the same web page, label or advert.', STY['td'])),
-        (Paragraph('Traceability', STY['td_b']), Paragraph('Being able to follow a product back through the supply chain to where it was made.', STY['td'])),
-        (Paragraph('UCPD', STY['td_b']), Paragraph('Unfair Commercial Practices Directive (Directive 2005/29/EC): the main EU law against misleading and unfair marketing to consumers.', STY['td'])),
-        (Paragraph('UNGPs', STY['td_b']), Paragraph('United Nations Guiding Principles on Business and Human Rights.', STY['td'])),
-    ]
-    flow.append(section_table(gloss_rows, [W * 0.26, W * 0.74]))
-    flow.append(Spacer(1, 8))
-    flow.append(Paragraph(
-        '&copy; Durably, in collaboration with Novarisq Consulting. Sustainability Claims Risk Scan methodology. Indicative first-pass assessment only; results '
-        'require legal, compliance and subject-matter review before external use.', STY['foot']))
-
-    doc.build(flow, onFirstPage=draw_footer, onLaterPages=draw_footer)
-    return buf.getvalue()
+def build_methodology_pdf():
+    """Built twice, so that the footer can say "Page X of N"."""
+    _, pages = _build_once()
+    return _build_once(pages)[0]
 
 
 if __name__ == '__main__':

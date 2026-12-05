@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_2_review_fixes'
+    assert app.APP_VERSION == 'hostable_v101_3_report_corrections'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -4711,13 +4711,15 @@ def test_full_claim_inventory_table_cross_references_the_numbered_detail_cards()
     ref_lookup = {'generic environmental claim': 1}
     flowables = rp.full_claim_inventory_table(data, ref_lookup=ref_lookup)
     table = flowables[0]
-    row_shown = table._cellvalues[1][1].text
-    row_unrelated = table._cellvalues[2][1].text
+    # v101.3: one heading row per kind of claim, with the card number there, instead of the same words in every row
+    headings = [row[0].text for row in table._cellvalues[1:] if row[1] == '']
+    row_shown = next(h for h in headings if 'Generic environmental claim' in h)
+    row_unrelated = next(h for h in headings if 'Legal requirement' in h)
     assert '(Finding #1 above)' in row_shown
     assert '(Finding #' not in row_unrelated
     # Without ref_lookup, behaviour is unchanged -- no annotation at all.
     flowables_plain = rp.full_claim_inventory_table(data)
-    assert '(Finding #' not in flowables_plain[0]._cellvalues[1][1].text
+    assert '(Finding #' not in flowables_plain[0]._cellvalues[1][0].text
 
 
 def test_claim_excerpt_preserves_a_negation_cut_off_by_a_tight_budget():
@@ -4750,7 +4752,7 @@ def test_full_claim_inventory_table_includes_findings_beyond_top_three_clusters(
     data={'claim_inventory':findings}
     flowables=rp.full_claim_inventory_table(data,max_rows=60)
     table=flowables[0]
-    assert len(table._cellvalues)==1+len(findings)  # header row + one row per finding
+    assert len([row for row in table._cellvalues[1:] if row[1] != ''])==len(findings)  # header and group headings aside, one row per finding
 
 
 def test_dimension_balance_swap_requires_a_materiality_floor():
@@ -5585,7 +5587,13 @@ def test_external_panel_and_review_status_use_plain_language_not_pipeline_jargon
     doc.build([card])
     text = pypdf.PdfReader(_io.BytesIO(buf.getvalue())).pages[0].extract_text()
     assert 'target named in title' not in text.lower(), 'must not surface the raw internal entity-match reasoning string'
-    assert 'Included' in text and 'needs a human check' in text
+    # v101.3: said once above the list, not repeated under every item
+    assert 'needs a human check' not in text and 'About this company' not in text
+    panel = rp.external_panel({'external_signals': [dict(signal, polarity='negative')]}, 6)
+    buf = _io.BytesIO()
+    SimpleDocTemplate(buf, pagesize=rp.A4).build([panel])
+    whole = ' '.join(pypdf.PdfReader(_io.BytesIO(buf.getvalue())).pages[0].extract_text().split())
+    assert 'need a human check' in whole
 
 
 def test_generic_claim_rewrite_example_does_not_name_an_unrelated_attribute():
@@ -5670,7 +5678,7 @@ def test_methodology_section_does_not_share_the_appendix_page_with_the_findings_
     # adjacent "CLAIM AREA"/"EXCERPT"/"SOURCE" header sequence instead.
     for p in pages:
         text=p.extract_text().upper()
-        if 'CLAIM AREA\nEXCERPT\nSOURCE' in text or 'CLAIM AREA EXCERPT SOURCE' in text:
+        if 'PASSAGE AND SOURCE' in text:
             assert 'REVIEWED PAGES AND DOCUMENTS' not in text, 'methodology section must not appear on the same page as the findings table'
     full_text=' '.join(p.extract_text() for p in pages).upper()
     assert 'WHAT WE LOOKED AT' in full_text
@@ -5769,7 +5777,7 @@ def test_article_12_ucpd_described_as_discretionary_not_burden_reversal():
     assert 'Article 12(a) and (b) UCPD' in text and 'where appropriate' in text
     import methodology_pdf, inspect
     src = inspect.getsource(methodology_pdf)
-    assert 'reinforced by EmpCo' not in src and 'burden' not in src.split('Article 12(a)')[1][:900].lower()
+    assert 'reinforced by EmpCo' not in src and 'burden' not in src.lower()
 
 
 def test_annex_i_texts_are_framed_as_wording_matches_and_10a_is_not_environmental_only():
@@ -6948,9 +6956,9 @@ def test_committed_methodology_pdf_is_in_sync_with_the_plain_language_generator(
     doc = fitz.open('methodology.pdf')
     text = ' '.join(' '.join(pg.get_text().split()) for pg in doc)
     assert 'Unfair Commercial Practices Directive (UCPD)' in text
-    assert 'Abbreviations and terms explained' in text
+    assert 'ABBREVIATIONS AND TERMS EXPLAINED' in text
     for term in ('B2C', 'NGO', 'OECD', 'ILO', 'GRI', 'UNGPs'):
-        assert f'{term} ' in text.split('Abbreviations and terms explained')[1], term
+        assert f'{term} ' in text.split('ABBREVIATIONS AND TERMS EXPLAINED')[1], term
 
 
 def test_crawl_retries_a_page_that_timed_out_once_and_clears_the_failure(monkeypatch):
@@ -7147,7 +7155,8 @@ def test_frontend_offers_a_website_menu_for_uncertain_company_names():
     text = Path('frontend.html').read_text(encoding='utf-8')
     assert 'id="resolveMenu"' in text
     assert '/api/resolve/company' in text
-    assert 'chosen_url:c.url' in text
+    assert 'confirmThenScan(name,c.url,companyNumber)' in text          # v101.3: the pick is confirmed first
+    assert 'payload.chosen_url=target' in text
     assert 'None of these' in text and 'Open site' in text
     assert 'if(!res.confident){showResolveMenu(' in text
 
@@ -7473,7 +7482,8 @@ def test_no_attribute_jargon_in_the_user_facing_evidence_and_action_text():
 
 def test_frontend_shows_a_matching_rewrite_for_other_wording_in_the_group():
     html = (Path(__file__).parent / 'frontend.html').read_text(encoding='utf-8')
-    assert 'function otherRewritesHtml(' in html and '${otherRewritesHtml(cluster)}' in html
+    # v101.3: each wording stands directly under the passages it belongs to
+    assert 'function rewriteGroupsHtml(' in html and '${rewriteGroupsHtml(cluster)}' in html and 'otherRewritesHtml' not in html
 
 
 import rewrite_examples as _rx
@@ -7692,31 +7702,37 @@ def _methodology_text():
 
 
 def test_methodology_document_matches_the_scoring_code_and_the_latest_features():
-    """v96.13: the served methodology.pdf is a static file; it must state what the code actually does. Checks the facts
-    that changed or are easy to let drift: weights, audience factors and Annex I minimum, the Inconclusive rule, the
-    reusable wording / fictional example fields, language, website confirmation, large documents and the sector rule."""
+    """v96.13: the served methodology.pdf is a static file; it must state what the code actually does. v101.3: the owner asked for
+    a short, readable document without technical detail, so only the facts a user needs are stated, and they are checked here."""
     t = _methodology_text()
     # weights used by _recalibrated_score (0.50 / 0.22 / 0.20 / 0.08)
-    for w in ('50% (main factor)', '22%', '20%', '8% (adjustment)'):
+    for w in ('50%', '22%', '20%', '8%'):
         assert w in t, w
-    # audience factors and the Annex I minimum (75 * factor) as implemented
-    assert app._v93_audience_factor({'audience': 'Client-facing'}) == 1.0
-    assert app._v93_audience_factor({'audience': 'Mixed channel set'}) == 0.90
-    assert app._v93_audience_factor({'audience': 'Investor'}) == 0.75
-    assert 'audience factor' in t and '1.0' in t and '0.9' in t and '0.75' in t
-    assert round(75 * 0.75) == 56 and round(75 * 0.90) == 68 and 'about 56' in t and '68/100' in t
+    # consumer material weighs most, and the Annex I minimum there is the Very high band
+    assert app._v93_audience_factor({'audience': 'Client-facing'}) == 1.0 > app._v93_audience_factor({'audience': 'Investor'})
+    assert app.EMPCO_FLOOR_FULL == 75 and '75 or higher' in t
+    # the Global score mainly follows the higher dimension
+    high = [{'type': 'Generic environmental claim', 'claim': 'x', 'claim_score': 50}]
+    assert app.recalc_global_score(80, 20, high, []) == 62 and 'mainly follows the higher' in t
     # bands as implemented by level()
     assert app.level(74) == 'High' and app.level(75) == 'Very high' and app.level(49) == 'Medium' and app.level(24) == 'Low'
-    for band in ('0 \u2013 24 Low', '25 \u2013 49 Medium', '50 \u2013 74 High', '75 \u2013 100 Very high'):
-        assert band in t, band
-    # inconclusive rule, rewrites, website confirmation, language and document limits, sector rule, slow sites
-    assert 'Inconclusive' in t and 'about 40%' in t
-    assert 'Reusable wording' in t and 'Fictional example' in t
-    assert 'confirm it' in t and 'language version' in t
-    assert '1,000,000' in t and str(app.DOC_ANALYSIS_MAX_CHARS) == '1000000'
-    assert 'official activity code' in t and 'chemical-free' in t
-    assert 'retries a page once' in t
+    for part in ('0 – 24', '25 – 49', '50 – 74', '75 – 100', 'Very high', 'Inconclusive', 'about 40%'):
+        assert part in t, part
+    assert 'Reusable wording' in t and 'Fictional example' in t and 'To verify' in t and 'asked to confirm it' in t
+    assert 'about 400 pages' in t and app.DOC_ANALYSIS_MAX_CHARS == 1000000
+    assert 'up to 10 further pages' in t and 'Dutch, French and English' in t
     assert 'Last updated' in t and '2026' in t
+
+
+def test_methodology_document_stays_short_and_readable():
+    """v101.3, owner: "vermijd teveel detail of technische uitleg; moet vlot leesbaar zijn, en visueel aantrekkelijk"."""
+    import fitz
+    doc = fitz.open('methodology.pdf')
+    assert len(doc) == 4
+    text = ' '.join(page.get_text() for page in doc)
+    assert len(text.split()) < 1600
+    for technical in ('HTTP 404', '24 attempts', 'audience factor', 'sitemap', 'fallback text-extraction', '1,000,000'):
+        assert technical not in text, technical
 
 
 def test_annex_i_wording_is_not_future_tense_once_empco_applies(monkeypatch):
@@ -8484,7 +8500,14 @@ def test_pdf_and_screen_show_the_note_under_the_rewrite():
     assert rp.rewrite_note_text({}) == ''
     html = Path('frontend.html').read_text(encoding='utf-8')
     assert 'Why this wording, and when to use it:' in html and 'r.rewrite_note' in html
-    assert 'Why this wording, and when to use it:' in Path('report_pdf.py').read_text(encoding='utf-8')
+    # v101.3: in the PDF the instructions follow the reason in one English paragraph
+    assert 'For the new wording:' in Path('report_pdf.py').read_text(encoding='utf-8')
+    dutch = {'rewrite_note': _rx.note('emissions', '', '', 'nl'), 'rewrite_lang': 'nl', 'rewrite_key': 'emissions'}
+    assert rp.wording_conditions(dutch).startswith('Use it only if the percentage')
+    assert 'Gebruik' not in rp.wording_conditions(dutch)
+    generic = rp.wording_conditions({'rewrite_note': _rx.note('generic'), 'legal_basis_category': 'prohibited'})
+    assert 'is banned by EmpCo' not in generic and 'Use only a fact you can prove' in generic
+    assert 'Annex' not in rp.wording_conditions({'rewrite_note': _rx.note('default'), 'legal_basis_category': 'problematic'})
 
 
 # ---- v97.2: Dutch and French rewrites ------------------------------------------------------------------------------
@@ -9606,8 +9629,10 @@ def test_v984_two_versions_of_the_same_pdf_url_do_not_replace_each_other(monkeyp
     url = 'https://example.com/report.pdf'
     app._v97_register_pages([url], [(1, 'Intro text of version one.'), (2, 'Forced labour is not tolerated in our supply chain according to version one.')])
     app._v97_register_pages([url], [(1, 'Foreword of version two.'), (2, 'Something else.'), (3, 'Contents.'), (4, 'Forced labour is not tolerated in our supply chain according to version one.')])
-    # a scan that read version one still finds its own page number although version two was registered afterwards
-    assert app._v97_find_pages(url, 'Forced labour is not tolerated in our supply chain according to version one.') in ('p. 4', 'p. 2')
+    # the two versions disagree on the page: no number rather than the number of the other version
+    assert app._v97_find_pages(url, 'Forced labour is not tolerated in our supply chain according to version one.') == ''
+    # a scan that read version one still finds a passage that only its version has
+    assert app._v97_find_pages(url, 'Intro text of version one.') == 'p. 1'
     assert len(app._V97_PAGE_INDEX[app._v97_index_key(url)]) == 2
 
 
@@ -10816,3 +10841,278 @@ def test_v1012_a_second_scan_with_the_same_number_does_not_disturb_the_first():
     finally:
         app._progress_end()
     assert _V1011_ID not in app._PROGRESS
+
+
+# ---- v101.3: report corrections (Lidl), a shorter report, and "is this the company you mean?" ---------------------------------
+
+def _v1013_rule_findings(text):
+    green = [f for f in app.detect_green_claims(text) if not app.is_placeholder_finding(f['type'])]
+    social = [f for f in app.detect_claims(text) if not app.is_placeholder_finding(f['type'])]
+    return green + social
+
+
+@pytest.mark.parametrize('text', [
+    'Onze verantwoordelijkheid in de toeleveringsketen.',
+    'Onze doelstellingen voor een verantwoorde keten.',
+    'Klimaatvriendelijker assortiment bij Lidl: veggie en vegan - Lidl België.',
+    'Human Rights Due Diligence Human Rights Impact Assessments Corporate Due Diligence in onze toeleveringsketen Klachtenmechanisme Eerlijke verloning Transparantie.',
+])
+def test_v1013_headings_menus_and_page_titles_are_no_claims(text):
+    assert _v1013_rule_findings(text) == []
+
+
+def test_v1013_lowering_an_ecological_impact_is_not_a_generic_claim():
+    found = _v1013_rule_findings('Hiermee verlagen we gericht de ecologische impact van onze toeleveringsketens.')
+    assert [(f['type'], f['claim_score'], bool(f.get('blacklisted_practice_indicator'))) for f in found] == \
+        [('Specific environmental action or result', 45, False)]
+    assert 'bijlage I' not in found[0]['rewrite_note']
+
+
+def test_v1013_breeam_is_a_known_scheme_and_figures_count_as_evidence():
+    assert app._names_recognized_certification_scheme("het BREEAM 'Excellent'-certificaat", app._RECOGNIZED_CERTIFICATION_SCHEMES)
+    assert app._V1013_MEASURE_RE.search('waarmee we al 120.000 m³ water hebben bespaard')
+    assert app._V1013_MEASURE_RE.search('een score van 25 procent')
+    assert app._V101_ENV_RE.search('Sinds eind 2025 koopt Lidl uitsluitend groene stroom in.')
+    assert not app._V101_ENV_RE.search('Openheid en verantwoording zijn de kern van onze werkwijze.')
+
+
+def test_v1013_to_verify_does_not_repeat_a_counted_claim():
+    counted = [{'type': 'Human-rights / labour-rights claim', 'claim': 'We carry out human rights due diligence in our chains.'}]
+    verify = {'total': 2, 'findings': [{'type': 'Human-rights or labour-rights claim', 'claim': 'We carry out human rights due diligence in our chains'},
+                                       {'type': 'Generic environmental claim', 'claim': 'Something else entirely stands here.'}]}
+    result = app._v1013_tidy(counted, [], verify)
+    assert result['total'] == 1 and [i['claim'] for i in result['findings']] == ['Something else entirely stands here.']
+    assert counted[0]['type'] == 'Human-rights or labour-rights claim'
+
+
+def test_v1013_local_planning_news_is_not_a_signal(monkeypatch):
+    assert app._v1013_off_topic_signal({'title': 'Planning permission refused for new Lidl store'}, 'Lidl')
+    app._V99_PREF.value = {'country': 'be'}
+    try:
+        assert app._v1013_off_topic_signal({'title': 'Lidl GB accused over supplier payments'}, 'Lidl')
+        assert not app._v1013_off_topic_signal({'title': 'Lidl Belgium accused over supplier payments'}, 'Lidl')
+    finally:
+        app._V99_PREF.value = None
+
+
+def test_v1013_the_report_says_each_thing_once():
+    findings = [_pdf_finding(i, ty, 'High', f'Our products number {i} are eco-friendly.', 70, source=f's{i}')
+                for i, ty in enumerate(['Generic environmental claim', 'Climate-neutrality or offsetting claim'])]
+    for f in findings:
+        f.update(ready_to_use_rewrite='"[Fact]."', rewrite_note=_rx.note('generic'), rewrite_lang='en', rewrite_key='generic',
+                 legal_basis_category='prohibited', legal_basis_short='On the fixed list added to Annex I.',
+                 evidence_needed=['scope of the claim', 'reporting period', 'methodology', 'limitations and exclusions'],
+                 suggested_rewrite='The general instruction that the ready wording replaces.')
+    findings[1]['evidence_needed'] = findings[1]['evidence_needed'] + ['emission scopes']
+    import report_pdf as rp
+    import pypdf, io
+    pdf = rp.build_company_report_pdf(_pdf_test_data(findings))
+    text = ' '.join(' '.join(p.extract_text() for p in pypdf.PdfReader(io.BytesIO(pdf)).pages).split())
+    assert 'For the new wording:' in text and 'Why this wording' not in text
+    assert 'The general instruction that the ready wording replaces' not in text
+    assert text.count('On the fixed list added to Annex I.') == 1
+    assert 'The same as for finding #1, and also: emission scopes.' in text
+    assert 'Same pattern as above' not in text
+
+
+def _v1013_home(monkeypatch, html, landed='https://www.acme.example/'):
+    monkeypatch.setattr(app, '_open_public_url', lambda url, **k: (html.encode('utf-8'), 'text/html', landed))
+
+
+_V1013_HTML = ('<html><head><title>Acme | Supermarkets</title><meta name="description" content="Acme sells food in its supermarkets across Belgium.">'
+               '</head><body><p>Acme is a chain of supermarkets and grocery stores. Our supermarkets sell fresh food.</p>'
+               '<a href="/s">Follow us on social media</a></body></html>')
+
+
+def test_v1013_identify_without_ai_uses_the_site_and_shows_a_listed_sector(monkeypatch):
+    monkeypatch.delenv('AI_CLAIMS_API_KEY', raising=False)
+    _v1013_home(monkeypatch, _V1013_HTML)
+    info = app.identify_company('www.acme.example')
+    assert info['name'] == 'Acme' and info['host'] == 'acme.example' and info['input_is_address'] and info['reachable']
+    assert info['what'] == 'Acme sells food in its supermarkets across Belgium.' and info['what_source'] == 'site'
+    assert info['sector'] in info['sectors'] and 'supermarkets' in info['sector']
+
+
+def test_v1013_identify_with_ai_and_a_forwarding_address(monkeypatch):
+    monkeypatch.setenv('AI_CLAIMS_API_KEY', 'test-value')
+    sectors = []
+
+    def describe(host, title, description, text, listed, client=None):
+        sectors.extend(listed)
+        return {'company_name': 'Acme Group', 'what_they_do': 'A supermarket chain selling food.', 'sector': listed[0], 'clear': True}
+
+    monkeypatch.setattr(_v100_ai, 'describe_company', describe)
+    _v1013_home(monkeypatch, _V1013_HTML, landed='https://www.other.example/')
+    info = app.identify_company('acme.example')
+    assert (info['name'], info['what'], info['what_source'], info['sector']) == ('Acme Group', 'A supermarket chain selling food.', 'ai', sectors[0])
+    assert 'forwards to another website: other.example' in info['warning']
+    assert app.identify_company('acme.example', typed_name='Acme Foods')['name'] == 'Acme Foods'
+
+
+def test_v1013_identify_an_address_that_cannot_be_read(monkeypatch):
+    monkeypatch.delenv('AI_CLAIMS_API_KEY', raising=False)
+
+    def fail(url, **k):
+        raise ValueError('boom')
+
+    monkeypatch.setattr(app, '_open_public_url', fail)
+    monkeypatch.setattr(app, '_v96_did_you_mean', lambda url, error: '')
+    info = app.identify_company('acme.example')
+    assert not info['reachable'] and info['warning'].startswith('We could not read the home page') and info['name'] == 'Acme'
+
+
+def test_v1013_social_media_does_not_make_a_media_company():
+    sector = app.infer_sector({'sector': '', 'sector_risk': ''}, 'Volg ons op sociale media. Suivez les réseaux sociaux. Social media links.')
+    assert 'Media' not in sector['name'] and 'Digital' not in sector['name']
+
+
+def test_v1013_the_ai_description_is_one_small_budgeted_request(monkeypatch):
+    from types import SimpleNamespace as NS
+    monkeypatch.setenv('AI_CLAIMS_API_KEY', 'test-value')
+    sent = {}
+
+    class Messages:
+        def create(self, **kwargs):
+            sent.update(kwargs)
+            answer = '{"company_name": "Acme", "what_they_do": "Sells food.", "sector": "Other or unclear", "clear": true}'
+            return NS(usage=NS(input_tokens=900, output_tokens=60), stop_reason='end_turn', content=[NS(type='text', text=answer)])
+
+    spent = _v100_ai.SPEND.usd
+    answer = _v100_ai.describe_company('acme.example', 'Acme', '', 'x' * 20000, ['Food'], client=NS(messages=Messages()))
+    assert answer['what_they_do'] == 'Sells food.'
+    assert sent['max_tokens'] == 2000 and len(sent['messages'][0]['content']) < 6000
+    assert 0 < _v100_ai.SPEND.usd - spent < 0.02 and _v100_ai.SPEND.held == 0
+    monkeypatch.setenv('AI_CLAIMS_DAILY_MAX_USD', '0')
+    assert _v100_ai.describe_company('acme.example', 'Acme', '', 'x', ['Food'], client=NS(messages=Messages())) is None
+
+
+def test_v1013_the_scan_uses_the_confirmed_name_and_sector(monkeypatch):
+    url = 'https://www.acme.example/about'
+    monkeypatch.delenv('AI_CLAIMS_API_KEY', raising=False)
+    monkeypatch.setattr(app, 'resolve_scan_input', lambda value: ('https://www.acme.example', None))
+    monkeypatch.setattr(app, 'crawl_with_related_sites', lambda *a, **k: ('PAGE: ' + url + '\n' + _V101_PAGE, [url], [], [], None))
+    sector = next(name for name in app._v1013_sector_levels() if name.startswith('Food retail'))
+    options = app._v99_clean_options({'confirmed_name': '  Acme <b>Foods</b>\n', 'confirmed_sector': sector})
+    assert options == {'confirmed_name': 'Acme b Foods /b', 'confirmed_sector': sector}
+    result = app.analyse_url('https://www.acme.example', scan_options={'confirmed_name': 'Acme Foods', 'confirmed_sector': sector})
+    assert result['company']['company'] == 'Acme Foods' and result['company']['sector'] == sector
+    assert app._v99_clean_options({'confirmed_sector': 'Invented sector'}) == {}
+
+
+def test_v1013_the_page_asks_before_it_scans_and_groups_the_wordings():
+    html = Path('frontend.html').read_text(encoding='utf-8')
+    assert "await confirmThenScan(url,'',companyNumber);}" in html
+    assert "runScan('/api/scan/url',{url,company_number" not in html, 'no website scan without the confirmation'
+    assert "fetch('/api/identify/company'" in html and 'Is this the company you want to scan?' in html
+    assert 'Ready-to-use rewrite for ' in html and 'class="rewrite-group"' in html
+
+
+def test_v1013_a_comparison_of_ecological_impact_gets_the_explanation_of_a_comparison():
+    text = 'Plant-based products need less water than animal products, so you can lower your ecological footprint step by step.'
+    found = [f for f in app.detect_green_claims(text) if f['type'] == 'Comparative environmental claim']
+    assert found and all('comparison method' in f['why_flagged'] for f in found), found
+
+
+def test_v1013_the_report_shows_the_real_address_of_every_passage_and_the_page_of_a_document():
+    """Owner: "bij 'source' staat een naam maar niet de echte bron; idealiter staat hier de weblink (met paginanummer)"."""
+    import io, fitz
+    import report_pdf as rp
+    page_url = 'https://corporate.acme.example/nl/duurzaamheid/klimaat-beschermen/energietransitie'
+    pdf_url = 'https://www.acme.example/globalassets/pdfs/about-us/acme-environmental-policy.pdf'
+    findings = [_pdf_finding(0, 'Generic environmental claim', 'High', 'Our products are eco-friendly.', 70, source='energietransitie'),
+                _pdf_finding(1, 'Comparative environmental claim', 'Medium', 'We are greener than others.', 45, source='policy')]
+    findings[0].update(source_url=page_url, source_page='')
+    findings[1].update(source_url=pdf_url, source_page='p. 12')
+    data = _pdf_test_data(findings)
+    data['claim_inventory'] = findings
+    doc = fitz.open(stream=rp.build_company_report_pdf(data), filetype='pdf')
+    text = ''.join(page.get_text() for page in doc).replace('\n', '')
+    assert page_url[len('https://'):] in text and pdf_url[len('https://'):] in text and 'PDF page 12' in text
+    links = {link.get('uri') for page in doc for link in page.get_links()}
+    assert page_url in links and pdf_url + '#page=12' in links
+    assert rp.source_markup({'source_url': 'javascript:alert(1)', 'source_label': 'x'}, 200) == 'Source: x'
+    assert rp.source_markup({'source_label': 'Uploaded internal document: a.pdf', 'source_page': 'p. 3'}, 200).endswith('a.pdf, p. 3')
+
+
+def test_v1013_a_passage_to_verify_gets_the_page_of_its_document():
+    url = 'https://www.acme.example/policy.pdf'
+    app._v97_register_pages(url, [(1, 'Introduction to the group.'), (2, 'We aim to lower our environmental footprint every year.')])
+    block = app._v1013_tidy([], [], {'total': 1, 'findings': [{'type': 'Generic environmental claim', 'source_url': url,
+                                                              'claim': 'We aim to lower our environmental footprint every year.'}]})
+    assert block['findings'][0]['source_page'] == 'p. 2'
+
+
+def test_v1013_review_an_explicit_allegation_or_the_chosen_market_keeps_a_signal(monkeypatch):
+    monkeypatch.setattr(app._V99_PREF, 'value', {'country': 'be'}, raising=False)
+    for title in ('Lidl krijgt boete wegens greenwashing bij parkeerbeleid.', 'Lidl UK accused of forced labour in products also sold in Belgium.'):
+        assert not app._v1013_off_topic_signal({'title': title}, 'Lidl'), title
+    for title in ('Planning permission refused for new Lidl store', 'Lidl GB fined over opening hours', 'Lidl GB accused over supplier payments'):
+        assert app._v1013_off_topic_signal({'title': title}, 'Lidl'), title
+
+
+def test_v1013_review_a_line_with_a_verb_is_not_a_heading():
+    for sentence in ('Onze aanpak voor klimaatvriendelijke producten werkt aantoonbaar.', 'Our approach to eco-friendly products works.',
+                     'Notre démarche pour des produits écologiques fonctionne.'):
+        assert not app._v1013_is_menu_or_title(sentence), sentence
+    assert app._v1013_is_menu_or_title('Our approach to eco-friendly products')
+
+
+def test_v1013_review_another_year_or_another_page_is_not_a_repeat():
+    counted = [{'type': 'Future environmental-performance claim', 'claim': 'We will cut our carbon emissions in our own stores by 30% in 2026.',
+                'source_url': 'https://a.example/x'}]
+    other_year = {'type': 'Future environmental-performance claim', 'claim': 'We aim to cut our carbon emissions in our own stores by 30% in 2030.',
+                  'source_url': 'https://a.example/x'}
+    other_page = {'type': 'Future environmental-performance claim', 'claim': 'We aim to cut the carbon emissions of our stores by 30% in 2026.',
+                  'source_url': 'https://a.example/y'}
+    repeat = {'type': 'Future environmental-performance claim', 'claim': 'We will cut our carbon emissions in our own stores by 30% in 2026',
+              'source_url': 'https://a.example/x'}
+    kept = app._v1013_tidy([dict(c) for c in counted], [], {'total': 3, 'findings': [other_year, other_page, repeat]})['findings']
+    assert [i['claim'] for i in kept] == [other_year['claim'], other_page['claim']]
+
+
+@pytest.mark.parametrize('first,second', [('We guarantee fair wages for all our workers', 'Nous garantissons un salaire vital pour tous nos travailleurs'),
+                                          ('We pay all our workers a living wage', 'Wij betalen al onze werknemers het minimumloon')])
+def test_v1013_review_different_wage_promises_are_not_translations(first, second):
+    a = {'full_claim_text': first, 'rewrite_key': 'wages'}
+    b = {'full_claim_text': second, 'rewrite_key': 'wages'}
+    assert not app._v9811_probably_translation(a, b)
+
+
+@pytest.mark.parametrize('sentence', ['We aim to work towards a safe workplace for our employees where possible.',
+                                      'We guarantee a safe workplace for all our employees.', 'There is no forced labour in our supply chain.',
+                                      'We respect human rights.'])
+def test_v1013_review_a_social_sentence_gets_one_rating_from_rules_and_ai(sentence):
+    rules = [f for f in app.detect_claims(sentence) if not app.is_placeholder_finding(f['type'])]
+    assert rules
+    for found in rules:
+        item = app._v100_assess({'quote': sentence, 'key_words': '', 'category': 'clear_claim', 'url': 'u'}, 'social', found['type'], '', '')
+        assert (item['_finding']['risk'], item['_finding']['claim_score']) == (found['risk'], found['claim_score']), found['type']
+
+
+def test_v1013_review_the_rights_explanation_names_what_is_missing():
+    said = 'For human rights we follow human rights due diligence: we identify risks in our chains and report on them. We respect human rights.'
+    found = [f for f in app.detect_claims(said) if f['type'].startswith('Human-rights')]
+    assert found
+    text = app._v1013_rights_explanation(said)
+    assert 'raise a concern' in text and 'put right' in text and 'due diligence is done' not in text
+    assert app._v1013_rights_explanation('We respect human rights.') == app._V1013_RIGHTS_GENERIC
+
+
+def test_v1013_review_a_link_with_a_fragment_still_opens_on_the_page():
+    import report_pdf as rp
+    link = rp.web_link('https://a.example/report.pdf#search=climate', 200, rp.RS['tiny'], 'p. 14')
+    assert 'report.pdf#page=14&amp;search=climate' in link
+    assert 'report.pdf#page=3"' in rp.web_link('https://a.example/report.pdf#page=3', 200, rp.RS['tiny'], 'p. 14')
+    assert 'PDF pages 12, 40' in rp.source_markup({'source_url': 'https://a.example/r.pdf', 'source_page': 'pp. 12, 40'}, 200)
+
+
+@pytest.mark.parametrize('quote,kept', [
+    ('Our recycled packaging costs less than before, at the same price for you.', True),
+    ('Onze verpakkingen kosten minder plastic en dezelfde prijs.', True),
+    ('Our prices are lower than those of other supermarkets in the country.', False),
+])
+def test_v1013_review_only_a_pure_price_comparison_is_dropped(quote, kept):
+    claim = _v100_claim(quote, key_words='price' if 'price' in quote else 'prijs', claim_type='Comparative environmental claim', page=1)
+    claim['url'] = 'https://acme.example/about'
+    items, left = _v100_run([claim], quote)
+    assert bool(items) is kept, (items, left)
