@@ -102,8 +102,8 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_5_summary_and_corrections"
-APP_RELEASE_LABEL="v101.5"
+APP_VERSION="hostable_v101_6_review_fixes_5"
+APP_RELEASE_LABEL="v101.6"
 APP_RELEASE_DATE="2026-12-05"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
@@ -1992,6 +1992,7 @@ def _v99_www_variant(url, error):
     return parsed._replace(netloc='www.'+host).geturl()
 
 def crawl(url,max_extra_pages=None,deadline=None,log=None,candidate_source='primary'):
+    hard_deadline=getattr(_V1015_FACTOR,'hard_deadline',None)       # v101.6: the deadline of the whole scan, set by crawl_with_related_sites
     """Crawl the homepage and continue through a ranked candidate queue until the target
     number of usable extra pages is reached. Individual failures no longer consume the whole
     page allowance."""
@@ -2142,7 +2143,6 @@ def crawl(url,max_extra_pages=None,deadline=None,log=None,candidate_source='prim
     candidates=_v1014_balanced(candidates)[:CRAWL_MAX_PAGE_ATTEMPTS*factor]
     if factor>1:
         max_extra_pages=min(24,max_extra_pages*factor)
-        deadline+=10*(factor-1)
         _V1015_FACTOR.value=max(factor,getattr(_V1015_FACTOR,'value',1) or 1)
     successful=0
     cursor=0
@@ -2295,7 +2295,10 @@ def crawl(url,max_extra_pages=None,deadline=None,log=None,candidate_source='prim
             # one-time extension so the retries below have time to run (bounded, and only for
             # sites that are actually struggling).
             if not grace_used:
-                deadline+=CRAWL_SLOW_SITE_GRACE_SECONDS; grace_used=True
+                extended=deadline+CRAWL_SLOW_SITE_GRACE_SECONDS; grace_used=True
+                if hard_deadline is not None:                            # v101.6: never past the deadline of the whole scan; one that has passed gets nothing
+                    extended=min(extended,max(hard_deadline,deadline))
+                deadline=extended
         if retry_pool: candidates[cursor:cursor]=retry_pool
         if discovered:
             # v93.90: newly discovered second-hop links were sorted only relative to EACH
@@ -4781,6 +4784,9 @@ def _green_pick(claim_type, claim_text='', trigger='', lang=None):
             return _localize_rewrite(_GREEN_FUTURE['future_supplier'],lang)
         return _localize_rewrite(_GREEN_FUTURE[_GREEN_FUTURE_ROUTE.get(name,'future')],lang)
     picked=_pick_rewrite(_GREEN_REWRITES,_GREEN_REWRITE_DEFAULT,claim_type,claim_text,_GREEN_TOPICS,_GREEN_TOPIC_TYPES,None,trigger)
+    if picked[1]=='absolute' and re.search(r"keurmerk|\blabels?\b|certific|certif|getoetst|geverifieerd|gecontroleerd|\bverified|\baudited|\bv\u00e9rifi|contr\u00f4l\u00e9",
+                                           _normalize_apostrophes(f'{claim_text} {trigger}').lower()):
+        picked=next((e[1],e[2]) for e in _GREEN_REWRITES if e[2]=='label')      # v101.6: a claim about checks needs the label rewrite
     if picked[1]=='generic':
         cat,phrase=_claim_subject(claim_text)
         tpl=_GENERIC_SUBJECT_TEMPLATES.get(cat) if lang=='en' else rewrite_examples.generic_subject_template(cat,lang)
@@ -5258,6 +5264,8 @@ def build_green_claim_inventory(findings):
 def green_evidence_checklist(f):
     t=(f.get('type','')+' '+f.get('issue','')).lower()
     base=['scope of the claim','specific environmental benefit and the figures behind it','reporting period','methodology','limitations and exclusions','verification or certification basis']
+    if 'future' in t: return base+['measurable, time-bound targets and a baseline','a detailed and realistic implementation plan, publicly available','the resources set aside for the plan',
+                                   'regular checks by an independent expert, with the findings available to consumers (UCPD Article 6(2)(d))']
     if 'climate' in t or 'carbon' in t or 'offset' in t: return base+['emission scopes','baseline','actual reductions vs offsets','residual emissions','transition-plan milestones']
     if 'comparative' in t: return base+['comparator product/service','equivalent comparison basis','data date','maintenance of updated information']
     if 'label' in t or 'certification' in t: return base+['certification scheme owner','criteria','audit basis','validity period']
@@ -6500,7 +6508,7 @@ def _v99_url_conflicts(url, pref):
 
 def _v1015_default_market(url):
     """With no market chosen, the market of the address that is scanned (lidl.be: Belgium), so that the sites of the same company in other
-    countries (lidl.ch, lidl.nl, lidl.fi) are not read as claims of this one. 'Global site' still reads everything."""
+    countries (lidl.ch, lidl.nl, lidl.fi) are not read as claims of this one. 'Global site' reads the global pages only (no country versions)."""
     pref=getattr(_V99_PREF,'value',None)
     if pref is None or pref.get('country'):
         return
@@ -6733,7 +6741,7 @@ def _v99_scope_notes(pages, unsupported, pref, doubtful=0, green_findings=None, 
         chosen=', '.join(x for x in (_V99_COUNTRY_NAMES.get(pref.get('country'),''),_V99_LANGUAGE_NAMES.get(pref.get('language'),'')) if x)
         if pref.get('country_from_address'):
             notes.append(f'Market: {_V99_COUNTRY_NAMES.get(pref.get("country"),"")}, taken from the address.'+(f' Language: {_V99_LANGUAGE_NAMES.get(pref.get("language"),"")}.' if pref.get('language') else '')
-                         +' Pages that clearly belong to another country were left out. Choose "Global site" as the market to read them as well.')
+                         +' Pages that clearly belong to another country were left out. To read another country, scan the address of that country.')
         else:
             notes.append(f'You chose: {chosen}.'+(' Linked pages that clearly belong to another country were left out.' if pref.get('country') else ''))
     if languages_note:
@@ -6809,7 +6817,11 @@ _V100_VALIDATED_RE=re.compile(r"\b(?:validated|verified|approved|assured|gevalid
 # v101.2: a future goal is backed only by a plan AND a check by a named party (UCPD Article 6(2)(d))
 _V1012_PLAN_RE=re.compile(r"\b(?:(?:transition|action|climate|reduction|implementation) plan|roadmap|stappenplan|actieplan|transitieplan|klimaatplan|plan d['\u2019]action|plan de transition|feuille de route)\b",re.I)
 _V1012_NAMED_CHECK_RE=re.compile(r"(?i:validated|verified|approved|assured|audited|gevalideerd|geverifieerd|goedgekeurd|valid[e\u00e9]\w*|v[e\u00e9]rifi[e\u00e9]\w*|approuv[e\u00e9]\w*)"
-                                 r"(?i:\s+(?:annually|every year|each year|jaarlijks))?\s+(?i:by|door|par)\s+(?i:the\s+|de\s+|het\s+|le\s+|la\s+|l['\u2019])?(?=[A-Z])|\bSBTi[- ](?i:validated|approved)")
+                                 r"(?i:\s+(?:annually|every year|each year|jaarlijks))?\s+(?i:by|door|par)\s+(?i:the\s+|de\s+|het\s+|le\s+|la\s+|l['\u2019])?(?=[A-Z])"
+                                 r"(?!(?i:Management|Board|Executive|Directors?|Leadership|Senior|Our|Us|Ourselves|Company|Group|Raad|Directie|Bestuur|Conseil|Direction|Comit\u00e9|Committee)\b)|\bSBTi[- ](?i:validated|approved)")
+
+_V1016_PERIODIC_CHECK_RE=re.compile(r"\b(?:annual\w*|yearly|every year|each year|jaarlijks\w*|chaque ann\u00e9e|annuel\w*|regular\w*|periodic\w*|periodiek\w*|r\u00e9guli\u00e8re?s?|"
+                                    r"progress report\w*|voortgangsrapport\w*|rapports? d'avancement|published|gepubliceerd|publi\u00e9\w*|publicly)\b",re.I)
 
 def _v100_rule_entry(typ, dimension):
     for triggers,name,risk,issue,rewrite in (GREEN_CLAIMS if dimension=='green' else CLAIMS):
@@ -6887,13 +6899,20 @@ def _v100_window(page, quote):
 def _v100_pointer(text):
     return any(not _V97_REFERRAL_NOISE_RE.search(m.group(0)) for m in _V97_REFERRAL_RE.finditer(str(text or '')))
 
-def _v100_green_evidence(text):
-    """A figure, audit, certificate, standard, link or pointer; negated evidence and discounts do not count."""
+def _v100_green_evidence(text, pointer=True):
+    """A figure, audit, certificate, standard, link or pointer; negated evidence and discounts do not count. For an absolute wording
+    (pointer=False) a pointer to a report is a lead, not proof."""
     clean=_v97_clean_for_topic(_v97_strip_markers(text),'other')
-    return bool(_V97_EVIDENCE_RE.search(clean)) or bool(_V1013_MEASURE_RE.search(str(text or ''))) or _v100_pointer(text)
+    return bool(_V97_EVIDENCE_RE.search(clean)) or bool(_V1013_MEASURE_RE.search(str(text or ''))) or (pointer and _v100_pointer(text))
 
-_V1013_MEASURE_RE=re.compile(r"\b\d[\d.,\s]*\s?(?:m\u00b3|m3|ton(?:s|nes?|nen)?|kg|kwh|mwh|gwh|lit(?:er|re)s?|procent|percent|pour ?cent)(?!\w)",re.I)
+_V1013_MEASURE_RE=re.compile(r"\b\d[\d.,\s]*\s?(?:m\u00b3|m3|m\u00b2|m2|km|hectares?|ha|ton(?:s|nes?|nen)?|kg|kwh|mwh|gwh|lit(?:er|re)s?|procent|percent|pour ?cent"
+                             r"|laadpunten|oplaadpunten|bornes(?: de recharge)?|points de recharge|charging (?:points|stations)|panneaux|zonnepanelen|solar panels)(?!\w)",re.I)
 _V101_RATER_RE=re.compile(r"ecovadis|\bcdp\b|sustainalytics|\bmsci\b|\bb[- ]corp",re.I)
+
+# v101.6: "uitsluitend groene stroom", "all our packaging is ..." name what they are about: they are specific claims in absolute words, so they
+# need proof of what they say; the rule that the meaning must be on the same page is for wording that does not say what it is about
+_V1016_SPECIFIC_SUBJECT_RE=re.compile(r"\b(?:uitsluitend|enkel|alleen|only|exclusively|solely|100\s?%|volledig|fully|enti\u00e8rement|uniquement)\s+(?:\w+\s+){0,2}?(?:groene?|green|renewable|hernieuwbare?|renouvelable|solar|zonne|wind)?\s*"
+                                      r"(?:stroom|elektriciteit|electricity|\u00e9lectricit\u00e9|energie|energy|\u00e9nergie)\b|\b(?:groene?|green|renewable|hernieuwbare?|renouvelable)\s+(?:stroom|elektriciteit|electricity|\u00e9lectricit\u00e9|energie|energy|\u00e9nergie)\b",re.I)
 
 def _v100_substantiation(claim, dimension, typ, page):
     """(True when the claim is backed, note for a claim that stays, True when that is uncertain). Backing inside the claim
@@ -6908,7 +6927,7 @@ def _v100_substantiation(claim, dimension, typ, page):
     if offset_based or 'legal requirement' in t:
         return False,'Evidence alone does not solve this: check whether it is a practice on the EU list of banned practices (Annex I).',False
     nearby=''                                   # backing the rules see elsewhere on the page
-    if dimension=='green' and any(k in t for k in ('generic','climate','absolute')):       # only the same page counts, no pointer
+    if dimension=='green' and any(k in t for k in ('generic','climate','absolute')) and not ('absolute' in t and 'generic' not in t and _V1016_SPECIFIC_SUBJECT_RE.search(quote)):       # only the same page counts, no pointer
         own=_has_strong_same_medium_specification(quote)
         nearby=_v97_page_specification(page,quote,key,'Generic environmental claim','green')
         confirmed=ai_sees and ai_status=='on_same_page' and (bool(nearby) or _has_strong_same_medium_specification(ai_quote))
@@ -6926,6 +6945,8 @@ def _v100_substantiation(claim, dimension, typ, page):
     elif 'future' in t and dimension=='green':   # a figure or a year is no plan; "independently verified" or a link alone is only a lead
         has_plan=lambda s:_v100_pointer(s) or bool(_V1012_PLAN_RE.search(s))
         own=has_plan(quote) and bool(_V1012_NAMED_CHECK_RE.search(quote))
+        if own and not _V1016_PERIODIC_CHECK_RE.search(quote):          # a name alone is not "regular checks, findings available" (Article 6(2)(d))
+            return False,'A validator is named. Check that the plan is checked regularly by an independent expert and that the findings are available to consumers.',True
         window=_v100_window(page,quote)
         nearby=_v100_pointer(window) or bool(_V100_VALIDATED_RE.search(window))
         proof=window+' '+ai_quote
@@ -6933,10 +6954,11 @@ def _v100_substantiation(claim, dimension, typ, page):
         note='No detailed plan with a check by a named independent party found for this goal.'
     elif dimension=='green':
         strip=lambda s:re.sub(r'\b100\s?(?:%|procent|percent|pour ?cent)',' ',s)    # "100 % renewable" is the claim, not its evidence
-        own=_v100_green_evidence(strip(quote))
+        pointer_counts='absolute' not in t
+        own=_v100_green_evidence(strip(quote),pointer_counts)
         window=_v983_drop_other_scope(strip(_v100_window(page,quote)),_v983_scopes(quote))
-        nearby=_v100_green_evidence(window)
-        confirmed=ai_sees and (bool(nearby) or _v100_green_evidence(strip(ai_quote)))
+        nearby=_v100_green_evidence(window,pointer_counts)
+        confirmed=ai_sees and (bool(nearby) or _v100_green_evidence(strip(ai_quote),pointer_counts))
         note='No figure, method or independent check found for this claim.'
     else:
         low=_normalize_apostrophes(quote.lower())
@@ -7047,7 +7069,7 @@ _V101_ENV_RE=re.compile(r"environment|sustainab|responsib|conscious|verantwoord(
                         r"|\bgroene?\b|\bgroener|vergroen|emissie|hernieuwba|hulpbron|grondstof|breeam|zonnepane|zonne-?energie|windturbine|elektrisch|elektrific|plantaardig|brandstof|verpakking|voedsel(?:verlies|verspilling)"
                         r"|renouvelable|\u00e9mission|gaspillage|v\u00e9g\u00e9tal|emballage|\u00e9lectrique"
                         r"|deforest|fossil|pesticide|chemical|organic|\bbio|footprint|raw material|electric|plant-based|fauna|habitat|milieu|duurza|klimaat|uitstoot|afval"
-                        r"|environnement|durable|\u00e9colog|climat|d\u00e9chet",re.I)
+                        r"|environnement|durable|\u00e9colog|climat|d\u00e9chet|chimiq|chemisch|gevaarlijke stoffen|substances dangereuses",re.I)
 _V101_LINK_TAIL_RE=re.compile(r":\s*our [\w\- ]{0,40}(?:initiatives|projects|actions|programmes?)\.?\s*$",re.I)
 _V101_END_STATE_RE=re.compile(r"fully[- ](?:electric|renewable|circular)|zero[- ](?:emission|waste|carbon)|net[- ]?zero|\b(?:carbon|climate)[- ]neutral|100\s?%",re.I)
 _V101_EMBEDDED_RE=re.compile(r"(?:sustainability|environment\w*) (?:is|are) (?:embedded|integrated|at the (?:heart|core))",re.I)
@@ -7069,17 +7091,18 @@ def _v101_counts(quote, typ, category, uncertain):
 
 def _v100_validate(claims, pages, rule_findings, customers=''):
     """Returns (items to show, {reason: number left out})."""
-    reported=[str(f.get('full_claim_text') or f.get('claim') or '') for f in rule_findings or [] if not is_placeholder_finding(f.get('type',''))]
+    reported=[(str(f.get('full_claim_text') or f.get('claim') or ''),str(f.get('source_url') or '')) for f in rule_findings or [] if not is_placeholder_finding(f.get('type',''))]
     items=[]; left={}; seen=[]
     def leave(reason):
         left[reason]=left.get(reason,0)+1
     for claim in claims:
         quote=claim.get('quote','')
-        if any(_v100_same_text(quote,other) for other in reported):
+        page_url=str(claim.get('url') or '')
+        if any(_v100_same_text(quote,other) and (not other_url or not page_url or other_url==page_url) for other,other_url in reported):
             leave(_V100_ALREADY); continue
-        if any(_v100_same_text(quote,other) for other in seen):
+        if any(_v100_same_text(quote,other) and other_page==page_url for other,other_page in seen):
             leave(_V100_REPEAT); continue
-        seen.append(quote)
+        seen.append((quote,page_url))
         dimension,typ=_v100_type(claim)
         key=claim.get('key_words','')
         if _V100_NOT_PERFORMANCE_RE.search(_normalize_apostrophes(quote.strip())) or not _v100_is_claim_sentence(quote,key,dimension,typ):
@@ -7128,16 +7151,16 @@ def _v100_finish(job, rule_findings, customers=''):
         items,left=[],{}
     new=[i['_finding'] for i in items if i['scored']]
     check=[{k:v for k,v in i.items() if k not in ('_finding','scored')} for i in items if not i['scored']]
-    review={'status':answer['status'],'model':answer['model_name'],'pages_read':len(answer['pages']),'pages_cut':answer['pages_cut'],
+    review={'status':answer['status'],'model':answer['model_name'],'pages_read':answer.get('pages_read',len(answer['pages'])),'pages_cut':answer['pages_cut'],
             'proposed':len(answer['claims'])+answer['invented'],'not_found_on_page':answer['invented'],'left_out':left,
-            'added_to_results':len(new),'total_to_check':len(check),'findings':check[:_V100_MAX_SHOWN],'_new':new}
+            'added_to_results':len(new),'total_to_check':len(check),'findings':check[:_V1016_FILTER_CAP],'_new':new}
     if answer['status'] in ('skipped','failed'):
         why=answer.get('reason') or 'the AI service did not answer'
         review.update({'findings':[],'total_to_check':0,'added_to_results':0,'_new':[]})
         note=f'The result may be less complete than usual: the AI reading of the pages did not run ({why}). Only the fixed rules were applied.'
     else:
-        note=(f'The {len(answer["pages"])} public page(s) were read by fixed rules and by an AI model ({answer["model_name"]}); '
-              'every passage is checked against the same rules.')
+        note=(f'The fixed rules read every reviewed page and document; the AI model ({answer["model_name"]}) read {answer.get("pages_read",len(answer["pages"]))} of them. '
+              'Every passage is checked against the same rules.')
         if answer['status']=='partial':
             note+=' Part of the AI reading did not finish, so the result may be less complete.'
         if answer['pages_cut']:
@@ -7154,10 +7177,13 @@ def _v1014_mark_words(result):
                 continue
             text=re.sub(r'\s+',' ',str(item.get('claim_text') or item.get('claim') or '')).strip()
             terms=item.get('problematic_terms') or []
-            item['highlight_words']=claim_marks.words(text,[item.get('matched_phrase')]+(list(terms) if isinstance(terms,(list,tuple)) else [terms]))
+            phrases=[item.get('matched_phrase')]+(list(terms) if isinstance(terms,(list,tuple)) else [terms])
+            item['highlight_words']=claim_marks.words(text,claim_marks.relevant_phrases(item.get('type') or item.get('claim_type'),phrases))
     return result
 
-def _v101_set_aside(green_fs, ai_review):
+_V1016_FILTER_CAP=200            # the list is filtered first and cut to _V100_MAX_SHOWN afterwards
+
+def _v101_set_aside(green_fs, ai_review, cap=None):
     """Findings marked as doubtful leave the results and the score, and join the passages "to verify".
     Returns (green findings that remain, the to_verify block of the result)."""
     doubtful=[f for f in green_fs if f.get('needs_check')]
@@ -7170,7 +7196,7 @@ def _v101_set_aside(green_fs, ai_review):
             'source_url':f.get('source_url',''),'source_label':f.get('source_label') or 'Reviewed material'} for f in doubtful]
     items+=list((ai_review or {}).get('findings') or [])
     total=len(doubtful)+int((ai_review or {}).get('total_to_check') or 0)
-    return rest,{'total':total,'findings':items[:_V100_MAX_SHOWN]}
+    return rest,{'total':total,'findings':items[:cap or _V100_MAX_SHOWN]}
 
 def _v1013_tidy(green_fs, social_fs, to_verify):
     """The rules and the AI show one name per type, and a passage that (nearly) repeats a counted claim of the same type is not listed
@@ -7189,7 +7215,7 @@ def _v1013_tidy(green_fs, social_fs, to_verify):
             if typ!=item.get('type') or not mine or figures(mine)!=figures(other):
                 continue                         # another year or percentage is another claim
             overlap=len(mine&other)/len(mine|other)
-            if overlap>=0.9 or (overlap>=0.6 and (not here or not there or here==there)):
+            if overlap>=0.6 and (not here or not there or here==there):          # v101.6: the same sentence on another page is another place
                 return True
         return False
     keep=[item for item in to_verify.get('findings') or [] if not repeats(item)]
@@ -7209,11 +7235,18 @@ _V1015_SECTOR_RE=re.compile(r"\b(?:de|het) (?:volledige |hele |gehele )?(?:retai
 _V1015_FRAGMENT_VERB_RE=re.compile(r"\b(?:is|are|was|were|has|have|had|will|can|zijn|is|heeft|hebben|wordt|worden|werd|zal|zullen|kunnen|kan|est|sont|a|ont|sera|seront|peut|peuvent"
                                    r"|we|wij|nous|ons|onze|ontdek\w*|d\u00e9couvrez|discover|offer\w*|biedt|bieden|offre\w*|propos\w*|reduc\w*|verminder\w*|verlag\w*|r\u00e9duis\w*|diminu\w*|investeer\w*|investi\w*"
                                    r"|werk\w*|work\w*|travaill\w*|stimul\w*|support\w*|ondersteun\w*|soutien\w*|soutenons|maken|maakt|make|makes|rendre|rendons|streef\w*|aim\w*|vis\w*)\b",re.I)
+_V1015_DEFINITION_RE=re.compile(r"\b(?:verstaan (?:we|wij)|verstaat men|wordt verstaan onder|worden verstaan onder|nous entendons|on entend par|entendons par|we define|we understand by|is defined as|are defined as)\b",re.I)
+_V1016_RESULT_RE=re.compile(r"\b(?:already|reeds|d\u00e9j\u00e0|have|has|hebben|avons|ont|achiev\w*|bereik\w*|atteint\w*|eliminat\w*|reduc\w*|verminder\w*|verlag\w*|r\u00e9duis\w*|stopp\w*|phased|ceased|\w+ed)\b",re.I)
+_V1015_THIRD_PARTY_METHOD_RE=re.compile(r"^\W*(?:ecovadis|cdp|sustainalytics|msci|b[- ]corp)\s+(?:evalue\w*|evalueert|\u00e9value\w*|assess\w*|rates?|beoordeelt|scores?|evaluates?)\b",re.I)
+_V1015_CLAIM_VERB_RE=re.compile(r"\b(?:prohibit\w*|forbid\w*|ban\w*|verbied\w*|verbiedt|interdit\w*|guarantee\w*|garant\w*|garandeer\w*|ensure\w*|assur\w*|verzeker\w*|prove\w*|prouv\w*|bewijs\w*|bewijst|demonstrat\w*|aantoon\w*|d\u00e9montr\w*|certif\w*)\b",re.I)
 _V1015_POLICY_TITLE_RE=re.compile(r"^\W*(?:notre|nos|onze|ons|our)\s+(?:politique|beleid|policy|charte|charter|code|approche|aanpak|approach|engagement)\b",re.I)
 _V1015_OTHER_COUNTRIES={
     'be':r"Austria|Autriche|Oostenrijk|Switzerland|Suisse|Schweiz|Zwitserland|Netherlands|Nederland|Pays-Bas|Germany|Deutschland|Allemagne|Duitsland|France|Frankrijk|Poland|Polska|Pologne|Polen"
-         r"|Italy|Italia|Italie|Itali\u00eb|Spain|Espa\u00f1a|Espagne|Spanje|Finland|Suomi|Finlande|Ireland|Irlande|Ierland|Great Britain|\bGB\b|UK|England|Scotland",
+         r"|Italy|Italia|Italie|Itali\u00eb|Spain|Espa\u00f1a|Espagne|Spanje|Finland|Suomi|Finlande|Ireland|Irlande|Ierland|Great Britain|\bGB\b|UK|England|Scotland"
+         r"|Northern Ireland|Noord-Ierland|Irlande du Nord|Slovenia|Sloveni\u00eb|Slov\u00e9nie|Croatia|Kroati\u00eb|Croatie|Czech Republic|Czechia|Slovakia|Romania|Roemeni\u00eb|Bulgaria|Greece|Griekenland|Gr\u00e8ce|Portugal|Hungary|Cyprus|Malta|Sweden|Denmark|Lithuania|Latvia|Estonia|Serbia|USA|United States",
 }
+_V1015_OWN_MARKET_NAMES={'be':r"Belgium|Belgian|Belgi\u00eb|Belgisch\w*|Belgique|belge\w*",'nl':r"Netherlands|Dutch|Nederland\w*|Pays-Bas|n\u00e9erlandais\w*",
+                         'fr':r"France|French|Frankrijk|Fran\u00e7ais\w*|franse?"}
 _V1015_OTHER_COUNTRIES['nl']=_V1015_OTHER_COUNTRIES['be'].replace('Netherlands|Nederland|Pays-Bas|','Belgium|Belgi\u00eb|Belgique|')
 _V1015_OTHER_COUNTRIES['fr']=_V1015_OTHER_COUNTRIES['be'].replace('France|Frankrijk|','Belgium|Belgi\u00eb|Belgique|')
 
@@ -7259,13 +7292,27 @@ def _v1015_reason_to_leave(item, pref, to_verify_item=False):
         return 'leave','language'
     # another country version of the company
     names=_V1015_OTHER_COUNTRIES.get(pref.get('country') or '')
-    if names and re.search(r"\b[A-Z][\w&]+\s+(?:"+names+r")\b",text):
-        return 'leave','other country'
+    own_market=_V1015_OWN_MARKET_NAMES.get(pref.get('country') or '')
+    if names and re.search(r"\b[A-Z][\w&]+\s+(?:"+names+r")\b",text) and not (own_market and re.search(r"\b(?:"+own_market+r")\b",text,re.I)):
+        return 'leave','other country'                  # a text that also names our own market is about that market too: it stays
+    own_name=re.escape((str(pref.get('confirmed_name') or '').split() or [''])[0]).lower()
+    about_company=re.search(r"\b(?:we|wij|nous|our|onze|notre|ons|ma|mijn"+(r"|"+own_name if own_name else "")+r")\b",low,re.I)
+    # a definition of a term and a description of the method of a rating organisation say nothing about the company; "EcoVadis rates our
+    # company Platinum" and "we define ... as a cut of 30%" do
+    if _V1015_DEFINITION_RE.search(low):
+        sentences=[x for x in re.split(r"(?<=[.!?])\s+",text) if len(x.split())>3]
+        others=[x for x in sentences if not _V1015_DEFINITION_RE.search(_normalize_apostrophes(x).lower())]
+        if (not others and not re.search(r"\d",text) and not re.search(r"\b(?:our|onze|ons|notre|nos)\b",low) and not _V1016_RESULT_RE.search(low)
+                and not (own_name and re.search(r"\b"+own_name+r"\b",low))):
+            return 'leave','definition'
+        return 'verify','This passage defines a term and may also state something about the company. Check the statement that goes with the definition.'
+    if _V1015_THIRD_PARTY_METHOD_RE.search(text) and not about_company:
+        return 'leave','method of a third party'
     # a statement about the sector or about a report, not about the company
-    if _V1015_SECTOR_RE.search(low) and not re.search(r"\b(?:we|wij|nous|our|onze|notre|lidl)\b",low,re.I):
+    if _V1015_SECTOR_RE.search(low) and not about_company and 'omparative' not in typ:
         return 'leave','statement about the sector'
     # price is no environmental performance
-    if _V1015_PRICE_RE.search(low):
+    if _V1015_PRICE_RE.search(low) and 'nvironmental' in typ:        # only for environmental wording: a social claim can mention a price
         window=low
         if 'omparative' in typ and trigger:
             at=low.find(_normalize_apostrophes(trigger.lower()))
@@ -7284,9 +7331,20 @@ def _v1015_reason_to_leave(item, pref, to_verify_item=False):
                     return 'verify','This looks like the name of a programme or initiative. Check whether the name, shown to consumers, says more than the programme can prove.'
         # a menu, a heading or the title of a policy
         words=text.split()
-        if _V1015_POLICY_TITLE_RE.search(text) and len(words)<=12:
-            return 'leave','title'
+        title_match=_V1015_POLICY_TITLE_RE.search(text)
+        if title_match and len(words)<=12:
+            rest=low[title_match.end():]
+            leads_in=re.match(r"\s*(?:d'|(?:pour|voor|for|on|over|inzake|concernant|sur|de|du|van|des|en mati\u00e8re|met betrekking)\b)",rest)
+            if not _V1015_FRAGMENT_VERB_RE.search(rest) and not _V1015_CLAIM_VERB_RE.search(low):
+                if len(words)<=4 and not claim_marks.has_claim_word(rest):
+                    return 'leave','title'              # "Our policy", "Notre charte \u00e9thique"
+                if len(words)<=4:
+                    return 'verify','This looks like the title of a policy, but it contains claim wording. Check whether it is shown to consumers as a statement.'
+                if leads_in:                            # "Our policy for ... packaging eliminates plastic" cannot be told from a title with a list of words
+                    return 'verify','This looks like the title of a policy. Check whether it also states something about the company that consumers see.'
         if len(words)<=20 and not _V1015_FRAGMENT_VERB_RE.search(low) and _v1015_menu_like(text):
+            if claim_marks.has_claim_word(text):        # a short slogan can be a claim: it is checked, never dropped without a trace
+                return 'verify','This looks like a heading or menu item. Check whether it is shown to consumers as a statement about the company.'
             return 'leave','heading or menu'
     # a past target year: the goal is not a future goal any more
     if 'future' in typ.lower():
@@ -7296,7 +7354,7 @@ def _v1015_reason_to_leave(item, pref, to_verify_item=False):
     return '',''
 
 _V1015_LEFT_OUT_LABELS={'other country':"passages of another country's version of the company",'price':'statements about prices','heading or menu':'headings and menu items',
-                        'title':'titles of policies','statement about the sector':'remarks about the sector','older report':'passages of reports that are four years old or more','language':'passages in another language','translation':'passages that are a translation of another passage, counted once'}
+                        'title':'titles of policies','definition':'definitions of terms','method of a third party':'descriptions of the method of a rating organisation','statement about the sector':'remarks about the sector','older report':'passages of reports that are four years old or more','language':'passages in another language','translation':'passages that are a translation of another passage, counted once'}
 
 def _v1015_left_out_note(left):
     left=dict(left or {})
@@ -7313,16 +7371,78 @@ _V1015_TOPICS=tuple((name,re.compile(words)) for name,words in (
     ('chain',r"supply chain|toeleveringsketen|chaines? d.approvisionnement|waardeketen|chaines? de valeur|value chain"),
     ('footprint',r"ecologi\w* (?:impact|voetafdruk|footprint)|impact (?:ecologi|environnemental)|empreinte|voetafdruk|footprint|environmental impact"),
     ('climate',r"climat|klimaat|climate"),('emission',r"emission|emissie|uitstoot"),('recycling',r"recycl|recyclab"),
-    ('packaging',r"emballage|verpakking|packaging"),('energy',r"energ"),('water',r"\bwater\b|\beau\b"),('fuel',r"carburant|brandstof|fuel"),
+    ('packaging',r"emballage|verpakking|packaging"),('energy',r"energ"),('water',r"\bwater|\beau\b"),('fuel',r"carburant|brandstof|fuel"),
     ('transport',r"transport"),('biodiversity',r"biodivers"),('plastic',r"plastic|plastique"),('waste',r"dechet|afval|waste|gaspillage|verspilling"),
     ('forest',r"deforest|ontbossing|forest|bos\b|forets"),('rights',r"mensenrecht|droits (?:de l.homme|humains)|human rights"),
     ('supplier',r"leverancier|fournisseur|supplier"),('farmer',r"landbouwer|agriculteur|farmer|boeren"),('science',r"science|wetenschap|scientific"),
+    ('store',r"winkel|magasin|\bstores?\b|\bshops?\b|filiaal|filiale|vestiging"),('own',r"eigen (?:activiteiten|operaties|bedrijf)|operations propres|own operations"),
     ('electric',r"electri|elektri"),('solar',r"solaire|zonne|solar|photovolta"),('cocoa',r"cacao|cocoa"),('label',r"\bfsc\b|\bpefc\b|\bmsc\b|fairtrade|rainforest|breeam"),
 ))
 
+_V1015_NUMBER_WORDS={'twee':'2','deux':'2','two':'2','drie':'3','trois':'3','three':'3','vier':'4','quatre':'4','four':'4','vijf':'5','cinq':'5','five':'5',
+                     'zes':'6','six':'6','zeven':'7','sept':'7','seven':'7','acht':'8','huit':'8','eight':'8','negen':'9','neuf':'9','nine':'9',
+                     'tien':'10','dix':'10'}              # not English 'ten': it is the Dutch 'ten minste'
+_V1015_NUMBER_WORDS_RE=re.compile(r"\b("+"|".join(_V1015_NUMBER_WORDS)+r")\b")
+
 def _v1015_topics(text):
     folded=unicodedata.normalize('NFKD',_normalize_apostrophes(str(text or '').lower())).encode('ascii','ignore').decode()
+    folded=_V1015_NUMBER_WORDS_RE.sub(lambda m:_V1015_NUMBER_WORDS[m.group(1)],folded)
     return {name for name,rx in _V1015_TOPICS if rx.search(folded)},set(re.findall(r"\d+",folded))
+
+_V1015_DECREASE_RE=re.compile(r"reduc|reduis|reduit|diminu|baiss|verminder|verlag|verklein|terugdring|beperk|limit|\bcut|lower|halv|decreas|minimi|vermijd|avoid|elimin|phase out|uitfas|supprim|abolish")
+_V1015_INCREASE_RE=re.compile(r"increas|\brais|verhog|verdubbel|doubl|augment|accroi|groei|\bgrow|stijg|uitbreid|expand|boost|maximi|vergroot|improv|ameliore|verbeter")
+_V1015_NEGATION_RE=re.compile(r"\b(?:not|never|no longer|no|geen|niet|nooit|ne|pas|jamais|aucun\w*|sans|zonder|without|plus)\b")
+
+def _v1015_direction(text):
+    """(reduces, increases, negated) of a passage; two passages that differ here are not each other's translation."""
+    folded=unicodedata.normalize('NFKD',_normalize_apostrophes(str(text or '').lower())).encode('ascii','ignore').decode()
+    return bool(_V1015_DECREASE_RE.search(folded)),bool(_V1015_INCREASE_RE.search(folded)),bool(_V1015_NEGATION_RE.search(folded))
+
+_V1015_QUALIFIERS=(('upto',r"up to|tot|jusqu"),('min',r"at least|ten minste|au moins|minstens|minimum|more than|meer dan|plus de"),
+                   ('max',r"at most|maximum|hoogstens|less than|minder dan|moins de"))
+_V1015_QUALIFIER_RE=re.compile(r"\b("+"|".join(f"(?P<{n}>{w})" for n,w in _V1015_QUALIFIERS)+r")'?a?\s+(?!20[0-3]\d\b)\d")
+
+def _v1015_qualifiers(text):
+    folded=unicodedata.normalize('NFKD',_normalize_apostrophes(str(text or '').lower())).encode('ascii','ignore').decode()
+    return frozenset(name for m in _V1015_QUALIFIER_RE.finditer(folded) for name,v in m.groupdict().items() if v)
+
+def _v1015_figure_pairs(text):
+    """Each figure (a year is not one) with the subject nearest to it: water -30% and energy -20% is not water -20% and energy -30%."""
+    folded=unicodedata.normalize('NFKD',_normalize_apostrophes(str(text or '').lower())).encode('ascii','ignore').decode()
+    folded=_V1015_NUMBER_WORDS_RE.sub(lambda m:_V1015_NUMBER_WORDS[m.group(1)],folded)
+    spots=[(m.start(),m.end(),name) for name,rx in _V1015_TOPICS for m in rx.finditer(folded)]
+    pairs=set()
+    for m in re.finditer(r"\d+(?:[.,]\d+)?",folded):
+        if re.fullmatch(r"(?:19|20)\d\d",m.group(0)):
+            continue
+        before=[(m.start()-end,name) for start,end,name in spots if 0<=m.start()-end<=24]       # the subject just before the figure ...
+        after=[(start-m.end(),name) for start,end,name in spots if 0<=start-m.end()<=24]        # ... or just after it ("30% de moins d'eau")
+        pick=min(before)[1] if before else (min(after)[1] if after else '')
+        pairs.add((m.group(0),pick))
+    return pairs
+
+_V1015_UNITS=(('%',r"%|procent|percent|pour ?cent|pct"),('l',r"liters?|litres?|\bl\b"),('kg',r"kg|kilo\w*"),('t',r"tonn?e?s?|tonnes?|tonnen"),('kwh',r"kwh"),('mwh',r"mwh"),('gwh',r"gwh"),
+              ('m2',r"m2|m\u00b2|vierkante meters?|square met\w+|m\u00e8tres? carr\u00e9s?"),('m3',r"m3|m\u00b3"),('km',r"km|kilomet\w+"),('eur',r"euros?|\u20ac|eur\b"))
+_V1015_FIGURE_RE=re.compile(r"(?P<q>\b(?:up to|tot|jusqu'?a?|at least|ten minste|au moins|minstens|minimum|more than|meer dan|plus de|at most|maximum|hoogstens|less than|minder dan|moins de)\s+)?"
+                            r"(?P<n>\d+(?:[.,]\d+)?)(?P<u>\s?(?:"+"|".join(w for _n,w in _V1015_UNITS)+r"))?(?![\w])")
+
+def _v1015_figures(text):
+    """The figures of a passage as (value, unit, limiting word): "3,5%" is not "5,3%" and not "3,5 liter"; "at least 30%" is not "30%". A year is not a figure."""
+    folded=unicodedata.normalize('NFKD',_normalize_apostrophes(str(text or '').lower())).encode('ascii','ignore').decode()
+    folded=_V1015_NUMBER_WORDS_RE.sub(lambda m:_V1015_NUMBER_WORDS[m.group(1)],folded)
+    spots=[(m.start(),m.end(),name) for name,rx in _V1015_TOPICS for m in rx.finditer(folded)]
+    out=set()
+    for m in _V1015_FIGURE_RE.finditer(folded):
+        value=m.group('n').replace(',','.')
+        if re.fullmatch(r"(?:19|20)\d\d",value):
+            continue
+        unit=next((name for name,words in _V1015_UNITS if m.group('u') and re.fullmatch(r"\s?(?:"+words+r")",m.group('u'))),'')
+        limit=next((name for name,words in _V1015_QUALIFIERS if m.group('q') and re.search(words,m.group('q'))),'')
+        before=[(m.start()-end,name) for start,end,name in spots if 0<=m.start()-end<=24]
+        after=[(start-m.end(),name) for start,end,name in spots if 0<=start-m.end()<=24]
+        subject=min(before)[1] if before else (min(after)[1] if after else '')
+        out.add((value,unit,limit,subject))
+    return out
 
 def _v1015_translation_pair(a, b):
     """The same passage in two languages: the same kind of claim, the same figures and the same subjects."""
@@ -7332,11 +7452,26 @@ def _v1015_translation_pair(a, b):
     if not (0.55<=len(a['text'])/max(1,len(b['text']))<=1.8):
         return False
     ta,na=_v1015_topics(a['text']); tb,nb=_v1015_topics(b['text'])
-    if na!=nb:
+    if na!=nb or ta!=tb:                  # the same figures AND the same subjects ("our stores" is not "our suppliers")
         return False
-    if na:
-        return bool(ta&tb) or (not ta and not tb)
-    return len(ta)>=2 and ta==tb
+    if _v1015_direction(a['text'])!=_v1015_direction(b['text']):          # "reduce" is not "increase"; "not" is not "yes"
+        return False
+    if _v1015_qualifiers(a['text'])!=_v1015_qualifiers(b['text']):
+        return False                          # "by 30%" is not "up to 30%"
+    fa,fb=_v1015_figures(a['text']),_v1015_figures(b['text'])
+    several=len(fa)>=2 or len(fb)>=2
+    if several:
+        da,db=_v1015_direction(a['text']),_v1015_direction(b['text'])
+        if (da[0] and da[1]) or (db[0] and db[1]):
+            return False                      # both a decrease and an increase in one passage: which figure belongs to which is not certain
+        if fa!=fb:
+            return False                      # several figures: every figure with its own subject, unit and limit
+    elif {x[:3] for x in fa}!={x[:3] for x in fb}:
+        return False                          # 3,5% is not 5,3%; 30% is not 30 liter; MWh is not kWh
+    pa,pb=_v1015_figure_pairs(a['text']),_v1015_figure_pairs(b['text'])
+    if (len({x[0] for x in pa})>=2 or len({x[0] for x in pb})>=2) and pa!=pb:    # several figures: every figure with its own subject
+        return False
+    return bool(ta) if na else len(ta)>=2
 
 def _v1015_merge_translations(items, text_of):
     """(items without the translations of a passage that is already there, how many were left out). Of two translations the one with the
@@ -7347,11 +7482,13 @@ def _v1015_merge_translations(items, text_of):
         if is_placeholder_finding(typ):
             kept.append(item); units.append(None); continue
         unit={'text':re.sub(r'\s+',' ',str(text_of(item) or '')),'type':typ}
-        twin=next((i for i,u in enumerate(units) if u is not None and not u.get('taken') and _v1015_translation_pair(u,unit)),None)
+        unit['langs']={_v1014_guess(unit['text'])}
+        # one passage per language in a cluster (Dutch, French and English can all be there), never two of the same language
+        twin=next((i for i,u in enumerate(units) if u is not None and not (u['langs']&unit['langs']) and _v1015_translation_pair(u,unit)),None)
         if twin is None:
             kept.append(item); units.append(unit); continue
         left+=1
-        units[twin]['taken']=True
+        units[twin]['langs']|=unit['langs']
         if int(item.get('claim_score',0) or 0)>int(kept[twin].get('claim_score',0) or 0):
             kept[twin]=item
     return kept,left
@@ -7364,16 +7501,19 @@ def _v1015_relevant_signals(rows, company, pref):
     names=_V1015_OTHER_COUNTRIES.get(pref.get('country') or '')
     out=[]
     for row in rows or []:
-        title=str(row.get('title') or '')
+        title=_normalize_apostrophes(str(row.get('title') or ''))
         if answer is not None and answer.search(title):
             continue
-        if re.search(r"\bcounsel\b|\blawyers?\b|\battorneys?\b",title,re.I):
-            continue
+        if re.search(r"\bcounsel\b|\blawyers?\b|\battorneys?\b",title,re.I) and not re.search(
+                r"\b(?:sued|lawsuit|fined?|fines|court|tribunal|rechtbank|boete|veroordeel\w*|condamn\w*|plainte|klacht)\b",title,re.I):
+            continue                    # commentary by a law firm, not a case about the company
         if pref.get('country') and pref.get('country')!='global':
-            if _v99_url_conflicts(row.get('url') or '',{'country':pref['country']}):
-                continue
-            if names and re.search(r"\b"+first+r"\s+(?:"+names+r")\b",title):
-                continue
+            host=(urlparse(str(row.get('url') or '')).hostname or '').lower()
+            if first and first.lower().replace('\\','') in host and _v99_url_conflicts(row.get('url') or '',{'country':pref['country']}):
+                continue                # the company's own site in another country; the country of a news site says nothing
+            mentions_market=re.search(r"\b(?:"+_V1015_OWN_MARKET_NAMES.get(pref['country'],'zzz')+r")\b",title,re.I)
+            if names and not mentions_market and (re.search(r"\b"+first+r"\s+(?:"+names+r")\b",title,re.I) or re.match(r"\s*(?:"+names+r")\s*:",title,re.I)):
+                continue                # "Slovenia: ... Lidl union leader", "Lidl Northern Ireland"
         out.append(row)
     return out
 
@@ -7415,8 +7555,8 @@ def _v1015_clean(green_fs, social_fs, to_verify, pref):
         if verdict!='leave':
             keep.append(item)
             if position<n_orig: kept_orig+=1
-    total=max(len(keep),int(to_verify.get('total') or 0)-(n_orig-kept_orig)+(len(verify)-n_orig))
-    return green,social,{'total':total,'findings':keep},left
+    total=len(keep)+max(0,int(to_verify.get('total') or 0)-n_orig)         # what is left of the whole list, plus what never came through
+    return green,social,{'total':total,'findings':keep[:_V100_MAX_SHOWN]},left
 
 def _v101_merge_ai(job, green_fs, social_fs, customers, page_segments, documents, crawl_log):
     """One list of findings: the clear claims the AI found join the rule findings before anything is scored.
@@ -7487,7 +7627,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
                 f'number than the one being scanned ({scanned_host}) -- verify which is the intended target.')
     confirmed_name=_v99_pref().get('confirmed_name','')                      # v101.3: the name the user confirmed before the scan
     company_name_hint=confirmed_name or (kbo_info['name'] if (kbo_info and kbo_info.get('name')) else _v65_scan_input_company_hint(raw, original_url))
-    scan_deadline=time.time()+CRAWL_BUDGET_SECONDS
+    scan_deadline=time.time()+CRAWL_BUDGET_SECONDS+(0 if _v99_pref().get('language') else 20)      # v101.6: all languages: a higher ceiling for the whole scan
     _progress_step('crawl')
     try:
         try:
@@ -7560,7 +7700,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
         green_fs,social_fs,ai_review,ai_note,ai_doubtful=_v101_merge_ai(ai_job,green_fs,social_fs,pref.get('customers',''),page_segments,documents_checked,crawl_log)
         doubtful+=ai_doubtful
     _progress_step('score')
-    green_fs,to_verify=_v101_set_aside(green_fs,ai_review)
+    green_fs,to_verify=_v101_set_aside(green_fs,ai_review,_V1016_FILTER_CAP)
     to_verify=_v1013_tidy(green_fs,social_fs,to_verify)
     green_fs,social_fs,to_verify,left_out=_v1015_clean(green_fs,social_fs,to_verify,pref)     # v101.5
     if not pref.get('language'):                    # all languages: a passage and its translation are one passage
@@ -7835,11 +7975,14 @@ def green_negative_compact_sources(results, limit=5):
 def analyse_url(raw, company_number='', chosen_url='', scan_options=None):
     _V99_PREF.value=_v99_clean_options(scan_options)          # v99.0: market and customers, for this scan (this thread) only
     _V1015_FACTOR.value=1
+    _V1015_FACTOR.no_collapse=True
     try:
         return analyse_url_v27(raw, company_number, chosen_url)
     finally:
         _V99_PREF.value=None
         _V1015_FACTOR.value=1
+        _V1015_FACTOR.no_collapse=False
+        _V1015_FACTOR.hard_deadline=None
 
 
 # -----------------------------
@@ -7903,6 +8046,8 @@ def _v96_collapse_translations(material):
     was counted as a separate claim. When the findings are in more than one language, only the findings of the language with the most
     of them are counted in the score (ties: English, then Dutch, then French); findings whose language is unclear always count.
     Every finding is still SHOWN; this only prevents one statement in three languages from counting three times."""
+    if getattr(_V1015_FACTOR,'no_collapse',False):     # v101.6: a website scan merges translations itself (_v1015_merge_translations)
+        return material
     langs=[_v96_guess_language(f.get('full_claim_text') or f.get('claim') or f.get('claim_text') or '') for f in material]
     present={l for l in langs if l}
     if len(present)<2:
@@ -15583,9 +15728,16 @@ def _v65_discover_related_official_sites(company_name,primary_url,limit=2):
 
 
 def crawl_with_related_sites(original_url,overall_deadline=None,company_name_hint=''):
+    try:
+        return _crawl_with_related_sites_impl(original_url,overall_deadline,company_name_hint)
+    finally:
+        _V1015_FACTOR.hard_deadline=None
+
+def _crawl_with_related_sites_impl(original_url,overall_deadline=None,company_name_hint=''):
     """Generic multi-domain official crawl with a protected primary-site budget."""
     if overall_deadline is None:
         overall_deadline=time.time()+CRAWL_BUDGET_SECONDS
+    _V1015_FACTOR.hard_deadline=overall_deadline
     # v93.31: this used to collect one already-joined, already-internally-distributed text
     # blob PER SITE into all_text, then apply _distribute_text_budget() again across those
     # whole-site blobs as opaque units. A site's own pages are already fairly shared within
@@ -15759,7 +15911,7 @@ def crawl_with_related_sites(original_url,overall_deadline=None,company_name_hin
             # cap both figures to that same 16-page ceiling -- otherwise a busy multi-site scan
             # could report a duplicate/total count higher than the page count shown everywhere
             # else for this same scan.
-            _reported_total=min(len(all_pages),16)
+            _reported_total=min(len(all_pages),16*(getattr(_V1015_FACTOR,'value',1) or 1))
             _dup_count=min(max(_cluster_sizes.values()),_reported_total)
             if _dup_count>=3 and _dup_count>=max(3,_reported_total//2):
                 duplicate_content_info={'duplicate_pages':_dup_count,'total_pages':_reported_total}

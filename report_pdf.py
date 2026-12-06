@@ -492,10 +492,12 @@ def sources_line(occurrences, max_chars):
 
 def trigger_phrase(claim):
     phrase = clean_text(claim.get("matched_phrase") or "")
-    if phrase:
-        return phrase
     terms = claim.get("problematic_terms") or []
-    return clean_text(terms[0]) if terms else ""
+    terms = [terms] if isinstance(terms, str) else list(terms)
+    shown = claim_marks.relevant_phrases(claim_title(claim), [phrase] + [clean_text(x) for x in terms])
+    if phrase and phrase in shown:
+        return phrase
+    return shown[0] if shown else ""
 
 
 # External code review, point 12: a short excerpt built around the matched phrase could cut
@@ -526,14 +528,9 @@ def flagged_phrases(claim):
     """Everything the rules or the AI reader pointed at in this claim."""
     terms = claim.get("problematic_terms") or []
     terms = [terms] if isinstance(terms, str) else list(terms)
-    phrases = [clean_text(x) for x in [claim.get("matched_phrase")] + terms if clean_text(x)]
-    if re.match(r"(?:generic|absolute)", claim_title(claim), re.I):
-        # v101.5: for wording that is itself the problem the flagged words are the words of the claim; a long phrase without one
-        # ("milieubeleid van Lidl haar eerste duidelijke vruchten") is not
-        phrases = [x for x in phrases if len(x.split()) <= 3 or claim_marks.has_claim_word(x)]
-        if not phrases and clean_text(claim.get("matched_phrase")):
-            phrases = [clean_text(claim.get("matched_phrase"))] if len(clean_text(claim.get("matched_phrase")).split()) <= 3 else []
-    return phrases
+    # v101.5/v101.6: for wording that is itself the problem the flagged words are the words of the claim; one shared selection for the
+    # web page, the marks and the quote that is shown (claim_marks.relevant_phrases)
+    return claim_marks.relevant_phrases(claim_title(claim), [clean_text(x) for x in [claim.get("matched_phrase")] + terms if clean_text(x)])
 
 
 def claim_excerpt(claim, max_chars=220):
@@ -2265,7 +2262,7 @@ def _summary_claims_table(clusters):
         said = [Paragraph(f'<b>{t(bounded_text(title, 90))}</b> &middot; <font color="{_hex(risk_color(risk))}"><b>{t(risk)}</b></font>', RS["small"]),
                 Spacer(1, 1 * mm), Paragraph(_highlight(claim, 190), RS["quote_s"]), Spacer(1, 1 * mm),
                 Paragraph(source_markup(claim, left_w - 24), RS["tiny"])]
-        template = ready_to_use_rewrite_text(claim, 520)
+        template = ready_to_use_rewrite_text(claim, 900)
         instead = Paragraph(_fill_in(template), RS["fix"]) if template else Paragraph(t(rewrite_text(claim, 260)), RS["body_ink"])
         body.append([_Chip(index, risk_color(risk)), said, instead])
     widths = [11 * mm, left_w - 11 * mm, R_W - left_w]
@@ -2287,8 +2284,9 @@ def _summary_verify_flow(data):
                      [Paragraph(font_safe_markup(_marked(item)) if len(clean_text(item.get("claim"))) <= 230 else t(bounded_text(clean_text(item.get("claim")), 230)), RS["td_ink"]),
                       Paragraph(source_markup(item, R_W * .7 - 12), RS["tiny"])]])
     flow.append(_box(rows, [R_W * .3, R_W * .7], ("LINEBELOW", (0, 0), (-1, -1), .6, LINE), pad=(6, 6, 5, 6)))
-    if total > min(len(items), _SUMMARY_MAX_VERIFY):
-        flow += [Spacer(1, 2 * mm), Paragraph(f"{total - min(len(items), _SUMMARY_MAX_VERIFY)} more in the full report.", RS["tiny"])]
+    more = len(items) - min(len(items), _SUMMARY_MAX_VERIFY)               # what the full report really holds
+    if more > 0:
+        flow += [Spacer(1, 2 * mm), Paragraph(f"{more} more in the full report.", RS["tiny"])]
     return flow
 
 

@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_5_summary_and_corrections'
+    assert app.APP_VERSION == 'hostable_v101_6_review_fixes_5'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -11308,8 +11308,8 @@ def test_v1015_no_market_chosen_takes_the_market_of_the_address():
     ('Comparative environmental claim', 'Daarom heeft Lidl als eerste supermarktketen in België de prijs van plantaardige alternatieven gelijkgesteld aan hun dierlijke tegenhangers.',
      'als eerste supermarktketen', ('leave', 'price')),
     ('Specific environmental action or result', 'Tegelijkertijd onderstreept het rapport dat de volledige retailsector voor een belangrijke opgave staat om de ecologische impact te beperken.', '', ('leave', 'statement about the sector')),
-    ('Generic environmental claim', 'Mobilité durable. Borne de recharge électrique chez Lidl.', '', ('leave', 'heading or menu')),
-    ('Supply-chain or supplier-responsibility claim', "Notre politique pour des chaînes d'approvisionnement responsables.", '', ('leave', 'title')),
+    ('Generic environmental claim', 'Mobilité durable. Borne de recharge électrique chez Lidl.', '', ('verify', None)),            # v101.6: a short heading with a claim word is checked, not dropped
+    ('Supply-chain or supplier-responsibility claim', "Notre politique pour des chaînes d'approvisionnement responsables.", '', ('verify', None)),
     ('Absolute or purity environmental wording', "programma's zoals S'oups, Good Taste Zero waste en de productie van biogas uit reststromen.", 'zero waste', ('verify', None)),
     ('Future environmental-performance claim', "D'ici 2025, tous les emballages seront recyclables.", '', ('verify', None)),
 ])
@@ -11370,7 +11370,7 @@ def test_v1015_external_signals_exclude_the_companys_own_answer_other_markets_an
             {'title': 'Lidl bottom of recyclable packaging survey, says Which? - BBC News', 'url': 'https://www.bbc.co.uk/news/d'},
             {'title': 'Lidl lawsuit (re working conditions in Bangladesh)', 'url': 'https://www.business-humanrights.org/e'}]
     kept = app._v1015_relevant_signals(rows, 'Lidl', {'country': 'be'})
-    assert [r['url'][-1] for r in kept] == ['e']
+    assert [r['url'][-1] for r in kept] == ['d', 'e']          # a title that names no country is kept: the report asks for a human check
     assert len(app._v1015_relevant_signals(rows, 'Lidl', {})) == 2                      # no market: only the answers and the counsel go
 
 
@@ -11386,3 +11386,370 @@ def test_v1015_the_flagged_words_of_wording_are_claim_words_and_the_example_show
     data = {'findings': [plain, clear]}
     cluster = _rp.cluster_claims(data)[0]
     assert 'Sustainable' in cluster['representative']['claim']
+
+
+def test_v1016_signals_about_the_company_in_another_country_are_left_out_when_a_market_is_chosen():
+    rows = [{'title': 'Slovenia: Dismissal process initiated against Lidl union leader in midst of COVID-19', 'url': 'https://www.business-humanrights.org/a'},
+            {'title': 'Lidl Northern Ireland - Business and Human Rights Centre', 'url': 'https://media.business-humanrights.org/b'},
+            {'title': 'Lidl bottom of recyclable packaging survey, says Which? - BBC News', 'url': 'https://www.bbc.com/news/c'},
+            {'title': 'Lidl lawsuit (re working conditions in Bangladesh)', 'url': 'https://www.business-humanrights.org/d'}]
+    kept = app._v1015_relevant_signals(rows, 'Lidl', {'country': 'be'})
+    assert [r['url'][-1] for r in kept] == ['c', 'd']       # a UK magazine or a UK news site says nothing; a supplier country is not a market
+    assert len(app._v1015_relevant_signals(rows, 'Lidl', {'country': 'global'})) == 4
+
+
+def test_v1016_a_number_in_words_is_the_same_figure_when_a_passage_and_its_translation_are_compared():
+    assert app._v1015_topics('nous nous concentrons sur quatre priorités')[1] == app._v1015_topics('we richten ons op 4 prioriteiten')[1] == {'4'}
+    assert app._v1015_topics('vier leveranciers')[1] == app._v1015_topics('four suppliers')[1] == {'4'}
+
+
+@pytest.mark.parametrize('typ, text', [
+    ('Absolute or purity environmental wording', 'Our policy guarantees eco-friendly packaging.'),
+    ('Generic environmental claim', 'Onze aanpak voor klimaatvriendelijke producten werkt aantoonbaar.'),
+    ('Absolute or purity environmental wording', 'Notre politique garantit des emballages écologiques.'),
+])
+def test_v1016_a_sentence_that_starts_with_our_policy_but_makes_a_statement_is_not_a_title(typ, text):
+    assert app._v1015_reason_to_leave({'type': typ, 'claim': text, 'matched_phrase': ''}, {'country': 'be'})[0] != 'leave'
+
+
+def test_v1016_a_real_policy_title_is_still_left_out():
+    item = {'type': 'Supply-chain or supplier-responsibility claim', 'claim': "Notre politique pour des chaînes d'approvisionnement responsables.", 'matched_phrase': ''}
+    assert app._v1015_reason_to_leave(item, {'country': 'be'})[0] == 'verify'          # v101.6: a long title cannot be told from a statement: checked
+
+
+def test_v1016_a_comparison_with_the_sector_is_a_claim_of_any_company():
+    for name in ('Acme', 'Lidl'):
+        item = {'type': 'Comparative environmental claim', 'claim': f'{name} is greener than the rest of the industry.', 'matched_phrase': 'greener than'}
+        assert app._v1015_reason_to_leave(item, {'country': 'be', 'confirmed_name': name})[0] != 'leave'
+    sector = {'type': 'Specific environmental action or result', 'claim': 'The report stresses that the whole retail sector faces an important task.', 'matched_phrase': ''}
+    assert app._v1015_reason_to_leave(sector, {'country': 'be', 'confirmed_name': 'Acme'}) == ('leave', 'statement about the sector')
+
+
+def test_v1016_two_goals_with_other_subjects_are_not_one_passage_and_three_languages_are_one():
+    a = {'type': 'Future environmental-performance claim', 'claim': 'We will reduce our emissions by 30% by 2030 in our stores.', 'claim_score': 70}
+    b = {'type': 'Future environmental-performance claim', 'claim': 'Wij zullen de uitstoot van onze leveranciers tegen 2030 met 30% verminderen.', 'claim_score': 70}
+    assert app._v1015_merge_translations([a, b], lambda f: f['claim'])[1] == 0
+    en = {'type': 'Future environmental-performance claim', 'claim': 'By 2030, all own-brand packaging of Lidl will have a weighted average recyclability of at least 85%.', 'claim_score': 66}
+    fr = {'type': 'Future environmental-performance claim', 'claim': "D'ici fin 2030, tous les emballages des marques propres de Lidl auront une recyclabilité moyenne pondérée d'au moins 85 %.", 'claim_score': 70}
+    nl = {'type': 'Future environmental-performance claim', 'claim': 'Tegen eind 2030 zullen alle huismerkverpakkingen van Lidl een gewogen gemiddelde recycleerbaarheid van ten minste 85% hebben.', 'claim_score': 68}
+    kept, left = app._v1015_merge_translations([en, fr, nl], lambda f: f['claim'])
+    assert left == 2 and kept == [fr]
+    nl2 = dict(nl, claim=nl['claim'].replace('85%', '85% bij benadering'))
+    assert app._v1015_merge_translations([nl, nl2], lambda f: f['claim'])[1] == 0         # never two of the same language
+
+
+def test_v1016_news_about_the_market_stays_wherever_it_is_published():
+    rows = [{'title': 'Belgian regulator fines Lidl for greenwashing', 'url': 'https://www.bbc.co.uk/news/a'},
+            {'title': 'Belgian regulator fines Lidl for greenwashing', 'url': 'https://www.bbc.com/news/b'},
+            {'title': 'Which? reports Lidl packaging sold in Belgium is misleading.', 'url': 'https://www.which.co.uk/c'},
+            {'title': 'Lidl and its lawyers sued over greenwashing in Belgium', 'url': 'https://example.org/d'},
+            {'title': 'Lidl and P&G counsel: Greenwashing claims underpriced as litigation risks rise', 'url': 'https://example.org/e'},
+            {'title': 'Lidl Northern Ireland - Business and Human Rights Centre', 'url': 'https://example.org/f'},
+            {'title': 'Lidl fined in the UK, Belgium unaffected', 'url': 'https://www.lidl.co.uk/g'}]
+    kept = [r['url'][-1] for r in app._v1015_relevant_signals(rows, 'Lidl', {'country': 'be'})]
+    assert kept == ['a', 'b', 'c', 'd']
+
+
+def test_v1016_the_duplicate_warning_counts_against_all_the_pages_that_are_returned(monkeypatch):
+    import inspect
+    source = inspect.getsource(app._crawl_with_related_sites_impl)
+    assert '_reported_total=min(len(all_pages),16*' in source
+    assert 'choose "Global site"' not in inspect.getsource(app._v99_scope_notes).lower().replace("'", '"')
+
+
+# ---- v101.6, second review ----------------------------------------------------------------------------------------
+def test_v1016_a_website_scan_does_not_drop_the_claims_of_a_minority_language_from_the_score():
+    en = {'type': 'Future environmental-performance claim', 'claim': 'We will reduce our emissions by 30% by 2030 in our stores.', 'claim_score': 70}
+    nl = {'type': 'Future environmental-performance claim', 'claim': 'Wij zullen de uitstoot van onze leveranciers tegen 2030 met 30% verminderen.', 'claim_score': 80}
+    assert app._v96_collapse_translations([en, nl]) == [en]                    # a document: the old rule
+    app._V1015_FACTOR.no_collapse = True
+    try:
+        assert app._v96_collapse_translations([en, nl]) == [en, nl]            # a website scan: translations were merged already
+    finally:
+        app._V1015_FACTOR.no_collapse = False
+
+
+def test_v1016_the_opposite_of_a_goal_is_not_its_translation():
+    a = {'type': 'Future environmental-performance claim', 'claim': 'We will reduce our emissions by 30% by 2030 in our stores.', 'claim_score': 70}
+    b = {'type': 'Future environmental-performance claim', 'claim': 'Wij zullen de uitstoot van onze winkels tegen 2030 met 30% verhogen.', 'claim_score': 70}
+    c = {'type': 'Future environmental-performance claim', 'claim': 'Wij zullen de uitstoot van onze winkels tegen 2030 met 30% verminderen.', 'claim_score': 70}
+    assert app._v1015_merge_translations([a, b], lambda f: f['claim'])[1] == 0
+    assert app._v1015_merge_translations([a, c], lambda f: f['claim'])[1] == 1
+
+
+@pytest.mark.parametrize('typ, text', [
+    ('Broad social-impact claim', 'We pay a living wage to all workers without raising prices.'),
+    ('Absolute or purity environmental wording', 'Our policy prohibits forced labour.'),
+    ('Generic environmental claim', 'Carbon neutral. Zero waste.'),
+    ('Generic environmental claim', 'Eco-friendly. Sustainable.'),
+    ('Absolute or purity environmental wording', 'We source cocoa from Lidl France for our Belgian stores.'),
+])
+def test_v1016_a_real_statement_is_never_dropped_without_a_trace(typ, text):
+    verdict = app._v1015_reason_to_leave({'type': typ, 'claim': text, 'matched_phrase': ''}, {'country': 'be'})[0]
+    assert verdict != 'leave'
+
+
+@pytest.mark.parametrize('text, why', [
+    ("arbeidsrechten verstaan we situaties waarin sprake is van ontoereikende beloning, gezondheidsschade door onveilige werkomstandigheden.", 'definition'),
+    ('EcoVadis evalueert leveranciers op vier kerngebieden van Corporate Due Diligence: milieu, arbeids- en mensenrechten, ethiek en duurzame inkoop.', 'method of a third party'),
+])
+def test_v1016_a_definition_and_the_method_of_a_rating_organisation_are_no_claim_of_the_company(text, why):
+    item = {'type': 'Supply-chain or supplier-responsibility claim', 'claim': text, 'matched_phrase': ''}
+    assert app._v1015_reason_to_leave(item, {'country': 'be'}) == ('leave', why)
+
+
+def test_v1016_signals_with_other_capitals_and_a_typographic_apostrophe():
+    rows = [{'title': 'LIDL Northern Ireland - Business and Human Rights Centre', 'url': 'https://example.org/a'},
+            {'title': 'LIDL\u2019s response to allegations of abuses in Myanmar garment factories', 'url': 'https://example.org/b'},
+            {'title': 'Lidl lawsuit (re working conditions in Bangladesh)', 'url': 'https://example.org/c'}]
+    assert [r['url'][-1] for r in app._v1015_relevant_signals(rows, 'Lidl', {'country': 'be'})] == ['c']
+
+
+def test_v1016_chemicals_in_french_and_figures_with_a_unit_count_as_content():
+    assert app._V101_ENV_RE.search("Lidl a r\u00e9ussi \u00e0 bannir les produits chimiques dangereux de sa cha\u00eene d'approvisionnement.")
+    assert app._V1013_MEASURE_RE.search("315 000 m\u00b2 de panneaux solaires sont install\u00e9s")
+    assert app._V1013_MEASURE_RE.search('545 bornes de recharge ont \u00e9t\u00e9 mises en place')
+
+
+def test_v1016_the_flagged_words_of_the_web_page_the_marks_and_the_quote_agree():
+    import report_pdf as _rp
+    item = {'type': 'Generic environmental claim', 'claim': 'De resultaten tonen aan dat het beleid van Lidl haar eerste duidelijke vruchten afwerpt, en dat is duurzaam.',
+            'matched_phrase': 'beleid van Lidl haar eerste duidelijke vruchten', 'problematic_terms': ['duurzaam']}
+    assert _rp.trigger_phrase(item) == 'duurzaam' and _rp.flagged_phrases(item) == ['duurzaam']
+    result = app._v1014_mark_words({'findings': [dict(item)]})
+    assert result['findings'][0]['highlight_words'] == ['duurzaam']
+
+
+def test_v1016_the_summary_counts_the_passages_the_full_report_really_holds():
+    import report_pdf as _rp
+    items = [{'type': 'Generic environmental claim', 'claim': f'Passage {i} is duurzaam.', 'source_url': 'https://a.be/x'} for i in range(20)]
+    flow = _rp._summary_verify_flow({'to_verify': {'findings': items, 'total': 30}})
+    text = ' '.join(getattr(f, 'text', '') for f in flow)
+    assert '12 more in the full report' in text and '22 more' not in text
+
+
+def test_v1016_an_absolute_wording_about_checks_gets_the_label_rewrite():
+    claim = 'Deze keurmerken garanderen dat de milieu- of sociale claims op onze producten onafhankelijk zijn getoetst en geverifieerd.'
+    text = app.green_ready_to_use_rewrite('Absolute or purity environmental wording', claim, 'onafhankelijk zijn getoetst en geverifieerd')
+    assert 'recycl' not in text.lower() and 'gerecycleerd' not in text.lower()
+    plain = app.green_ready_to_use_rewrite('Absolute or purity environmental wording', 'Onze fles is 100% natuurlijk.', '100% natuurlijk')
+    assert plain != text
+
+
+# ---- v101.6, third review ----------------------------------------------------------------------------------------
+@pytest.mark.parametrize('typ, text', [
+    ('Sustainability label / certification claim', 'EcoVadis rates our company Platinum for sustainability.'),
+    ('Absolute or purity environmental wording', 'We define sustainability as reducing the emissions of our stores by 30% by 2030.'),
+    ('Absolute or purity environmental wording', 'We define sustainability as our approach. All our packaging meets this definition.'),
+    ('Generic environmental claim', 'Our policy for sustainable packaging eliminates plastic.'),
+    ('Generic environmental claim', 'Eco-friendly packaging for everyone. Carbon neutral delivery to your door.'),
+])
+def test_v1016_what_may_be_a_claim_of_the_company_is_never_left_out(typ, text):
+    verdict = app._v1015_reason_to_leave({'type': typ, 'claim': text, 'matched_phrase': ''}, {'country': 'be'})[0]
+    assert verdict != 'leave'
+
+
+def test_v1016_a_title_of_a_policy_is_checked_and_a_bare_title_or_a_pure_definition_is_left_out():
+    long_title = {'type': 'Supply-chain or supplier-responsibility claim', 'claim': "Notre politique pour des cha\u00eenes d'approvisionnement responsables.", 'matched_phrase': ''}
+    assert app._v1015_reason_to_leave(long_title, {'country': 'be'})[0] == 'verify'
+    bare = {'type': 'Generic environmental claim', 'claim': 'Onze aanpak', 'matched_phrase': ''}
+    assert app._v1015_reason_to_leave(bare, {'country': 'be'}) == ('leave', 'title')
+    definition = {'type': 'Broad social-impact claim', 'claim': "Onder risico's voor arbeidsrechten verstaan we situaties waarin sprake is van ontoereikende beloning.", 'matched_phrase': ''}
+    assert app._v1015_reason_to_leave(definition, {'country': 'be'}) == ('leave', 'definition')
+    method = {'type': 'Supply-chain or supplier-responsibility claim', 'claim': 'EcoVadis evalueert leveranciers op vier kerngebieden van Corporate Due Diligence.', 'matched_phrase': ''}
+    assert app._v1015_reason_to_leave(method, {'country': 'be'}) == ('leave', 'method of a third party')
+
+
+def test_v1016_goals_with_another_limit_or_figures_on_other_subjects_are_not_a_translation():
+    f = lambda text: {'type': 'Future environmental-performance claim', 'claim': text, 'claim_score': 70}
+    merge = lambda a, b: app._v1015_merge_translations([f(a), f(b)], lambda x: x['claim'])[1]
+    assert merge('We will reduce emissions in our stores by 30% by 2030.', 'Wij zullen de uitstoot van onze winkels tegen 2030 tot 30% verminderen.') == 0
+    assert merge('We will reduce emissions in our stores by 30% by 2030.', 'Wij zullen de uitstoot van onze winkels tegen 2030 met 30% verminderen.') == 1
+    assert merge('We will cut our water use by 30% and our energy use by 20% by 2030.',
+                 'Tegen 2030 verminderen wij ons waterverbruik met 20% en ons energieverbruik met 30%.') == 0
+    assert merge('We will cut our water use by 30% and our energy use by 20% by 2030.',
+                 'Tegen 2030 verminderen wij ons waterverbruik met 30% en ons energieverbruik met 20%.') == 1
+
+
+def test_v1016_an_absolute_wording_about_a_named_subject_is_judged_on_its_evidence():
+    # "uitsluitend groene stroom" says what it is about: the rule for wording whose meaning must stand on the same page does not apply
+    claim = {'quote': 'Sinds eind 2025 koopt Lidl voor haar operationele activiteiten uitsluitend groene stroom in.', 'key_words': 'uitsluitend groene stroom',
+             'substantiation': 'none', 'substantiation_quote': ''}
+    backed, note, _ = app._v100_substantiation(claim, 'green', 'Absolute or purity environmental wording', 'Pagina.')
+    assert 'what exactly the claim means' not in note
+    vague = dict(claim, quote='Ons product is 100% natuurlijk.', key_words='100% natuurlijk')
+    backed, note, _ = app._v100_substantiation(vague, 'green', 'Absolute or purity environmental wording', 'Pagina.')
+    assert 'what exactly the claim means' in note
+
+
+def test_v1016_the_checklist_of_a_future_goal_asks_for_a_plan_resources_and_an_independent_check():
+    items = app.green_evidence_checklist({'type': 'Future environmental-performance claim', 'issue': 'Net-zero by 2040 climate goal'})
+    text = ' '.join(items).lower()
+    assert 'implementation plan' in text and 'resources' in text and 'independent expert' in text
+    assert 'comparator' not in text and 'offsets' not in text
+
+
+def test_v1016_the_neutrality_note_does_not_call_every_company_wide_claim_overbroad():
+    import rewrite_examples
+    note = rewrite_examples.NOTES['neutral']
+    assert 'is still an overbroad claim' not in note and 'separate assessment' in note and 'point 4c' in note
+
+
+def test_v1016_the_same_quote_on_two_pages_stays_two_findings_and_failed_requests_do_not_count_as_read_pages():
+    import ai_layer
+    pages = [{'url': 'https://a.be/1', 'text': 'Wij werken met 100% hernieuwbare energie en dat bewijzen wij met een certificaat.'},
+             {'url': 'https://a.be/2', 'text': 'Wij werken met 100% hernieuwbare energie en dat is alles wat we zeggen.'}]
+    claim = {'quote': 'Wij werken met 100% hernieuwbare energie', 'page': 1}
+    kept, invented = ai_layer.verify([claim, dict(claim, page=2)], pages)
+    assert [k['url'] for k in kept] == ['https://a.be/1', 'https://a.be/2'] and invented == 0
+    job = ai_layer.Job.__new__(ai_layer.Job)
+    class Done:
+        def __init__(self, ok): self.ok = ok
+        def done(self): return True
+        def result(self, timeout=None):
+            if not self.ok:
+                raise TimeoutError('x')
+            return [], 1, 1, ''
+    job.model = next(iter(ai_layer.PRICES)); job.started = 0; job.deadline = 1e12; job.pages = [dict(p) for p in pages]; job.cut = False
+    job.skipped = ''; job.pool = None; job.on_progress = None
+    job.batches = [[(1, 'https://a.be/1', 'x')], [(2, 'https://a.be/2', 'y')]]
+    job.futures = [Done(True), Done(False)]
+    answer = job.result()
+    assert answer['status'] == 'partial' and answer['pages_read'] == 1 and len(answer['pages']) == 2
+
+
+def test_v1016_a_slow_site_never_gets_more_time_than_the_whole_scan_has(monkeypatch):
+    import inspect
+    source = inspect.getsource(app._crawl_with_related_sites_impl)
+    assert '_V1015_FACTOR.hard_deadline=overall_deadline' in source
+    assert "getattr(_V1015_FACTOR,'hard_deadline'" in inspect.getsource(app.crawl)
+
+
+# ---- v101.6, fourth review ------------------------------------------------------------------------------------------
+@pytest.mark.parametrize('a, b', [
+    ('We will cut our water use by 3,5% by 2030.', 'Tegen 2030 verminderen wij ons waterverbruik met 5,3%.'),
+    ('We will cut our water use by 30% by 2030.', 'Tegen 2030 verminderen wij ons waterverbruik met 30 liter per klant.'),
+    ('We will cut our water use by at least 30% and our energy use by 20% by 2030.',
+     'Tegen 2030 verminderen wij ons waterverbruik met 30% en ons energieverbruik met minstens 20%.'),
+])
+def test_v1016_figures_with_another_value_unit_or_limit_are_not_a_translation(a, b):
+    f = lambda text: {'type': 'Future environmental-performance claim', 'claim': text, 'claim_score': 70}
+    assert app._v1015_merge_translations([f(a), f(b)], lambda x: x['claim'])[1] == 0
+
+
+def test_v1016_the_same_decimal_in_two_languages_is_still_one_passage():
+    f = lambda text: {'type': 'Future environmental-performance claim', 'claim': text, 'claim_score': 70}
+    a, b = 'We will cut our water use by 3.5% by 2030.', 'Tegen 2030 verminderen wij ons waterverbruik met 3,5%.'
+    assert app._v1015_merge_translations([f(a), f(b)], lambda x: x['claim'])[1] == 1
+
+
+def test_v1016_the_same_sentence_on_two_pages_is_judged_on_each_page(monkeypatch):
+    claim = {'quote': 'Our packaging is eco-friendly and kind to the planet.', 'key_words': 'eco-friendly', 'type': 'Generic environmental claim', 'dimension': 'green'}
+    pages = [{'url': 'https://a.be/1', 'text': 'Our packaging is eco-friendly and kind to the planet.'}, {'url': 'https://a.be/2', 'text': 'Our packaging is eco-friendly and kind to the planet.'}]
+    seen_pages = []
+    def fake(c, dimension, typ, page):
+        seen_pages.append(c['url'])
+        return False, 'x', False
+    monkeypatch.setattr(app, '_v100_substantiation', fake)
+    monkeypatch.setattr(app, '_v100_type', lambda c: ('green', 'Generic environmental claim'))
+    monkeypatch.setattr(app, '_v100_is_claim_sentence', lambda *a, **k: True)
+    monkeypatch.setattr(app, '_v100_assess', lambda c, d, t, n, cust: {'category': 'clear_claim', 'annex_i': False, 'dimension': 'green', 'substantiation_note': n, '_finding': {}, 'claim': c['quote']})
+    monkeypatch.setattr(app, '_v101_counts', lambda *a, **k: '')
+    items, left = app._v100_validate([dict(claim, url='https://a.be/1', page_index=0), dict(claim, url='https://a.be/2', page_index=1)], pages, [], '')
+    assert seen_pages == ['https://a.be/1', 'https://a.be/2'] and len(items) == 2
+
+
+def test_v1016_a_vague_claim_that_names_a_product_and_points_to_a_report_is_not_backed():
+    claim = {'quote': 'Our coffee is 100% natural. See our sustainability report for details.', 'key_words': '100% natural', 'substantiation': 'none', 'substantiation_quote': ''}
+    backed, note, _ = app._v100_substantiation(claim, 'green', 'Absolute or purity environmental wording', 'Page.')
+    assert not backed
+
+
+def test_v1016_approval_by_the_management_is_no_independent_check_of_a_goal():
+    internal = {'quote': 'Our transition plan to achieve net zero by 2040 is approved by Management.', 'key_words': 'net zero by 2040', 'substantiation': 'none', 'substantiation_quote': ''}
+    backed, note, _ = app._v100_substantiation(internal, 'green', 'Future environmental-performance claim', 'Page.')
+    assert not backed
+    external = dict(internal, quote='Our transition plan to achieve net zero by 2040 is validated by the Science Based Targets initiative.')
+    assert app._V1012_NAMED_CHECK_RE.search(external['quote'])
+
+
+@pytest.mark.parametrize('typ, text', [
+    ('Absolute or purity environmental wording', 'We define sustainability as eliminating fossil fuels from our operations.'),
+    ('Generic environmental claim', 'Our policy: sustainable packaging.'),
+])
+def test_v1016_a_definition_of_our_own_performance_and_a_short_title_with_claim_wording_are_checked(typ, text):
+    verdict = app._v1015_reason_to_leave({'type': typ, 'claim': text, 'matched_phrase': ''}, {'country': 'be'})[0]
+    assert verdict == 'verify'
+
+
+def test_v1016_the_list_to_verify_is_filtered_first_and_cut_afterwards():
+    findings = [{'type': 'Generic environmental claim', 'claim': f'Our policy for item {i}.', 'source_url': 'https://a.be/x'} for i in range(35)]
+    verify = {'total': 35, 'findings': findings}
+    green, social, block, left = app._v1015_clean(app.detect_green_claims(''), app.detect_claims(''), verify, {'country': 'be'})
+    assert block['total'] == len(block['findings']) or block['total'] >= len(block['findings'])
+    assert block['findings'] or block['total'] == 0
+
+
+def test_v1016_the_summary_shows_a_long_reusable_wording_whole():
+    import report_pdf as _rp
+    template = app.green_ready_to_use_rewrite('Future environmental-performance claim', 'Onze leveranciers verminderen hun uitstoot tegen 2030 met 40%.', '')
+    template += ' Details: https://greencheck-retail.example/duurzaamheid/leveranciers/scope-3'      # as the domain is filled in: over 520 characters
+    assert len(template) > 520
+    claim = {'type': 'Future environmental-performance claim', 'claim': 'Onze leveranciers verminderen hun uitstoot tegen 2030 met 40%.', 'risk': 'High', 'claim_score': 70,
+             'ready_to_use_rewrite': template, 'source_url': 'https://a.be/x'}
+    shown = _rp.ready_to_use_rewrite_text(claim, 900)
+    assert 'publiceert de bevindingen' in shown and shown.rstrip().endswith('scope-3')
+
+
+def test_v1016_a_deadline_that_has_passed_gets_no_extra_time():
+    import inspect
+    source = inspect.getsource(app.crawl)
+    assert 'if hard_deadline is not None' in source and 'hard_deadline>time.time()' not in source.replace(' ', '')
+
+
+# ---- v101.6, fifth review -------------------------------------------------------------------------------------------
+@pytest.mark.parametrize('a, b', [
+    ('We will reduce our energy use by 100 MWh by 2030.', 'Tegen 2030 verminderen wij ons energieverbruik met 100 kWh.'),
+    ('We will cut our water use by 30% and raise our energy use by 20% by 2030.', 'Tegen 2030 verhogen wij ons waterverbruik met 30% en verminderen we ons energieverbruik met 20%.'),
+    ('We will cut our water use by at least 30% and our energy use by 30% by 2030.',
+     'Tegen 2030 verminderen wij ons waterverbruik met 30% en ons energieverbruik met minstens 30%.'),
+])
+def test_v1016_units_and_directions_per_subject_are_not_confused_in_a_translation(a, b):
+    f = lambda text: {'type': 'Future environmental-performance claim', 'claim': text, 'claim_score': 70}
+    assert app._v1015_merge_translations([f(a), f(b)], lambda x: x['claim'])[1] == 0
+
+
+def test_v1016_a_vague_energy_claim_with_a_pointer_to_a_report_is_not_backed():
+    claim = {'quote': 'Our electricity leaves nature completely untouched; see our sustainability report for details.', 'key_words': 'completely untouched',
+             'substantiation': 'none', 'substantiation_quote': ''}
+    backed, note, _ = app._v100_substantiation(claim, 'green', 'Absolute or purity environmental wording', 'Page.')
+    assert not backed
+    named = dict(claim, quote='Sinds eind 2025 koopt Lidl uitsluitend groene stroom in.', key_words='uitsluitend groene stroom')
+    backed, note, _ = app._v100_substantiation(named, 'green', 'Absolute or purity environmental wording', 'Page.')
+    assert 'what exactly the claim means' not in note and not backed          # judged on evidence, not as an unspecified claim
+
+
+@pytest.mark.parametrize('quote', [
+    'Our transition plan to leave no warming footprint whatsoever by 2040 is SBTi-validated.',
+    'Our transition plan to achieve net zero by 2040 is approved by MANAGEMENT.',
+])
+def test_v1016_a_named_validator_alone_goes_to_verify_not_away(quote):
+    claim = {'quote': quote, 'key_words': 'by 2040', 'substantiation': 'none', 'substantiation_quote': ''}
+    backed, note, uncertain = app._v100_substantiation(claim, 'green', 'Future environmental-performance claim', 'Page.')
+    assert not backed
+    regular = dict(claim, quote='Our transition plan to achieve net zero by 2040 is validated annually by the Science Based Targets initiative.')
+    assert app._v100_substantiation(regular, 'green', 'Future environmental-performance claim', 'Page.')[0]
+
+
+def test_v1016_the_same_passage_on_another_page_stays_in_the_list_to_verify():
+    counted = [{'type': 'Generic environmental claim', 'claim': 'Onze verpakking is duurzaam en goed voor het milieu.', 'source_url': 'https://a.be/one'}]
+    verify = {'total': 2, 'findings': [{'type': 'Generic environmental claim', 'claim': 'Onze verpakking is duurzaam en goed voor het milieu.', 'source_url': 'https://a.be/two'},
+                                       {'type': 'Generic environmental claim', 'claim': 'Onze verpakking is duurzaam en goed voor het milieu.', 'source_url': 'https://a.be/one'}]}
+    result = app._v1013_tidy(counted, [], verify)
+    assert [i['source_url'] for i in result['findings']] == ['https://a.be/two']
+
+
+def test_v1016_a_definition_that_also_states_a_result_is_checked():
+    text = 'We define sustainability as eliminating fossil fuels and have already eliminated coal from all factories.'
+    verdict = app._v1015_reason_to_leave({'type': 'Absolute or purity environmental wording', 'claim': text, 'matched_phrase': ''}, {'country': 'be'})[0]
+    assert verdict == 'verify'

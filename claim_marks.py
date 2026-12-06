@@ -93,6 +93,15 @@ def has_claim_word(text):
     return bool(_CLAIM.search(fold(text or "")))
 
 
+def relevant_phrases(claim_type, phrases):
+    """The phrases a report may mark and quote around. For wording that is itself the problem (generic, absolute) a long phrase
+    without a claim word of its own ("milieubeleid van Lidl haar eerste duidelijke vruchten") is not one."""
+    kept = [re.sub(r"\s+", " ", str(p)).strip() for p in phrases or () if p and str(p).strip()]
+    if re.match(r"(?:generic|absolute)", str(claim_type or "").strip(), re.I):
+        kept = [x for x in kept if len(x.split()) <= 3 or has_claim_word(x)]
+    return kept
+
+
 def words(text, phrases=()):
     """The marked words as they stand in the text, each once."""
     out = []

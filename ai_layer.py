@@ -213,9 +213,9 @@ def verify(claims, pages):
         if index is None:
             invented += 1
             continue
-        if wanted in seen:
+        if (index, wanted) in seen:                 # the same quote on another page is kept: the backing can differ per page
             continue
-        seen.add(wanted)
+        seen.add((index, wanted))
         key = str(claim.get('key_words', '') or '').strip()
         backing = str(claim.get('substantiation_quote', '') or '').strip()
         kept.append(dict(claim, quote=quote, url=pages[index]['url'], page_index=index,
@@ -318,12 +318,13 @@ class Job:
         self.started = time.time()
         self.deadline = self.started + _number('AI_CLAIMS_TIMEOUT_SECONDS', 120.0)
         self.pages, self.cut = choose_pages(segments, int(_number('AI_CLAIMS_MAX_CHARS', 200000)))
-        self.skipped, self.pool, self.futures = '', None, []
+        self.skipped, self.pool, self.futures, self.batches = '', None, [], []
         self.on_progress = None          # optional: called with (requests finished, requests in all) while result() waits
         if not self.pages:
             self.skipped = 'there was no readable page text'
             return
         batches = make_batches(self.pages)
+        self.batches = batches
         # the most all requests together can cost is set aside before the first one is sent
         holds = [worst_case(self.model, company, batch) for batch in batches]
         if not SPEND.reserve(sum(holds)):
@@ -344,7 +345,8 @@ class Job:
 
     def result(self):
         claims, failed, tokens = [], 0, [0, 0]
-        for future in self.futures:
+        read_urls = set()                    # pages of the requests that really finished
+        for future, batch in zip(self.futures, self.batches or [None] * len(self.futures)):
             if self.on_progress:
                 self.on_progress(sum(f.done() for f in self.futures), len(self.futures))
             try:
@@ -359,6 +361,8 @@ class Job:
             if problem:
                 print(f'[ai] request incomplete: {problem}', flush=True)
                 failed += 1
+            elif batch:
+                read_urls.update(part[1] for part in batch)
         if self.pool:
             self.pool.shutdown(wait=False, cancel_futures=True)
         kept, invented = verify(claims, self.pages)
@@ -372,5 +376,6 @@ class Job:
             status = 'failed'
         else:
             status = 'partial' if failed else 'done'
-        return {'status': status, 'reason': self.skipped, 'claims': kept, 'invented': invented, 'pages': self.pages,
+        pages_read = len(read_urls) if (self.futures and failed) else len(self.pages)
+        return {'status': status, 'reason': self.skipped, 'claims': kept, 'invented': invented, 'pages': self.pages, 'pages_read': pages_read,
                 'pages_cut': self.cut, 'model': self.model, 'model_name': MODEL_NAMES[self.model], 'usd': round(usd, 4)}
