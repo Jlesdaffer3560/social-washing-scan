@@ -103,8 +103,8 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_8_topic_rewrites"
-APP_RELEASE_LABEL="v101.8"
+APP_VERSION="hostable_v101_9_dateline_and_source_titles"
+APP_RELEASE_LABEL="v101.9"
 APP_RELEASE_DATE="2026-12-05"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
@@ -1720,7 +1720,7 @@ def _v93_extract_report_year(url,text,kind=None):
                 window=low[max(0,m.start()-radius):m.end()+radius]
                 if _REPORT_YEAR_KEYWORD_RE.search(window):
                     return year
-    return _v96_extract_update_year(text)
+    return _v96_extract_update_year(text) or (_v1019_dateline_year(text) if is_page or kind=='pdf' else None)
 
 # v96.21: a policy that states "Last updated May 2020" has no report keyword next to its year, so the check above never saw it
 # (the Schwarz Group human-rights policy on the Lidl scan). A year directly after an update/publication phrase counts as the
@@ -1742,6 +1742,32 @@ def _v96_extract_update_year(text):
             if re.search(_MONTHS_RE+r'\b',m.group(0)[:-4],re.I) or ':' in m.group(0)[:-4]:
                 years.append(int(m.group(1)))
     return max(years) if years else None
+
+# v101.9: a press release shows its date as a line of its own below the headline ("26/5/21", "26 mai 2021", "May 26, 2021"), without
+# the word "published" in front of it (the Lidl press release of May 2021 was read as a current page).
+_V1019_DATELINE_RES=(
+    re.compile(r"^(\d{1,2})\s?[/.\-]\s?(\d{1,2})\s?[/.\-]\s?((?:20)?\d{2})$"),
+    re.compile(r"^(\d{1,2})(?:st|nd|rd|th|er|e)?\.?\s+(?:of\s+)?"+_MONTHS_RE+r"\.?,?\s+(20[12]\d)$",re.I),
+    re.compile(r"^"+_MONTHS_RE+r"\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20[12]\d)$",re.I),
+)
+
+def _v1019_dateline_year(text):
+    """Year of a date that stands alone on a short line in the first 1,500 characters of a page (the date of a press release or
+    news item), else None. A date in running text is not a dateline."""
+    head=(text or '')[:1500]
+    for line in head.split('\n'):
+        line=line.strip().strip('\u200b').strip()
+        if not line or len(line)>32 or not re.search(r'\d',line):
+            continue
+        for rx in _V1019_DATELINE_RES:
+            m=rx.match(line)
+            if not m:
+                continue
+            raw=m.group(m.lastindex)
+            year=int(raw) if len(raw)==4 else 2000+int(raw)
+            if 2015<=year<=2035:
+                return year
+    return None
 
 def _v93_document_predates_screening_cutoff(url,text):
     """True only when _v93_extract_report_year() finds an explicit, confident report year
@@ -14637,6 +14663,22 @@ def _v96_external_age_status(r):
         return 'unknown'
     return 'older' if this_year-year>=EXTERNAL_OLD_AFTER_YEARS else 'recent'
 
+_V1019_BARE_TITLE_RE=re.compile(r"^\W*(?:instagram|facebook|twitter|x|linkedin|youtube|tiktok|pinterest|reddit|home|homepage|welcome|untitled|"
+                                r"log ?in|sign ?in|just a moment\.*|access denied|404|page not found|index|news|blog)\W*$",re.I)
+
+def _v1019_signal_title(result,host=''):
+    """The title shown for an external source. A title that is only the name of a platform ("Instagram") or of a page type says nothing
+    about the source: use the start of its text, with the site name, instead."""
+    title=re.sub(r'\s+',' ',str((result or {}).get('title','') or '')).strip()
+    if title and not _V1019_BARE_TITLE_RE.match(title) and len(title)>=4:
+        return title
+    body=_v62_clean_external_content((result or {}).get('content',''))
+    if body:
+        first=re.split(r'(?<=[.!?])\s',body,maxsplit=1)[0]
+        first=first if len(first)<=110 else first[:107].rsplit(' ',1)[0]+'...'
+        return (host+': ' if host else '')+first
+    return title or host or 'Source'
+
 def compact_sources(results,limit=6,dimension=None):
     out=[]
     for r in _dedupe_similar_sources(results or [])[:limit]:
@@ -14647,7 +14689,7 @@ def compact_sources(results,limit=6,dimension=None):
         score=r.get('_signal_score',0) or 0
         try: relevance='High' if float(score)>=70 else 'Medium'
         except Exception: relevance='Medium'
-        out.append({'title':(r.get('title','') or '')[:170],'url':url,'source_name':host or kind,
+        out.append({'title':_v1019_signal_title(r,host)[:170],'url':url,'source_name':host or kind,
             'content':_v62_clean_external_content(r.get('content',''))[:320],
             'category':kind,'source_kind':kind,'credibility':source_credibility(r),'provider':r.get('provider',''),
             'published_date':r.get('published_date','') or 'Date not available (age not verified)','status':_source_status(txt),

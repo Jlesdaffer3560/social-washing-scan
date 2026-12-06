@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_8_topic_rewrites'
+    assert app.APP_VERSION == 'hostable_v101_9_dateline_and_source_titles'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -11928,3 +11928,30 @@ def test_v1018_other_claims_get_a_rewrite_on_their_own_topic():
              (c, 'Our delivery vans emit 30% less CO2 than comparable diesel vans.', 'comparative')]
     for ty, text, key in cases:
         assert app.green_rewrite_key(ty, text) == key, (text, app.green_rewrite_key(ty, text))
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# v101.9: a dated press release is recognised as old; the title of an external source is never only a platform name
+# ---------------------------------------------------------------------------------------------------------------------------
+def test_v1019_press_release_with_a_dateline_is_recognised_as_old():
+    page = ("Lidl passe à la vitesse supérieure d'ici 2025\nLidl\n​\nGaleries médias\nLidl.be\nFrançais\n"
+            "Lidl passe à la vitesse supérieure d'ici 2025: un caddie plus durable\nLa chaîne met la barre plus haut\n26/5/21\n"
+            "Qu'il s'agisse de poisson, de porc ou de chocolat, Lidl s'est fixé pour objectif d'accroître la durabilité.")
+    url = 'https://lidl.prezly.com/lidl-passe-a-la-vitesse-superieure-dici-2025-un-caddie-plus-durable'
+    assert app._v93_extract_report_year(url, page, 'html') == 2021
+    assert app._v93_document_predates_screening_cutoff(url, page) is False or app._v93_extract_report_year(url, page, 'html') < app.DOCUMENT_SCREENING_CUTOFF_YEAR
+    for line, year in (('26 mai 2021', 2021), ('May 26, 2021', 2021), ('26.05.2021', 2021), ('12 maart 2022', 2022)):
+        assert app._v1019_dateline_year('Titel\n' + line + '\nTekst') == year, line
+    # a date inside running text, or far down the page, is not the date of the page
+    assert app._v1019_dateline_year('Tekst\nWe groeiden op 26/5/21 met 12%.\nMeer tekst') is None
+    assert app._v1019_dateline_year('x\n' * 900 + '26/5/21\n') is None
+    # a current dateline keeps the page
+    assert app._v1019_dateline_year('Titel\n' + '3 november 2026' + '\nTekst') == 2026
+
+
+def test_v1019_external_source_title_is_never_only_a_platform_name():
+    result = {'title': 'Instagram', 'content': "A November 2020 Greenpeace Unearthed investigation traced soya from Brazil's Cerrado, where it documented 800 square kilometres of clearance."}
+    title = app._v1019_signal_title(result, 'consciousspend.com')
+    assert title.startswith('consciousspend.com: A November 2020 Greenpeace') and 'Instagram' not in title
+    assert app._v1019_signal_title({'title': 'Lidl accused of greenwashing over packaging'}, 'x.com') == 'Lidl accused of greenwashing over packaging'
+    assert app._v1019_signal_title({'title': 'Home', 'content': ''}, 'x.com') == 'Home'     # nothing better to show
