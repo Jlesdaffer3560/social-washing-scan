@@ -545,6 +545,8 @@ def claim_excerpt(claim, max_chars=220):
         i = claim_marks.find(text, phrase)
         if i >= 0:
             phrase = text[i:i + len(phrase)]               # as it stands in the passage
+            if i + len(phrase) <= max_chars - 12:          # v101.7: the flagged words are in the first part: show the passage from its start
+                return bounded_text(text, max_chars)
             # v93.61: the before/after context windows here used to be a FIXED 80/110 chars
             # regardless of max_chars. For a small budget (e.g. the appendix table's
             # max_chars=100), "Context: " (9 chars) plus even a modest before-window could by
@@ -1656,7 +1658,7 @@ def risk_driver_table(selected, max_rows=4):
     for index, cluster in enumerate(selected[:max_rows], 1):
         claim = cluster["representative"]
         title = claim_title(claim) + occurrence_count_label(cluster, compact=True)
-        middle = [Paragraph(t(bounded_text(title, 80)), RS["item"]), Paragraph(_highlight(claim, 82), RS["quote_s"])]
+        middle = [Paragraph(t(bounded_text(title, 80)), RS["item"]), Paragraph(_highlight(claim, 150), RS["quote_s"])]
         right = [_RiskBadge(claim_risk(claim), risk_color(claim_risk(claim)), width=21 * mm, height=7 * mm)]
         rows.append([_Chip(index, risk_color(claim_risk(claim))), middle, right])
     if not rows:

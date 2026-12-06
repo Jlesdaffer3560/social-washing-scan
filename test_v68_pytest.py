@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_6_review_fixes_5'
+    assert app.APP_VERSION == 'hostable_v101_7_review_of_lidl_reports'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -11753,3 +11753,100 @@ def test_v1016_a_definition_that_also_states_a_result_is_checked():
     text = 'We define sustainability as eliminating fossil fuels and have already eliminated coal from all factories.'
     verdict = app._v1015_reason_to_leave({'type': 'Absolute or purity environmental wording', 'claim': text, 'matched_phrase': ''}, {'country': 'be'})[0]
     assert verdict == 'verify'
+
+
+# ---- v101.7, check of the live Lidl report ----------------------------------------------------------------------------
+@pytest.mark.parametrize('url, pref, conflict', [
+    ('https://corporate.lidl.com.cy/en/responsibility/position-papers', {'country': 'global'}, True),
+    ('https://corporate.lidl.com.cy/en/responsibility/position-papers', {'country': 'be'}, True),
+    ('https://www.lidl.bg/en/about', {'country': 'global'}, True),
+    ('https://info.lidl/en/our-responsibility/protecting-climate', {'country': 'global'}, False),
+    ('https://www.lidl.be/nl/duurzaamheid', {'country': 'be'}, False),
+    ('https://www.lidl.cy/en/about', {'country': 'cy'}, False),
+])
+def test_v1017_a_country_domain_is_another_country_than_the_global_site(url, pref, conflict):
+    assert app._v99_url_conflicts(url, pref) is conflict
+
+
+@pytest.mark.parametrize('typ, text', [
+    ('Human-rights or labour-rights claim', 'Living Wages and Incomes In Our Supply Chains.'),
+    ('Supply-chain or supplier-responsibility claim', 'Responsible Sourcing and Fair Labour Practices'),
+])
+def test_v1017_a_heading_without_a_verb_is_checked_not_scored(typ, text):
+    assert app._v1015_reason_to_leave({'type': typ, 'claim': text, 'matched_phrase': ''}, {'country': 'be'})[0] == 'verify'
+
+
+@pytest.mark.parametrize('text', [
+    'We pay a living wage to all our employees in our supply chains.',
+    'In 2025, 100% of our store employees earned a living wage.',
+    'Our suppliers respect human rights in all their factories.',
+])
+def test_v1017_a_real_sentence_is_not_taken_for_a_heading(text):
+    assert not app._v1017_heading_like(text)
+
+
+@pytest.mark.parametrize('typ, text, key', [
+    ('Absolute or purity environmental wording', 'This allows us to reduce potentially harmful leakage emissions to a minimum.', 'emissions'),
+    ('Specific environmental action or result', 'Over 90 battery-electric trucks with trailers are already in use in all Lidl countries (fiscal year 2025).', 'transport'),
+    ('Absolute or purity environmental wording', 'Our cleaner contains no harmful chemicals.', 'materials'),
+    ('Specific environmental action or result', 'Our stores run on green electricity from solar panels.', 'energy'),
+])
+def test_v1017_the_rewrite_follows_what_the_claim_is_about(typ, text, key):
+    assert app.green_rewrite_key(typ, text, '') == key
+
+
+@pytest.mark.parametrize('typ, text, expected', [
+    ('Future environmental-performance claim', 'Al in 2019 stelden Lidl België en Luxemburg wetenschappelijk onderbouwde klimaatdoelstellingen op.', 'verify'),
+    ('Future environmental-performance claim', 'In 2019 we set science-based climate targets.', 'verify'),
+    ('Future environmental-performance claim', 'In 2019 we set a goal: we will cut our emissions by 40% by 2030.', ''),
+    ('Future environmental-performance claim', 'Ons doel is om tegen 2030 onze uitstoot met 40% te verlagen.', ''),
+    ('Human-rights or labour-rights claim', 'Bij het implementeren van onze zorgplicht voor mensenrechten en milieu (human rights due diligence) volgen we een gestructureerde aanpak in 5 fasen: we identificeren risico\'s in onze ketens.', 'verify'),
+    ('Human-rights or labour-rights claim', 'We guarantee that no child labour is used in all our factories.', ''),
+    ('Human-rights or labour-rights claim', 'Our suppliers respect human rights.', ''),
+])
+def test_v1017_a_deed_of_the_past_and_a_process_are_checked_not_scored(typ, text, expected):
+    assert app._v1015_reason_to_leave({'type': typ, 'claim': text, 'matched_phrase': ''}, {'country': 'be'})[0] == expected
+
+
+def test_v1017_a_sentence_of_the_company_itself_is_no_external_concern():
+    rows = [{'title': 'Lidl bottom of recyclable packaging survey, says Which? - BBC News', 'url': 'https://bbc.com/a',
+             'content': 'We are in the process of conducting a comprehensive review of our entire packaging footprint, and estimate that the vast majority...'},
+            {'title': 'Lidl sued over packaging claims', 'url': 'https://news.example/b', 'content': 'We reported that a court case was filed against Lidl.'},
+            {'title': 'Lidl investigated', 'url': 'https://news.example/c', 'content': 'The regulator opened an investigation into Lidl.'}]
+    kept = [r['url'][-1] for r in app._v1015_relevant_signals(rows, 'Lidl', {})]
+    assert kept == ['b', 'c']
+
+
+@pytest.mark.parametrize('text, lang', [
+    ("D'ici 2030, la chaîne de supermarchés souhaite réduire de 36 % les émissions de CO2 tout au long de la chaîne de valeur.", 'fr'),
+    ('Nous avons réduit nos émissions de 20 % depuis 2019.', 'fr'),
+    ('Voor 2030 willen we de uitstoot van de keten met 36% verlagen.', 'nl'),
+    ('We will cut emissions by 20% by 2030.', 'en'),
+])
+def test_v1017_a_french_sentence_full_of_de_gets_a_french_rewrite(text, lang):
+    assert app._rewrite_lang(text) == lang
+
+
+def test_v1017_guarantees_of_origin_are_evidence_for_green_electricity():
+    for text in ("Le reste de l'électricité est acheté sous forme d'électricité verte, couverte par des Garanties d'Origine (GO).",
+                 'The rest of the electricity is bought as green electricity covered by Guarantees of Origin.',
+                 'De rest van de stroom is groene stroom, gedekt door Garanties van Oorsprong.'):
+        assert app._v100_green_evidence(text, False)
+
+
+def test_v1017_since_a_year_in_french_is_a_deed_of_the_past():
+    verdict = app._v1015_reason_to_leave({'type': 'Future environmental-performance claim', 'claim': "Dès 2019, Lidl Belgique et Luxembourg ont établi des objectifs climatiques fondés sur la science.", 'matched_phrase': ''}, {'country': 'be'})[0]
+    assert verdict == 'verify'
+
+
+def test_v1017_confidence_drops_when_more_pages_were_left_out_for_language_than_were_read():
+    log = [{'url': f'https://a.be/{i}', 'skipped_language': 'nl'} for i in range(27)] + [{'url': 'https://a.be/en', 'ok': True}]
+    assert app._v1017_confidence_for_language({'level': 'High', 'reasons': []}, log, 5)['level'] == 'Medium'
+    assert app._v1017_confidence_for_language({'level': 'High', 'reasons': []}, log[:3], 5)['level'] == 'High'
+    assert app._v1017_confidence_for_language({'level': 'Low', 'reasons': []}, log, 5)['level'] == 'Low'
+
+
+def test_v1017_a_passed_target_year_is_noted_for_every_kind_of_claim():
+    text = "D'ici 2025, tous les emballages des marques de distributeur seront recyclables."
+    verdict = app._v1015_reason_to_leave({'type': 'Recycled / recyclable material claim', 'claim': text, 'matched_phrase': ''}, {'country': 'be'})
+    assert verdict[0] == 'verify' and 'target year has passed' in verdict[1]

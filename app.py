@@ -102,8 +102,8 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_6_review_fixes_5"
-APP_RELEASE_LABEL="v101.6"
+APP_VERSION="hostable_v101_7_review_of_lidl_reports"
+APP_RELEASE_LABEL="v101.7"
 APP_RELEASE_DATE="2026-12-05"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
@@ -4514,7 +4514,7 @@ _GREEN_TOPICS=[
      'covered by [what you do about it]. Details: [link]."',
      'sourcing'),
     ('transport',
-     'transport|logistic|logistiek|\\bfleet|vloot|vehicle|voertuig|vervoer|mobility|mobiliteit|\\bflotte|v[eé]hicule|fahrzeug|shipping|verzending|leveringen',
+     'transport|logistic|logistiek|\\bfleet|vloot|vehicle|voertuig|vervoer|mobility|mobiliteit|\\bflotte|v[eé]hicule|fahrzeug|shipping|verzending|leveringen|\\btrucks?\\b|\\blorr(?:y|ies)\\b|\\btrailers?\\b|vrachtwagen|vrachtvervoer|camions?\\b|\\blkw\\b|\\bfreight',
      '"In [year], [X%] of [our vehicles / our deliveries / the kilometres we drive] was [emission-free, e.g. '
      'electric or by rail], measured by [how you count]. Emissions from transport were [X tonnes CO2e], [X%] '
      '[lower/higher] than in [earlier year]. Details: [link]."',
@@ -4607,7 +4607,7 @@ _SOCIAL_TOPIC_TYPES=('human',)
 # Phrases that contain a topic word without being about that topic ("natural resources" is not a claim about
 # natural ingredients), and the wording of a broad human-rights policy, which mentions wages, child labour,
 # unions and training only in passing -- for those the broad human-rights template stays.
-_TOPIC_NOISE=re.compile(r"natural (?:resources|capital|gas|disasters?|environment)|natuurlijke (?:hulpbronnen|rijkdommen|omgeving)|ressources naturelles|nat[u\u00fc]rliche ressourcen|european union|europese unie|union europ[e\u00e9]enne|europ[a\u00e4]ische union")
+_TOPIC_NOISE=re.compile(r"\b(?:harmful|schadelijke?|nocives?|sch[a\u00e4]dliche?)(?=\s+(?:\w+\s+){0,2}(?:emissions?|emissies?|uitstoot|[e\u00e9]missions?|gas(?:es)?|gassen))|natural (?:resources|capital|gas|disasters?|environment)|natuurlijke (?:hulpbronnen|rijkdommen|omgeving)|ressources naturelles|nat[u\u00fc]rliche ressourcen|european union|europese unie|union europ[e\u00e9]enne|europ[a\u00e4]ische union")
 _SOCIAL_BROAD_RE=re.compile(r"human[- ]rights?|mensenrechten|droits (?:de l.)?homme|menschenrecht")
 
 def _topic_for_text(topics, text, min_hits=1):
@@ -4691,6 +4691,14 @@ def _rewrite_lang(text):
     t=re.sub(r'\s+',' ',str(text or ''))
     lang=_v96_guess_language(t)
     if lang in ('nl','fr'):
+        # v101.7: "de" is the most common word of both languages: a French sentence full of "de" was read as Dutch and got a Dutch rewrite
+        _w=re.findall(r"[a-z\u00e0-\u00ff]+",t.lower())
+        _nl=sum(1 for w in _w if w in _REWRITE_NL_WORDS or w in _REWRITE_NL_MORE or (len(w)>6 and w.endswith(('heid','lijk','lijke','ische','eren','ingen','vrij'))))
+        _fr=sum(1 for w in _w if w in _REWRITE_FR_WORDS or w in _REWRITE_FR_MORE or (len(w)>4 and bool(re.search(r"[\u00e0\u00e2\u00e7\u00e8\u00e9\u00ea\u00eb\u00ee\u00ef\u00f4\u00f9\u00fb\u0153]",w))))
+        if lang=='nl' and _fr>_nl and _fr>=2:
+            return 'fr'
+        if lang=='fr' and _nl>_fr and _nl>=2:
+            return 'nl'
         return lang
     if lang=='en':
         # v98.4: "We werken in Vlaanderen enkel met ethische partners." scored 2 English function words ("we", "in") against 1 Dutch one.
@@ -6295,6 +6303,14 @@ def _v1014_discovery_note(found):
         return []
     return [f'A search for the company\'s own pages and reports added {found} source(s). It does not find everything: check the list of reviewed pages.']
 
+def _v1017_confidence_for_language(confidence, crawl_log, pages_read):
+    """Confidence is at most Medium when more pages were left out because of their language than were read: the report then covers a small
+    part of the site, whatever the number of pages read says."""
+    left=len({e.get('url') for e in crawl_log or [] if e.get('skipped_language')})
+    if left>max(1,pages_read) and confidence.get('level')=='High':
+        confidence=dict(confidence,level='Medium',reasons=list(confidence.get('reasons') or [])+[f'{left} pages in other languages were left out; only {pages_read} were read'])
+    return confidence
+
 def _v1014_languages_note(pref, page_segments, crawl_log):
     """What the reader is told about the languages of this scan."""
     chosen=pref.get('language')
@@ -6491,6 +6507,9 @@ def _v99_url_locale(url):
     except Exception:
         return '',''
 
+_V1017_TLD_COUNTRIES=_V99_COUNTRY_CODES|{'cy','bg','hr','ee','lv','lt','mt','sk','si','rs','ba','mk','md','ua','az','kz','lk','th','vn',
+                                          'ph','tw','pk','bd','ng','ke','eg','tn','ec','ve','cr','gt'}      # the end of an address only
+
 def _v99_url_conflicts(url, pref):
     """True when the address clearly belongs to another country or language than the one the user chose."""
     if not pref.get('country') and not pref.get('language'):
@@ -6498,7 +6517,7 @@ def _v99_url_conflicts(url, pref):
     country,language=_v99_url_locale(url)
     if not country:
         suffix=(urlparse(str(url or '')).hostname or '').rsplit('.',1)[-1].lower()
-        country={'uk':'uk'}.get(suffix, suffix if suffix in _V99_COUNTRY_CODES else '')
+        country={'gb':'uk'}.get(suffix, suffix if suffix in _V1017_TLD_COUNTRIES else '')   # a country domain says the country even when the path only gives a language
     wanted_language=pref.get('language'); wanted_country=pref.get('country')
     if wanted_language and language and language!=wanted_language:
         return True
@@ -6976,7 +6995,7 @@ def _v100_substantiation(claim, dimension, typ, page):
     same_page_only=any(k in t for k in ('generic','climate','absolute','label','certification'))
     future_goal='future' in t and dimension=='green'
     uncertain=bool(nearby) or (not future_goal and ai_sees and (ai_status=='on_same_page' or not same_page_only))
-    if ai_sees:
+    if ai_sees and len(str(ai_quote or '').split())>=5:            # v101.7: a caption of three words is no proof worth naming
         note+=' Not accepted as proof: "'+(ai_quote if len(ai_quote)<=200 else ai_quote[:200].rsplit(' ',1)[0]+' ...')+'"'
     elif nearby:
         note+=' There are figures, names or links nearby: check whether they belong to this claim.'
@@ -7278,6 +7297,36 @@ def _v1015_old_source(url):
     years=[int(y) for y in re.findall(r"(?<!\d)(20[0-3]\d)(?!\d)",name)]
     return max(years) if years and max(years)<=datetime.date.today().year-4 else 0
 
+_V1017_FUTURE_RE=re.compile(r"\b(?:will|shall|aims?|going to|zullen|zal|streven|streeft|willen|wil|gaan|gaat|sera|seront|visons|voulons|aspire\w*|committed to|plannen|plan to)\b|"
+                            r"\b(?:doel|doelstelling|goal|target|ambition|ambitie|objectif)\s+(?:is|zijn|est|are)\b|\b(?:by|tegen|d'ici|before|vanaf|until)\s+(?:the end of\s+|eind\s+)?20\d\d\b",re.I)
+_V1017_PAST_YEAR_RE=re.compile(r"\b(?:in|sinds|since|al in|already in|depuis|d[e\u00e8]s|en)\s+(20[012]\d)\b",re.I)
+_V1017_PROCESS_VERB_RE=re.compile(r"\b(?:volg\w*|voer\w*|stel\w*|identific\w*|monitor\w*|bouw\w*|beoordel\w*|analyse\w*|conduct\w*|carry|carries|assess\w*|follow\w*|set up|develop\w*|build\w*|"
+                                  r"m\u00e8ne\w*|r\u00e9alis\w*|suivons|\u00e9valu\w*|rapporteer\w*|report\w*)\b",re.I)
+_V1017_ASSURANCE_RE=re.compile(r"\b(?:alle|alles|all|every|elke|nooit|never|geen|no|zonder|without|100|garant\w*|zeker\w*|ensure\w*|waarborg\w*|volledig\w*|fully|completely|always|altijd|free from|vrij van)\b|\d\s?%",re.I)
+
+def _v1017_done_in_the_past(text):
+    """A passage about a goal that only says what was done in a year gone by ("Al in 2019 stelden wij doelen op"): no wording of a goal for the future."""
+    years=[int(y) for y in _V1017_PAST_YEAR_RE.findall(_normalize_apostrophes(str(text or '')))]
+    return bool(years) and max(years)<datetime.date.today().year and not _V1017_FUTURE_RE.search(_normalize_apostrophes(str(text or '')))
+
+def _v1017_process_description(text):
+    """Says what we do, step by step, and promises no result: no figure, no absolute word."""
+    plain=_normalize_apostrophes(str(text or ''))
+    return bool(_V1017_PROCESS_VERB_RE.search(plain)) and not _V1017_ASSURANCE_RE.search(plain)
+
+_V1017_SMALL_WORDS=frozenset("a an and or of the in on for to with by at from our your their its as et de du des la le les en pour sur van het een voor met in op bij aan naar".split())
+
+def _v1017_heading_like(text):
+    """A short run of capitalised words with no verb and no figure: the title of a section, not a sentence."""
+    words=[w for w in re.split(r"\s+",str(text or '').strip().rstrip('.:')) if w]
+    if not 3<=len(words)<=12 or re.search(r"\d",text) or _V1015_FRAGMENT_VERB_RE.search(text) or _V1015_CLAIM_VERB_RE.search(text):
+        return False
+    content=[w for w in words if w.lower().strip(',;:') not in _V1017_SMALL_WORDS]
+    if len(content)<3:
+        return False
+    capitalised=sum(1 for w in content if w[:1].isupper())
+    return capitalised>=0.8*len(content) and len(text.split('. '))==1
+
 def _v1015_reason_to_leave(item, pref, to_verify_item=False):
     """('leave', why) for a passage that is no claim of this company, ('verify', note) for one that needs a human check instead of a score,
     ('', '') for one that stays."""
@@ -7346,11 +7395,17 @@ def _v1015_reason_to_leave(item, pref, to_verify_item=False):
             if claim_marks.has_claim_word(text):        # a short slogan can be a claim: it is checked, never dropped without a trace
                 return 'verify','This looks like a heading or menu item. Check whether it is shown to consumers as a statement about the company.'
             return 'leave','heading or menu'
+    if 'future' in typ.lower() and _v1017_done_in_the_past(text):
+        return 'verify','This reports something that was already done (a target that was set), not a goal for the future. Check that the target and the progress made are published.'
+    if re.search(r"human|labour|labor|mensen|arbeids",typ,re.I) and re.search(r"right|recht",typ,re.I) and _v1017_process_description(text):
+        return 'verify','This describes how the company works (a process), not a result that is promised. Check what the process is based on and whether its results are published.'
+    # a heading in capitals ("Living Wages and Incomes In Our Supply Chains.") is a title, not a statement: checked, not scored
+    if _v1017_heading_like(text):
+        return 'verify','This looks like a heading. Check whether it is shown to consumers as a statement about the company, and what it is based on.'
     # a past target year: the goal is not a future goal any more
-    if 'future' in typ.lower():
-        low_year,high_year=_v1015_year_bounds(text)
-        if high_year and high_year<datetime.date.today().year:
-            return 'verify','The target year has passed. Check whether the goal was met and say so, or replace the wording.'
+    low_year,high_year=_v1015_year_bounds(text)
+    if high_year and high_year<datetime.date.today().year:
+        return 'verify','The target year has passed. Check whether the goal was met and say so, or replace the wording.'
     return '',''
 
 _V1015_LEFT_OUT_LABELS={'other country':"passages of another country's version of the company",'price':'statements about prices','heading or menu':'headings and menu items',
@@ -7504,6 +7559,9 @@ def _v1015_relevant_signals(rows, company, pref):
         title=_normalize_apostrophes(str(row.get('title') or ''))
         if answer is not None and answer.search(title):
             continue
+        spoken=_normalize_apostrophes(str(row.get('content') or row.get('snippet') or '')).strip()
+        if re.match(r"\W*(?:we|our|wij|onze|nous|notre)\b",spoken,re.I) and not re.search(r"\b(?:lawsuit|sued|fined?|court|complaint|alleg\w*|accus\w*|investigat\w*|klacht|rechtbank)\b",spoken,re.I):
+            continue                    # the company speaking in an article ("We are in the process of conducting a review ...")
         if re.search(r"\bcounsel\b|\blawyers?\b|\battorneys?\b",title,re.I) and not re.search(
                 r"\b(?:sued|lawsuit|fined?|fines|court|tribunal|rechtbank|boete|veroordeel\w*|condamn\w*|plainte|klacht)\b",title,re.I):
             continue                    # commentary by a law firm, not a case about the company
@@ -7791,6 +7849,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     _no_green=(not green_fs) or is_placeholder_finding(green_fs[0].get('type',''))
     _no_social=(not social_fs) or is_placeholder_finding(social_fs[0].get('type',''))
     confidence_result=build_confidence(pages,social_ext,social_fs,crawl_log,analysed_page_count=analysed_page_count,duplicate_content_info=duplicate_content_info,no_claims_at_all=(_no_green and _no_social))
+    confidence_result=_v1017_confidence_for_language(confidence_result,crawl_log,analysed_page_count if analysed_page_count is not None else len(pages))
     result_inconclusive=bool(confidence_result.get('inconclusive'))
     language_inconclusive=bool(unsupported and _no_green and _no_social and len(unsupported)*2>=len(page_segments))
     result_inconclusive=result_inconclusive or language_inconclusive
@@ -11410,6 +11469,7 @@ _V97_EVIDENCE_RE = re.compile("|".join([
     r"\d+(?:[.,]\d+)?\s?%",
     r"\b\d[\d.,]*\s+(?:audits?|accidents?|incidents?|suppliers?|factories|sites|employees|workers|hours|inspections|trainings?|leveranciers|fabrieken|werknemers|medewerkers|uren|ongevallen|inspecties|opleidingen|fournisseurs|usines|employ[eé]s|travailleurs|heures|formations)\b",
     r"\bper\s+1[., ]?000[., ]?000\b|\bltifr\b|\btrir\b",
+    r"\bguarantees? of origin\b|\bgaranties? d.origine\b|\bgaranties? van oorsprong\b|\bherkomstgaranties?\b|\brego\b",      # v101.7: the instrument that proves where electricity comes from
     r"\baudit\w*|\bgeaudit\w*|\bauditeur\w*",
     r"\bthird[- ]party\b|\bderde partij\b|\bindependent(?:ly)?\s+(?:audit|verif|assur|review|assess|monitor|certif)\w*|\bonafhankelijk\w*\s+(?:audit|gecontroleerd|geverifieerd|beoordeeld|gecertificeerd|toezicht)\w*|\bind[eé]pendant\w*\s+(?:audit|v[eé]rifi|certifi|[eé]valu)\w*|\bpar un tiers\b",
     r"\bverif\w+|\bgeverifieerd\b|\bv[eé]rifi\w+",
