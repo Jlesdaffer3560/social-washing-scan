@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_3_report_corrections'
+    assert app.APP_VERSION == 'hostable_v101_4_language_and_focus'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -3315,40 +3315,40 @@ def test_second_hop_links_do_not_jump_queue_ahead_of_better_first_hop_candidates
     monkeypatch.setattr(app, 'discover_sitemap_urls', lambda *a, **k: [])
 
     def fake_fetch_html(url, timeout=7):
-        html = ('<html><body><a href="/supplier-code">Supplier code</a>'
+        html = ('<html><body><a href="/climate-plan">Climate</a>'
                 '<a href="/report">Report</a><a href="/annual">Annual</a></body></html>')
         return html, url
     fetch_order = []
     def fake_fetch_page_content(url, timeout=8):
         fetch_order.append(url)
         content = ('Content for ' + url + '. ') * 15
-        # /supplier-code discovers a weak second-hop link (only the lowest-weighted keyword,
+        # /climate-plan discovers a weak second-hop link (only the lowest-weighted keyword,
         # 'governance', and no source-type score bonus) that must NOT outrank the still-queued
         # better first-hop candidates "annual" and "report".
-        links = ['/governance-weak'] if 'supplier-code' in url else []
+        links = ['/governance-weak'] if 'climate-plan' in url else []
         return (content, 'html', 'direct', links, url, url)
     monkeypatch.setattr(app, 'fetch_html', fake_fetch_html)
     monkeypatch.setattr(app, 'fetch_page_content', fake_fetch_page_content)
     app.crawl('https://example.com', max_extra_pages=10, deadline=None)
     urls = [u.rsplit('/', 1)[-1] for u in fetch_order]
-    assert urls == ['supplier-code', 'annual', 'report', 'governance-weak'], fetch_order
+    assert urls == ['climate-plan', 'annual', 'report', 'governance-weak'], fetch_order
 
     # sanity: a genuinely BETTER-scoring second-hop link must still be prioritised correctly
     # ahead of a worse still-queued first-hop candidate (no over-correction the other way)
     def fake_fetch_html2(url, timeout=7):
-        html = '<html><body><a href="/supplier-code">Supplier code</a><a href="/annual">Annual</a></body></html>'
+        html = '<html><body><a href="/climate-plan">Climate</a><a href="/annual">Annual</a></body></html>'
         return html, url
     fetch_order2 = []
     def fake_fetch_page_content2(url, timeout=8):
         fetch_order2.append(url)
         content = ('Content for ' + url + '. ') * 15
-        links = ['/sustainability-report'] if 'supplier-code' in url else []
+        links = ['/sustainability-report'] if 'climate-plan' in url else []
         return (content, 'html', 'direct', links, url, url)
     monkeypatch.setattr(app, 'fetch_html', fake_fetch_html2)
     monkeypatch.setattr(app, 'fetch_page_content', fake_fetch_page_content2)
     app.crawl('https://example.com', max_extra_pages=10, deadline=None)
     urls2 = [u.rsplit('/', 1)[-1] for u in fetch_order2]
-    assert urls2 == ['supplier-code', 'sustainability-report', 'annual'], fetch_order2
+    assert urls2 == ['climate-plan', 'sustainability-report', 'annual'], fetch_order2
 
 
 def test_frontend_claim_sources_are_labelled_and_linked():
@@ -6889,8 +6889,8 @@ def test_frontend_wraps_literal_company_quotes_in_quotation_marks():
     claim_text reaches the page; both must wrap it in quotation marks, generically (every
     scan), not as a one-off fix."""
     text = Path('frontend.html').read_text(encoding='utf-8')
-    assert "let quoteHtml=h.html?`&ldquo;${h.html}&rdquo;`" in text
-    assert "let snippetHtml=snippet?`&ldquo;${esc(snippet)}&rdquo;`" in text
+    assert "let quoteHtml=marked?`&ldquo;${marked}&rdquo;`" in text
+    assert "let snippetHtml=snippet?`&ldquo;${claimHtml(r,snippet)}&rdquo;`" in text
     assert '<span>${snippetHtml}</span>' in text
 
 
@@ -11116,3 +11116,115 @@ def test_v1013_review_only_a_pure_price_comparison_is_dropped(quote, kept):
     claim['url'] = 'https://acme.example/about'
     items, left = _v100_run([claim], quote)
     assert bool(items) is kept, (items, left)
+
+
+# v101.4: one language at a time, own sources of the company, focus on consumers, every claim marked, fluent Dutch
+_V1014_NL = ('Wij werken elke dag aan duurzame producten voor onze klanten. Onze verpakkingen zijn volledig recycleerbaar en wij '
+             'gebruiken minder plastic. Het is een belofte die we met het hele bedrijf nakomen, ook voor de toekomst. ') * 4
+_V1014_FR = ('Nous travaillons chaque jour pour des produits durables pour nos clients. Nos emballages sont recyclables et nous '
+             'utilisons moins de plastique. Cette promesse est tenue par toute notre entreprise, dans les magasins. ') * 4
+
+
+def _v1014_prefs(monkeypatch, language, country='be'):
+    import app
+    prefs = {'country': country, 'language': language, 'customers': '', 'confirmed_name': '', 'confirmed_sector': ''}
+    monkeypatch.setattr(app, '_v99_pref', lambda: prefs)
+    return app
+
+
+def test_v1014_a_chosen_language_assesses_only_that_language(monkeypatch):
+    app = _v1014_prefs(monkeypatch, 'nl')
+    log = []
+    text, pages = app._v1014_apply_language(_V1014_NL + '\n\nPAGE: https://x.be/fr\n' + _V1014_FR,
+                                            ['https://x.be/', 'https://x.be/fr'], 'nl', log)
+    assert pages == ['https://x.be/'] and 'Nous travaillons' not in text
+    assert log and log[0]['skipped_language'] == 'fr'
+    assert 'Left out because of their language: French (1)' in app._v1014_languages_note({'language': 'nl'}, [], log)
+    with pytest.raises(ValueError):
+        app._v1014_apply_language(_V1014_FR, ['https://x.be/'], 'nl', [])
+
+
+def test_v1014_without_a_choice_the_languages_take_turns_and_are_counted(monkeypatch):
+    app = _v1014_prefs(monkeypatch, '')
+    order = app._v1014_balanced([('https://x.be/nl/a', 'linked'), ('https://x.be/nl/b', 'linked'), ('https://x.be/nl/c', 'linked'),
+                                 ('https://x.be/fr/a', 'linked')])
+    assert [u.split('.be/')[1] for u, _ in order] == ['nl/a', 'fr/a', 'nl/b', 'nl/c']
+    note = app._v1014_languages_note({}, [{'text': _V1014_NL}, {'text': _V1014_NL}, {'text': _V1014_FR}], [])
+    assert 'Dutch 2, French 1' in note
+
+
+def test_v1014_the_scan_searches_the_company_s_own_consumer_pages_and_report(monkeypatch):
+    app = _v1014_prefs(monkeypatch, 'nl')
+    results = [{'url': u, 'title': t} for u, t in (
+        ('https://corporate.lidl.be/nl/duurzaamheidsverslag-2025.pdf', 'Duurzaamheidsverslag 2025'),
+        ('https://www.lidl.be/c/nl-BE/duurzaam-verpakking', 'Duurzame verpakking'),
+        ('https://corporate.lidl.be/nl/leveranciers-gedragscode.pdf', 'Gedragscode voor leveranciers'),
+        ('https://corporate.lidl.be/nl/mensenrechten-beleid.pdf', 'Beleid mensenrechten'),
+        ('https://corporate.lidl.be/investors/sustainability', 'Investors'),
+        ('https://www.example-news.com/lidl-duurzaam', 'Lidl duurzaam volgens de krant'),
+        ('https://www.lidl.nl/c/duurzaam', 'Duurzaam bij Lidl Nederland'))]
+    monkeypatch.setattr(app, 'search_public_sources', lambda *a, **k: (results, []))
+    monkeypatch.setattr(app, 'external_search_configured', lambda: True)
+    monkeypatch.setattr(app, 'fetch_page_content',
+                        lambda url, timeout=7: ('Lidl. ' + url + ' ' + _V1014_NL, 'pdf' if url.endswith('.pdf') else 'html',
+                                                'direct', [], url, url))
+    text, pages, added = app._v1014_add_company_sources('Home ' + _V1014_NL, ['https://www.lidl.be/'], 'Lidl', 'https://www.lidl.be/', [])
+    assert added == 2
+    assert pages[1:] == ['https://corporate.lidl.be/nl/duurzaamheidsverslag-2025.pdf', 'https://www.lidl.be/c/nl-BE/duurzaam-verpakking']
+    assert 'REPORT (PDF): https://corporate.lidl.be/' in text
+    monkeypatch.setattr(app, 'external_search_configured', lambda: False)
+    assert app._v1014_add_company_sources('Home', ['https://www.lidl.be/'], 'Lidl', 'https://www.lidl.be/', [])[2] == 0
+
+
+def test_v1014_supplier_and_legal_documents_are_not_read_and_investor_pages_come_last():
+    import app
+    assert app._v1014_not_for_consumers('https://x.be/supplier-code-of-conduct.pdf')
+    assert app._v1014_not_for_consumers('https://x.be/algemene-voorwaarden')
+    assert not app._v1014_not_for_consumers('https://x.be/over-ons/compliance.html')
+    assert not app._v1014_not_for_consumers('https://x.be/our-supply-chain')
+    ranked = sorted([('https://x.be/investors/sustainability', 'linked'), ('https://x.be/sustainability', 'linked'),
+                     ('https://x.be/sustainability-report-2025.pdf', 'linked')], key=app._candidate_score)
+    assert [u.rsplit('/', 1)[-1] for u, _ in ranked] == ['sustainability-report-2025.pdf', 'sustainability', 'sustainability']
+    assert ranked[-1][0].endswith('/investors/sustainability')
+
+
+@pytest.mark.parametrize('quote,phrase', [
+    ('Nous agissons pour l’environnement avec des emballages plus durables.', "l'environnement"),   # another apostrophe
+    ('Onze verpakkingen zijn milieuvriendelijk en duurzaam.', ''),                                  # no key words from the AI
+    ('Chaque jour, des choix responsables et des produits locaux.', 'not in the quote'),
+    ('We care for the people who make our clothes.', ''),                                           # no listed word at all
+    ('Nos magasins consomment moins d’énergie.', ''),
+])
+def test_v1014_every_quoted_claim_has_marked_words(quote, phrase):
+    import report_pdf, claim_marks
+    claim = {'type': 'Generic environmental claim', 'claim_text': quote, 'matched_phrase': phrase, 'risk': 'High'}
+    assert '<font backColor="#FDE87A"><b>' in report_pdf.highlighted_excerpt(claim, 220)
+    assert claim_marks.words(quote, [phrase])
+    long_claim = dict(claim, claim_text='Een inleidende zin zonder iets bijzonders. ' * 6 + quote)
+    assert '<font backColor="#FDE87A"><b>' in report_pdf.highlighted_excerpt(long_claim, 100)
+
+
+def test_v1014_the_web_page_gets_the_marked_words():
+    import app
+    result = app._v1014_mark_words({'findings': [{'type': 'Generic environmental claim', 'claim': 'Nos produits sont durables.'}],
+                                    'to_verify': {'findings': [{'type': 'x', 'claim': 'Wij kiezen voor duurzame teelt.'}]}})
+    assert result['findings'][0]['highlight_words'] == ['durables']
+    assert result['to_verify']['findings'][0]['highlight_words'] == ['duurzame']
+
+
+def test_v1014_reusable_wordings_read_as_normal_sentences():
+    import app, rewrite_examples_nl, rewrite_examples_fr
+    assert 'noemt' not in rewrite_examples_nl.TEMPLATES['generic'] and 'zegt wat' not in rewrite_examples_nl.TEMPLATES['finance']
+    assert 'énonce' not in rewrite_examples_fr.TEMPLATES['generic']
+    for templates in (rewrite_examples_nl.TEMPLATES, rewrite_examples_fr.TEMPLATES):
+        for key, value in templates.items():
+            assert not __import__('re').search(r'\[[^\]]*\[', value), (key, value)      # a bracket inside a bracket
+
+
+def test_v1014_a_french_dans_is_not_the_dutch_comparative_dan():
+    import app
+    plain = app._V981_COMPARATIVE_RE.search("une culture plus respectueuse de l'environnement dans les pays producteurs")
+    assert plain is None
+    for text in ("plus respectueuse de l'environnement que l'ancienne", "plus durable qu’avant", 'milieuvriendelijker dan vroeger',
+                 'greener than before'):
+        assert app._V981_COMPARATIVE_RE.search(text), text

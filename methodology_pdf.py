@@ -181,13 +181,15 @@ def page_overview():
 def page_read_and_flag():
     flow = page_heading('Reading', 'What we read')
     flow += tiles([
-        (ACCENT, [p('Your website', 'item'), p('First you see the company we found and are asked to confirm it. We then read the home page, up to '
-                                               '10 further pages and linked PDF reports. A large site is sampled, not read completely.')]),
+        (ACCENT, [p('Your website', 'item'), p('First you see the company we found and are asked to confirm it. We focus on pages for consumers and the '
+                                               'sustainability report: home page, up to 10 further pages, linked PDFs and, with an external search, up to '
+                                               '8 more company sources. A large site is sampled.')]),
         (ACCENT, [p('Your document', 'item'), p('Upload a report or text of up to about 400 pages. It is read and then discarded: its content and '
                                                 'file name are not saved, and it is not sent to an AI model or a search engine.')])], 2)
     flow += [gap(2.5),
-             p('We assess <b>Dutch, French and English</b>. On websites, an AI model (Claude, by Anthropic) can read along to catch wording '
-               'that fixed rules miss. Images and pages behind a log-in are not read.'),
+             p('We assess <b>Dutch, French and English</b>: all three in one report, or only the language you choose, to check one language '
+               'at a time. On websites, an AI model (Claude, by Anthropic) can read along to catch wording that fixed rules miss. Images and '
+               'pages behind a log-in are not read.'),
              gap(4), section_title('What we flag'),
              p('<font color="#08703F"><b>Green claims</b></font> and <font color="#2457E6"><b>social claims</b></font>: wording that presents '
                'the company, its products or its supply chain as good or responsible.'), gap(2.5)]

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import http.client
-from urllib.parse import urlparse, urljoin, quote, parse_qs
+from urllib.parse import urlparse, urljoin, quote, parse_qs, unquote
 from urllib.request import Request, urlopen, HTTPRedirectHandler, HTTPHandler, HTTPSHandler, build_opener, install_opener
 from urllib.error import HTTPError, URLError
 from html.parser import HTMLParser
@@ -11,6 +11,7 @@ import json, os, ssl, socket, ipaddress, datetime, base64, zipfile, re, io, time
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as _FuturesTimeoutError
 import rewrite_examples
 import ai_layer
+import claim_marks
 
 def _get_build_company_report_pdf():
     """Lazily import the ReportLab-based PDF generator on first use, instead of at
@@ -101,8 +102,8 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_3_report_corrections"
-APP_RELEASE_LABEL="v101.3"
+APP_VERSION="hostable_v101_4_language_and_focus"
+APP_RELEASE_LABEL="v101.4"
 APP_RELEASE_DATE="2026-12-05"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
@@ -1825,6 +1826,12 @@ def _log_fetch_skipped_outdated(log,url,chars,year,source='discovered',content_k
                     'thin':False,'error':None,'method':'skipped_outdated','source':source,'content_kind':content_kind})
 
 
+def _log_fetch_skipped_language(log,url,chars,language,source='discovered',content_kind='html'):
+    """v101.4: retrieved fine, but written in another language than the one chosen for this scan."""
+    if log is not None:
+        log.append({'url':url,'ok':True,'skipped_language':language,'chars':chars,'thin':False,'error':None,
+                    'method':'skipped_language','source':source,'content_kind':content_kind})
+
 def _log_fetch_skipped_duplicate(log,url,chars,canonical_final_url,source='discovered',content_kind='html'):
     """A page WAS successfully retrieved, but its POST-REDIRECT final URL is one the crawl has
     already captured content for under a different starting URL (e.g. "/about-us" and "/about"
@@ -1845,6 +1852,36 @@ def _is_timeout_error(err):
     answer such as a 404 or a blocked request, which retrying cannot fix."""
     return isinstance(err,(TimeoutError,socket.timeout)) or 'timed out' in str(err).lower()
 
+
+# v101.4: the focus of a scan is what a company tells CONSUMERS (its sites and documents for them) and its SUSTAINABILITY REPORT.
+# Documents for suppliers, shareholders' meetings or lawyers are not read; investor, supplier, job and governance pages come last.
+_V1014_NOT_FOR_CONSUMERS_RE=re.compile(
+    r"supplier[-_ ]*(?:code|guide|guidelines|guidance|manual|portal|requirements|terms|standards)|code[-_ ]*of[-_ ]*conduct[-_ ]*(?:for[-_ ]*)?suppliers?"
+    r"|gedragscode[-_ ]*(?:voor[-_ ]*)?leveranciers?|leveranciers?[-_ ]*(?:gedragscode|code|voorwaarden|handleiding|portaal)"
+    r"|code[-_ ]*(?:de[-_ ]*)?(?:conduite[-_ ]*)?(?:des?[-_ ]*)?fournisseurs?"
+    r"|general[-_ ]*(?:terms|conditions)|terms[-_ ]*(?:and[-_ ]*)?conditions|algemene[-_ ]*(?:verkoops?|aankoop)?[-_ ]*voorwaarden|conditions[-_ ]*g[e\u00e9]n[e\u00e9]rales"
+    r"|privacy|cookie|aanbesteding|appel[-_ ]*d.offres|financial[-_ ]*statements|jaarrekening|comptes[-_ ]*annuels|prospectus|remuneration"
+    r"|general[-_ ]*meeting|algemene[-_ ]*vergadering|assembl[e\u00e9]e[-_ ]*g[e\u00e9]n[e\u00e9]rale",re.I)
+_V1014_LAST_RE=re.compile(
+    r"investor|beleggers|investisseur|shareholder|aandeelhouder|actionnaire|/suppliers?(?:/|$)|/leveranciers?(?:/|$)|/fournisseurs?(?:/|$)"
+    r"|code[-_]of[-_]conduct|gedragscode|code[-_]de[-_]conduite|career|/jobs?(?:/|$|-)|vacature|werken[-_]bij|emploi|carri[e\u00e8]re|recrut|governance|gouvernance",re.I)
+_V1014_REPORT_RE=re.compile(r"(?:sustainab|duurzaam|durabil|csr|esg|mvo|rse|impact|non[-_ ]?financial|integrated|ge[i\u00ef]ntegreerd|int[e\u00e9]gr[e\u00e9])"
+                            r".{0,60}(?:report|verslag|rapport)|(?:report|verslag|rapport).{0,60}(?:sustainab|duurza|durab|csr|esg|mvo|rse|impact)",re.I)
+_V1014_CONSUMER_DOC_RE=re.compile(r"brochure|folder|magazine|leaflet|d[e\u00e9]pliant|flyer|catalog",re.I)
+
+def _v1014_not_for_consumers(url, title=''):
+    parsed=urlparse(str(url or ''))
+    return bool(_V1014_NOT_FOR_CONSUMERS_RE.search(unquote(parsed.path)+' '+str(title or '')))
+
+def _v1014_focus_score(url):
+    """Added to the rank of a candidate address."""
+    parsed=urlparse(str(url or ''))
+    path=unquote(parsed.path).lower()
+    if _V1014_LAST_RE.search(path) or re.match(r'(?:jobs|careers|investors?|ir|suppliers?)\.',(parsed.hostname or '').lower()):
+        return -90
+    if path.endswith('.pdf') and _V1014_REPORT_RE.search(path):
+        return 60                                  # the sustainability report itself
+    return 0
 
 def _candidate_score(item):
     url,source=item
@@ -1871,6 +1908,7 @@ def _candidate_score(item):
     priority=_v99_page_priority(url)
     if source=='common_path': priority=min(priority,0)          # a guessed path gets no bonus: it often does not exist
     score+=priority+_v99_locale_score(url)          # v99.0: own impact pages first, news and services last, chosen market first
+    score+=_v1014_focus_score(url)                  # v101.4: consumers and the sustainability report first
     return -score,len(url)
 
 
@@ -2042,7 +2080,8 @@ def crawl(url,max_extra_pages=None,deadline=None,log=None,candidate_source='prim
         candidate=_canonical_url(candidate.split('#')[0])
         if not candidate or candidate in seen: return
         if not allow_cross_domain and not same_domain(candidate,host): return
-        if _v99_url_conflicts(candidate,_v99_pref()): return          # v99.0: another country or language than the one chosen
+        if _v1014_other_country(candidate): return          # v99.0: another country than the one chosen
+        if _v1014_not_for_consumers(candidate): return      # v101.4: supplier, legal and shareholder documents
         seen.add(candidate); candidates.append((candidate,source))
 
     for href in links:
@@ -2099,7 +2138,7 @@ def crawl(url,max_extra_pages=None,deadline=None,log=None,candidate_source='prim
             add_candidate(g,'common_path')
 
     candidates.sort(key=_candidate_score)
-    candidates=candidates[:CRAWL_MAX_PAGE_ATTEMPTS]
+    candidates=_v1014_balanced(candidates)[:CRAWL_MAX_PAGE_ATTEMPTS]
     successful=0
     cursor=0
     attempts=0
@@ -2200,6 +2239,8 @@ def crawl(url,max_extra_pages=None,deadline=None,log=None,candidate_source='prim
                             _log_fetch_skipped_outdated(log,link,len(t),stale_year,source=source,content_kind=kind)
                         elif _v96_document_about_other_entity(link,t,host)[0]=='other':
                             _log_fetch_skipped_other_entity(log,link,len(t),_v96_document_about_other_entity(link,t,host)[1],source=source,content_kind=kind)
+                        elif _v1014_wrong_language(t):       # v101.4: does not take a place of a page in the chosen language
+                            _log_fetch_skipped_language(log,link,len(t),_v1014_wrong_language(t),source=source,content_kind=kind)
                         else:
                             if final_canon: seen_final.add(final_canon)
                             if _text_hash is not None: seen_text_hash.add(_text_hash)       # v98.5: only after the page passed the age and entity exclusions
@@ -2219,7 +2260,8 @@ def crawl(url,max_extra_pages=None,deadline=None,log=None,candidate_source='prim
                                 is_pdf=full.lower().split('?')[0].endswith('.pdf')
                                 if relevant(full) or is_pdf:
                                     cand=_canonical_url(full.split('#')[0])
-                                    if cand and cand not in seen and (is_pdf or same_domain(cand,host)):
+                                    if (cand and cand not in seen and (is_pdf or same_domain(cand,host)) and not _v1014_other_country(cand)
+                                            and not _v1014_not_for_consumers(cand)):
                                         seen.add(cand); discovered.append((cand,'linked_2nd'))
                     else:
                         _log_fetch_failure(log,link,ValueError('The page returned insufficient usable text.'),source=source)
@@ -2265,7 +2307,7 @@ def crawl(url,max_extra_pages=None,deadline=None,log=None,candidate_source='prim
             # attempts remain) is applied first, to the best-scoring ones, before merging.
             discovered.sort(key=_candidate_score)
             capped_discovered=discovered[:max(0,max_attempts-attempts)]
-            candidates[cursor:]=sorted(candidates[cursor:]+capped_discovered,key=_candidate_score)
+            candidates[cursor:]=_v1014_balanced(sorted(candidates[cursor:]+capped_discovered,key=_candidate_score))
     # v93.31: also return the raw per-page chunks (chunks[i] always corresponds to pages[i] --
     # both are appended together, nowhere separately) alongside the already-distributed,
     # joined `text`, so a caller crawling MULTIPLE sites (crawl_with_related_sites()) can
@@ -6141,6 +6183,223 @@ def _v99_drop_unsupported_findings(findings, empty):
           or not _v99_unsupported_language(f.get('full_claim_text') or f.get('claim') or '')]
     return kept if kept else empty('')
 
+# v101.4: the language a text is WRITTEN in. Only words that belong to one of the three languages count ("de", "en", "is" and "we" do
+# not), so that a French page is not taken for a Dutch one.
+_V1014_WORDS={
+    'en':{'the','and','of','our','with','for','that','this','are','to','your','their','from','by','will','have','can','its','which','be','you','all','more'},
+    'nl':{'het','een','van','wij','voor','met','onze','ons','zijn','bij','dat','dit','door','naar','ook','niet','aan','wordt','worden','deze','hebben','uw','om','op','te','onder','zodat'},
+    'fr':{'le','la','les','des','et','nous','notre','nos','pour','avec','une','dans','du','sur','par','que','est','sont','au','aux','votre','ces','cette','qui','leur'},
+}
+
+def _v1014_guess(text):
+    """'en', 'nl', 'fr' or '' when it is not clear."""
+    words=re.findall(r"[a-z\u00df-\u00ff]+",str(text or '')[:60000].lower())
+    score=sorted(((sum(1 for w in words if w in vocab),language) for language,vocab in _V1014_WORDS.items()),reverse=True)
+    return score[0][1] if score[0][0]>=2 and score[0][0]>=1.5*score[1][0] else ''
+
+def _v1014_only_language(text, language):
+    """The parts of a text written in `language`. Parts without a clear language stay on a page that is itself in that language."""
+    page=_v1014_guess(text)
+    kept=[]; window=''
+    units=re.split(r'((?<=[.!?])[ \t]+|\n+)',str(text or ''))
+    for position,unit in enumerate(units):
+        window+=unit
+        if position==len(units)-1 or len(window)>=600 or (len(window)>=250 and '\n' in unit):
+            own=_v1014_guess(window)
+            if own==language or (not own and page in ('',language)):
+                kept.append(window)
+            window=''
+    return ''.join(kept).strip()
+
+def _v1014_in_language(text, language):
+    """(the text to assess, the other language it is written in or '')."""
+    page=_v1014_guess(text); kept=_v1014_only_language(text,language)
+    if page and page!=language and len(kept)<200:
+        return '',page
+    return kept,''
+
+def _v1014_wrong_language(text):
+    """The language of a page that holds nothing in the chosen language, else ''."""
+    language=_v99_pref().get('language')
+    return _v1014_in_language(text,language)[1] if language else ''
+
+def _v1014_apply_language(full_text, pages, language, crawl_log):
+    """The crawled material with only the chosen language: (text, pages). What is left out is noted in the crawl log."""
+    if not language:
+        return full_text,pages
+    kept=[]
+    for segment in extract_page_segments(full_text,pages):
+        url=segment.get('url',''); text=segment.get('text','') or ''
+        if not text.strip():
+            continue
+        own,other=_v1014_in_language(text,language)
+        if own:
+            kept.append((url,own))
+        elif other:
+            _log_fetch_skipped_language(crawl_log,url,len(text),other,source='language_check',
+                                        content_kind='pdf' if url.lower().split('?')[0].endswith('.pdf') else 'html')
+    if not kept:
+        name=_V99_LANGUAGE_NAMES.get(language,language)
+        raise ValueError(f'No text in {name} was found on the pages that could be read. Enter the address of the {name} version of the site, '
+                         f'or choose another language.')
+    text=kept[0][1]
+    for url,body in kept[1:]:
+        text+='\n\n'+('REPORT (PDF): ' if url.lower().split('?')[0].endswith('.pdf') else 'PAGE: ')+url+'\n'+body
+    urls=[]
+    for url,_body in kept:
+        if url not in urls: urls.append(url)
+    return text,urls
+
+def _v1014_drop_other_language(findings, language):
+    """A sentence in another language on a page in the chosen one is not part of this scan."""
+    if not language:
+        return findings
+    return [f for f in findings if is_placeholder_finding(f.get('type',''))
+            or _v1014_guess(f.get('full_claim_text') or f.get('claim') or '') in ('',language)]
+
+def _v1014_discovery_note(found):
+    if not found:
+        return []
+    return [f'A search for the company\'s own pages and reports added {found} source(s). It does not find everything: check the list of reviewed pages.']
+
+def _v1014_languages_note(pref, page_segments, crawl_log):
+    """What the reader is told about the languages of this scan."""
+    chosen=pref.get('language')
+    if chosen:
+        name=_V99_LANGUAGE_NAMES.get(chosen,chosen)
+        note=f'Only text written in {name} was assessed, in pages and in documents.'
+        left={}
+        for entry in crawl_log or []:
+            if entry.get('skipped_language'):
+                left.setdefault(entry['skipped_language'],set()).add(entry.get('url'))
+        if left:
+            listed=', '.join(f'{_V99_LANGUAGE_NAMES.get(code,code)} ({len(urls)})' for code,urls in sorted(left.items(),key=lambda x:-len(x[1])))
+            note+=f' Left out because of their language: {listed}. Scan again with that language to check them.'
+        return note
+    counts={}
+    for segment in page_segments or []:
+        code=_v1014_guess(segment.get('text',''))
+        if code: counts[code]=counts.get(code,0)+1
+    if len(counts)<2:
+        return ''
+    listed=', '.join(f'{_V99_LANGUAGE_NAMES[code]} {number}' for code,number in sorted(counts.items(),key=lambda x:-x[1]))
+    return f'Pages and documents read per language: {listed}. Choose one language and scan again to check each language completely.'
+
+# v101.4: once the company is known, the scan also LOOKS for its own pages and reports in the chosen language (through the external
+# search service, when one is configured). Only addresses on the company's own domains are read; the number and the time are limited.
+_V1014_MAX_EXTRA_SOURCES=8
+_V1014_DISCOVERY_SECONDS=25
+_V1014_QUERIES={          # (the sustainability report, what consumers are told)
+    'en':('{name} sustainability report pdf','{name} sustainable products packaging climate for customers'),
+    'nl':('{name} duurzaamheidsverslag pdf','{name} duurzaamheid producten verpakking klimaat voor klanten'),
+    'fr':('{name} rapport de durabilit\u00e9 pdf','{name} durabilit\u00e9 produits emballages climat pour les clients'),
+}
+_V1014_TOPIC_RE=re.compile(r"sustainab|duurza|durab|climat|klimaat|environment|milieu|environnement|human.?rights|mensenrecht|droits.?(?:de.l.homme|humains)|esg|csr|mvo|rse"
+                           r"|responsib|verantwoord|responsab|impact|packaging|verpakking|emballage|recycl|energ|emissi|product|produit|fair.?trade|label|planet|planeet|plan[e\u00e8]te",re.I)
+
+def _v1014_company_address(url, original_url):
+    """True when the address is on the company's own domain: the same domain, or one that carries the same brand as a label."""
+    host=(urlparse(str(url or '')).hostname or '').lower()
+    if not host or not str(url).lower().startswith(('http://','https://')):
+        return False
+    own=_root_domain((urlparse(original_url).hostname or '').lower())
+    if _root_domain(host)==own:
+        return True
+    brand=own.split('.')[0]
+    return (len(brand)>=3 and _host_has_brand_label(host,brand)
+            and not any(_root_domain(host)==d or host.endswith('.'+d) for d in NON_OFFICIAL_SITE_DOMAINS))
+
+def _v1014_find_company_sources(name, original_url, language, read):
+    """Addresses of the company that were not read yet: the sustainability report first, then pages and documents for consumers."""
+    own=_root_domain((urlparse(original_url).hostname or '').lower())
+    if language:
+        queries=[(_V1014_QUERIES[language][0],[own]),(_V1014_QUERIES[language][0],None),(_V1014_QUERIES[language][1],None)]
+    else:                          # the report in the three languages, and the consumer pages of the company's own site
+        queries=[(_V1014_QUERIES[code][0],None) for code in ('en','nl','fr')]+[(_V1014_QUERIES['en'][1],[own])]
+    done={_canonical_url(u) for u in read}
+    found={}
+    for query,domains in queries:
+        try:
+            results,_attempts=search_public_sources(query.format(name=name),8,include_domains=domains)
+        except Exception:
+            continue
+        for result in results or []:
+            url=_canonical_url(str(result.get('url') or '').split('#')[0])
+            if (not url or url in done or url in found or not _v1014_company_address(url,original_url) or _v1014_other_country(url)
+                    or _v9811_url_is_excluded_page(url) or not _V1014_TOPIC_RE.search(url+' '+str(result.get('title') or ''))):
+                continue
+            title=str(result.get('title') or '')
+            if _v1014_not_for_consumers(url,title) or _v1014_focus_score(url)<0:
+                continue
+            if url.lower().split('?')[0].endswith('.pdf') and not (_V1014_REPORT_RE.search(unquote(url)+' '+title)
+                                                                  or _V1014_CONSUMER_DOC_RE.search(unquote(url)+' '+title)):
+                continue                      # of the documents: the sustainability report and what is made for consumers
+            found[url]=title
+    def rank(url):
+        code=_v99_url_locale(url)[1]
+        report=url.lower().split('?')[0].endswith('.pdf') and _V1014_REPORT_RE.search(unquote(url)+' '+found[url])
+        return (0 if report else 1, 1 if language and code and code!=language else 0)
+    return sorted(found,key=rank)
+
+def _v1014_add_company_sources(full_text, pages, name, original_url, crawl_log):
+    """(text, pages, number added): the crawled material plus what the search found of the company itself."""
+    if not name or not external_search_configured():
+        return full_text,pages,0
+    language=_v99_pref().get('language','')
+    deadline=time.time()+_V1014_DISCOVERY_SECONDS
+    try:
+        urls=_v1014_find_company_sources(name,original_url,language,pages)[:_V1014_MAX_EXTRA_SOURCES*2]
+    except Exception as error:
+        print(f'[discovery] failed: {type(error).__name__}: {str(error)[:200]}',flush=True)
+        return full_text,pages,0
+    if not urls or time.time()>=deadline-3:
+        return full_text,pages,0
+    pool=ThreadPoolExecutor(max_workers=3)
+    futures={pool.submit(fetch_page_content,url,max(4,min(15,deadline-time.time()))):url for url in urls}
+    completed=set()
+    try:
+        for future in as_completed(futures,timeout=max(1,deadline-time.time())): completed.add(future)
+    except _FuturesTimeoutError:
+        pass
+    finally:
+        pool.shutdown(wait=False)
+    own=_root_domain((urlparse(original_url).hostname or '').lower())
+    seen={hash(re.sub(r'\s+',' ',s.get('text','')).strip()[:4000]) for s in extract_page_segments(full_text,pages)}
+    pages=list(pages); added=0
+    for future,url in futures.items():                       # in the order of rank
+        if future not in completed or added>=_V1014_MAX_EXTRA_SOURCES:
+            continue
+        try:
+            text,kind,method,_links,_base,final_url=future.result()
+        except Exception as error:
+            _log_fetch_failure(crawl_log,url,error,source='company_search')
+            continue
+        if not _v1014_company_address(final_url or url,original_url) or len(text)<=(80 if kind=='pdf' else 400):
+            continue
+        mark=hash(re.sub(r'\s+',' ',text).strip()[:4000])
+        if mark in seen:
+            continue
+        year=_v93_extract_report_year(url,text,kind)
+        if year is not None and year<DOCUMENT_SCREENING_CUTOFF_YEAR:
+            _log_fetch_skipped_outdated(crawl_log,url,len(text),year,source='company_search',content_kind=kind)
+            continue
+        if _root_domain(urlparse(url).hostname or '')!=own and _v64_norm(name) not in _v64_norm(text[:60000]):
+            continue                                       # another domain with the same brand: it must name the company
+        relation=_v96_document_about_other_entity(url,text,urlparse(original_url).hostname or '')
+        if relation[0]=='other':
+            _log_fetch_skipped_other_entity(crawl_log,url,len(text),relation[1],source='company_search',content_kind=kind)
+            continue
+        if _v1014_wrong_language(text):
+            _log_fetch_skipped_language(crawl_log,url,len(text),_v1014_wrong_language(text),source='company_search',content_kind=kind)
+            continue
+        seen.add(mark); added+=1; pages.append(url)
+        _log_fetch_success(crawl_log,url,len(text),method=method,source='company_search',content_kind=kind)
+        if relation[0]=='group' and crawl_log:
+            crawl_log[-1]['group_issuer']=relation[1] or 'another organisation'
+        full_text+='\n\n'+('REPORT (PDF): ' if kind=='pdf' else 'PAGE: ')+url+'\n'+text[:100000 if kind=='pdf' else 16000]
+        _progress_page_read()
+    return full_text,pages,added
+
 # 3) Country and language of a page address, and the market chosen by the user.
 _V99_LANG_CODES={'en','nl','fr','de','es','it','pt','pl','sv','da','no','fi','cs','hu','ro','el','tr','ru','ja','zh','ko'}
 _V99_SUPPORTED_LANG_CODES={'en','nl','fr'}
@@ -6213,6 +6472,26 @@ def _v99_url_conflicts(url, pref):
         return wanted_country=='global' or country!=wanted_country
     return False
 
+def _v1014_other_country(url):
+    """True when the address clearly belongs to another country than the one chosen. The language is judged on the text itself."""
+    return _v99_url_conflicts(url,{k:v for k,v in _v99_pref().items() if k!='language'})
+
+def _v1014_balanced(candidates):
+    """With no language chosen, one report covers the languages of the site: their pages are read in turn, each in its own order."""
+    if _v99_pref().get('language'):
+        return candidates
+    groups={}
+    for candidate in candidates:
+        if candidate[1]=='common_path':
+            continue                            # a guessed address says nothing about the languages of the site
+        language=_v99_url_locale(candidate[0])[1]
+        groups.setdefault(language if language in _V99_SUPPORTED_LANG_CODES else '',[]).append(candidate)
+    if len([g for g in groups if g])<2:
+        return candidates
+    queues=list(groups.values())
+    turns=iter([queue[i] for i in range(max(len(q) for q in queues)) for queue in queues if i<len(queue)])
+    return [candidate if candidate[1]=='common_path' else next(turns) for candidate in candidates]
+
 def _v99_market_alternates(html, base_url, pref, max_alternates=3):
     """The home page versions of the chosen market that the site itself announces with hreflang."""
     if not pref.get('country') and not pref.get('language'):
@@ -6254,6 +6533,8 @@ def _v99_locale_score(url):
     country,language=_v99_url_locale(url); pref=_v99_pref()
     if language and language not in _V99_SUPPORTED_LANG_CODES:
         return -200
+    if pref.get('language') and language and language!=pref['language']:
+        return -60
     if (pref.get('country') and country==pref['country']) or (pref.get('language') and language==pref['language']):
         return 40
     return 0
@@ -6396,7 +6677,7 @@ def _v99_is_own_announcement(result, company_name):
     return False
 
 # 8) What the reader must know about the scope of this scan.
-def _v99_scope_notes(pages, unsupported, pref, doubtful=0, green_findings=None):
+def _v99_scope_notes(pages, unsupported, pref, doubtful=0, green_findings=None, languages_note=''):
     notes=[]
     customers=pref.get('customers','')
     if unsupported:
@@ -6404,7 +6685,9 @@ def _v99_scope_notes(pages, unsupported, pref, doubtful=0, green_findings=None):
         notes.append(f'{len(unsupported)} page(s) in {languages} were not assessed. GreenCheck assesses English, Dutch and French only.')
     if pref.get('country') or pref.get('language'):
         chosen=', '.join(x for x in (_V99_COUNTRY_NAMES.get(pref.get('country'),''),_V99_LANGUAGE_NAMES.get(pref.get('language'),'')) if x)
-        notes.append(f'You chose: {chosen}. Linked pages that clearly belong to another country or language were left out.')
+        notes.append(f'You chose: {chosen}.'+(' Linked pages that clearly belong to another country were left out.' if pref.get('country') else ''))
+    if languages_note:
+        notes.append(languages_note)
     if not pref.get('country'):
         countries=sorted({c for c in (_v99_url_locale(u)[0] for u in pages or []) if c})
         if len(countries)>=2:
@@ -6801,6 +7084,19 @@ def _v100_finish(job, rule_findings, customers=''):
             note+=' Not all page text was read by the AI.'
     return review,note
 
+def _v1014_mark_words(result):
+    """v101.4: for the web page, the claim words of every quoted passage (the report works them out the same way)."""
+    block=result.get('to_verify') if isinstance(result.get('to_verify'),dict) else {}
+    lists=[result.get(k) for k in ('findings','claim_inventory','merged_claims','green_findings','social_findings')]+[block.get('findings')]
+    for items in lists:
+        for item in items or []:
+            if not isinstance(item,dict) or is_placeholder_finding(item.get('type') or item.get('claim_type') or ''):
+                continue
+            text=re.sub(r'\s+',' ',str(item.get('claim_text') or item.get('claim') or '')).strip()
+            terms=item.get('problematic_terms') or []
+            item['highlight_words']=claim_marks.words(text,[item.get('matched_phrase')]+(list(terms) if isinstance(terms,(list,tuple)) else [terms]))
+    return result
+
 def _v101_set_aside(green_fs, ai_review):
     """Findings marked as doubtful leave the results and the score, and join the passages "to verify".
     Returns (green findings that remain, the to_verify block of the result)."""
@@ -6935,6 +7231,8 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
         comp['company_number']=kbo_info.get('number','')
     elif company_number:
         company_identity_check=_v93_unverified_company_number_note(company_number)
+    txt,pages,found_sources=_v1014_add_company_sources(txt,pages,company_name_hint,original_url,crawl_log)   # v101.4
+    txt,pages=_v1014_apply_language(txt,pages,pref.get('language'),crawl_log)      # v101.4: only the chosen language from here on
     page_segments=extract_page_segments(txt,pages)
     audience=classify_document_audience(url,txt,pages)
     documents_checked=build_documents_checked(pages,audience,txt)
@@ -6967,6 +7265,8 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     green_fs=assign_sources_to_findings(green_fs,page_segments,documents_checked)
     social_fs=assign_sources_to_findings(social_fs,page_segments,documents_checked)
     social_fs=_v9811_page_filter(social_fs,page_segments)       # v98.11: wrong pages, foreign domains, bot-block pages, language duplicates
+    green_fs=_v1014_drop_other_language(green_fs,pref.get('language')) or detect_green_claims('')
+    social_fs=_v1014_drop_other_language(social_fs,pref.get('language')) or detect_claims('')
     _v96_tag_group_document_findings(green_fs,social_fs,crawl_log)
     # Website scans should include external public-source signals. Uploaded internal
     # documents remain separate and do not run external search in analyse_uploaded_document().
@@ -7127,7 +7427,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     # report's "Key sustainability claim signals" table get a display-only top-12 selection,
     # already sorted by severity from detect_green_claims()/detect_claims().
     green_findings_display=green_fs[:12]; social_findings_display=social_fs[:12]
-    result={'version':APP_VERSION,'scan_options':dict(pref),'scope_notes':_v99_scope_notes(pages,unsupported,pref,doubtful,green_fs),'source_label':url,'original_url':original_url,'fallback_note':fallback_note,'company_identity_check':company_identity_check,'analysis_date':datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'),
+    result={'version':APP_VERSION,'scan_options':dict(pref),'scope_notes':_v99_scope_notes(pages,unsupported,pref,doubtful,green_fs,_v1014_languages_note(pref,page_segments,crawl_log))+_v1014_discovery_note(found_sources),'source_label':url,'original_url':original_url,'fallback_note':fallback_note,'company_identity_check':company_identity_check,'analysis_date':datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'),
         'overall_score':overall,'overall_risk':level(overall),'global_score':overall,'global_risk':level(overall),
         'green_score':green_score,'green_risk':level(green_score),'green_conclusion':green_conclusion,
         'social_score':social_score,'social_risk':level(social_score),'social_conclusion':social_conclusion,
@@ -10487,6 +10787,7 @@ class Handler(BaseHTTPRequestHandler):
                         result=analyse_uploaded_document(filename,txt,data.get('company_name',''),data.get('company_number',''),document_coverage=doc_coverage)
                         _v92_save_scan_history(result,'document',client,str(data.get('company_name','') or '')[:200])
                     _progress_step('finish')
+                    _v1014_mark_words(result)
                     if data.get('format')=='pdf': return self._respond_pdf(result)
                     return self._json(attach_report_signature(result))
                 finally:
@@ -11073,7 +11374,7 @@ def _v98_assertion_ok(sentence, spec):
     return subject=='any' and bool(_V98_COLLECTIVE_RE.search(c))
 
 _V985_TL=threading.local()
-DETECTION_BUDGET_SECONDS=max(8,int(os.environ.get("DETECTION_BUDGET_SECONDS","20")))
+DETECTION_BUDGET_SECONDS=max(8,int(os.environ.get("DETECTION_BUDGET_SECONDS","45")))      # v101.4: was 20; a long sustainability report adds text
 
 def _v985_start_detection_clock():
     """v98.5: a soft time budget for one run of detect_green_claims() / detect_claims(). Past it no new candidates are examined and what has been found
@@ -11196,7 +11497,7 @@ _V981_RECYCLABLE_RE = re.compile(r"^(?:" + _V981_ADJ_RECYCLABLE + r")$", re.I)
 _V981_COMPARATIVE_RE = re.compile(
     r"\b(?:greener|more (?:sustainable|eco-?friendly|environmentally[- ]friendly|ecological|planet-?friendly)|environmentally friendlier|friendlier (?:to|for) (?:the )?(?:planet|environment|climate)|kinder to (?:the )?(?:planet|environment)|better for (?:the )?(?:planet|environment|climate)|less harmful (?:to|for) (?:the )?(?:planet|environment)"
     r"|groener|duurzamer|milieuvriendelijker|vriendelijker voor (?:de planeet|het milieu|het klimaat|de aarde)|ecologischer|klimaatvriendelijker|beter voor (?:de planeet|het milieu|het klimaat|de aarde)"
-    r"|plus (?:vert|verte|verts|vertes|durables?|[e\u00e9]cologiques?|[e\u00e9]colo|respectueu(?:x|se|ses) (?:de l.environnement|de la plan[e\u00e8]te))|meilleur(?:e|s|es)? pour (?:la plan[e\u00e8]te|l.environnement|le climat))\s+(?:than|dan|que\b|qu.)", re.I)
+    r"|plus (?:vert|verte|verts|vertes|durables?|[e\u00e9]cologiques?|[e\u00e9]colo|respectueu(?:x|se|ses) (?:de l.environnement|de la plan[e\u00e8]te))|meilleur(?:e|s|es)? pour (?:la plan[e\u00e8]te|l.environnement|le climat))\s+(?:than\b|dan\b|que\b|qu[\u2019\x27])", re.I)
 
 _V981_LABEL_KIND = r"seal|badge|logo|label|mark|keurmerk|zegel|sceau|stempel"
 _V981_LABEL_A_RE = re.compile(r"((?:[\w\u00c0-\u017f]+[\s-]+){1,5})(" + _V981_LABEL_KIND + r")\b", re.I)

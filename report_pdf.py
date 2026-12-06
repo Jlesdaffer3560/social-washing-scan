@@ -31,6 +31,7 @@ from html import escape as _escape
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+import claim_marks
 import rewrite_examples
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_RIGHT
@@ -517,14 +518,29 @@ def _close_excerpt(snippet, source_text, end, keep_until):
     return snippet.rstrip(" ,;:.\u2013-") + "\u2026"
 
 
+# the background colour only works on <font>: on <b> the PDF library drops it without a word
+_MARK_OPEN, _MARK_CLOSE = '<font backColor="#FDE87A"><b>', "</b></font>"
+
+
+def flagged_phrases(claim):
+    """Everything the rules or the AI reader pointed at in this claim."""
+    terms = claim.get("problematic_terms") or []
+    terms = [terms] if isinstance(terms, str) else list(terms)
+    return [clean_text(x) for x in [claim.get("matched_phrase")] + terms if clean_text(x)]
+
+
 def claim_excerpt(claim, max_chars=220):
     text = clean_text(claim.get("claim_text") or claim.get("claim") or "")
     if len(text) <= max_chars:
         return text
     phrase = trigger_phrase(claim)
+    if not phrase or claim_marks.find(text, phrase) < 0:       # no usable phrase: build the excerpt around the claim words
+        found = claim_marks.spans(text, flagged_phrases(claim))
+        phrase = text[found[0][0]:found[0][1]] if found and found[0][1] - found[0][0] < max_chars else ""
     if phrase:
-        i = text.lower().find(phrase.lower())
+        i = claim_marks.find(text, phrase)
         if i >= 0:
+            phrase = text[i:i + len(phrase)]               # as it stands in the passage
             # v93.61: the before/after context windows here used to be a FIXED 80/110 chars
             # regardless of max_chars. For a small budget (e.g. the appendix table's
             # max_chars=100), "Context: " (9 chars) plus even a modest before-window could by
@@ -581,24 +597,18 @@ def claim_excerpt(claim, max_chars=220):
 
 
 def highlighted_excerpt(claim, max_chars=220):
-    text = esc(claim_excerpt(claim, max_chars))
+    raw = claim_excerpt(claim, max_chars)
+    body, prefix = (raw[len("Context: "):], "Context: ") if raw.startswith("Context: ") else (raw, "")
     # External review: a literal passage quoted from the company's own material read as plain
     # body text, indistinguishable from Durably's own analysis prose around it -- wrap the
     # actual quoted wording in quotation marks. Generic: this is the one function used for the
     # claim card's main quote, its "Also:" alternate occurrences, and the appendix EXCERPT
     # column, so the fix applies everywhere a claim is quoted, not just one view.
-    if text:
-        if text.startswith("Context: "):
-            text = f'Context: “{text[len("Context: "):]}”'
-        else:
-            text = f'“{text}”'
-    phrase = trigger_phrase(claim)
-    if not phrase:
-        return text
-    try:
-        return re.sub(re.escape(esc(phrase)), lambda m: f'<b backColor="#FDE87A">{m.group(0)}</b>', text, flags=re.I)
-    except re.error:
-        return text
+    if not body:
+        return ""
+    if not is_material(claim):
+        return f'{prefix}“{esc(body)}”'
+    return f'{prefix}“{claim_marks.mark(body, flagged_phrases(claim), _MARK_OPEN, _MARK_CLOSE, esc)}”'
 
 
 def why_text(claim, max_chars=150):
@@ -1883,6 +1893,12 @@ def _group_table(header, body, heading_rows, widths):
     return _box(rows, widths, *commands, pad=(6, 6, 5, 6), repeatRows=1)
 
 
+def _marked(item):
+    """The whole passage with its claim words marked."""
+    words = claim_marks.mark(font_safe(item.get("claim")), flagged_phrases(item), f'<font backColor="{MARK}"><b>', _MARK_CLOSE, esc)
+    return f"“{words}”"
+
+
 def _why_verify(item):
     return clean_text(item.get("substantiation_note"))
 
@@ -1918,7 +1934,7 @@ def to_verify_flow(data):
         for item, particular in members:
             number += 1
             passage = [Paragraph(f'<b>{t(clean_text(item.get("type")) or "Sustainability claim")}</b>', RS["td_ink"]),
-                       Paragraph(f'“{t(clean_text(item.get("claim")))}”', RS["td_ink"]),       # whole: these are the words to check
+                       Paragraph(_marked(item), RS["td_ink"]),       # whole: these are the words to check
                        Paragraph(source_markup(item, widths[1] - 12), RS["tiny"])]
             note = [Paragraph(t(particular), RS["td"])] if particular else []
             if item.get("annex_i"):
