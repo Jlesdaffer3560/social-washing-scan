@@ -489,7 +489,9 @@ def _draw_footer(canvas, doc):
     canvas.drawString(MARGIN_X, 6.0 * mm, disclaimer)
     canvas.drawRightString(PAGE_W - MARGIN_X, 6.0 * mm, f'Page {page}')
     # v98.6: the copyright with the collaboration on its own line (the disclaimer is long)
-    canvas.drawString(MARGIN_X, 3.0 * mm, '© Durably, in collaboration with Novarisq Consulting · Scan Summary Report')
+    import report_pdf as _rp
+    canvas.setStrokeColor(GREY_500)
+    _rp.draw_credit(canvas, MARGIN_X, 3.0 * mm, 'Helvetica-Oblique', 6.5, ' · Scan Summary Report')
     canvas.restoreState()
 
 

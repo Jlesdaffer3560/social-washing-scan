@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_9_dateline_and_source_titles'
+    assert app.APP_VERSION == 'hostable_v101_10_credit_links'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -11955,3 +11955,20 @@ def test_v1019_external_source_title_is_never_only_a_platform_name():
     assert title.startswith('consciousspend.com: A November 2020 Greenpeace') and 'Instagram' not in title
     assert app._v1019_signal_title({'title': 'Lidl accused of greenwashing over packaging'}, 'x.com') == 'Lidl accused of greenwashing over packaging'
     assert app._v1019_signal_title({'title': 'Home', 'content': ''}, 'x.com') == 'Home'     # nothing better to show
+
+
+def test_v10110_credit_line_links_durably_and_novarisq_in_every_pdf_and_the_web_page():
+    import io as _io
+    import pypdf
+    import report_pdf as rp
+    import methodology_pdf as mp
+    data = {'company': {'name': 'Testbedrijf'}, 'findings': [], 'claim_inventory': []}
+    pdfs = [rp.build_company_report_pdf(data), rp.build_company_report_pdf(data, 'summary'), mp.build_methodology_pdf()]
+    for blob in pdfs:
+        uris = set()
+        for page in pypdf.PdfReader(_io.BytesIO(blob)).pages:
+            for annot in page.get('/Annots') or []:
+                uris.add(annot.get_object().get('/A', {}).get('/URI'))
+        assert 'https://www.durably.eu' in uris and 'https://novarisq.com' in uris, uris
+    html = open('frontend.html', encoding='utf-8').read()
+    assert '<a href="https://www.durably.eu"' in html and '<a href="https://novarisq.com"' in html

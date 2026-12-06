@@ -1491,8 +1491,8 @@ class _Masthead(Flowable):
         c.setFont(DISPLAY_BOLD, 8.6)
         c.drawString(0, top - 10 * mm, "DURABLY SUSTAINABILITY CLAIMS RISK SCAN")
         c.setFillColor(colors.HexColor("#C9D2EE"))
-        c.setFont(DISPLAY_REGULAR, 8.2)
-        c.drawRightString(self.width, top - 10 * mm, "In collaboration with Novarisq Consulting")
+        c.setStrokeColor(colors.HexColor("#C9D2EE"))
+        draw_collaboration_right(c, self.width, top - 10 * mm, DISPLAY_REGULAR, 8.2, relative=1)
         name = font_safe(company_name(self.data))
         size = 30.0
         while size > 17 and stringWidth(name, DISPLAY_BOLD, size) > self.width:
@@ -2114,8 +2114,43 @@ def draw_footer(canvas, doc):
     canvas.drawRightString(PAGE_W - R_MARGIN_X, 8.4 * mm, label)
     credit = "© Durably, in collaboration with Novarisq Consulting"
     room = R_W - stringWidth(credit + " · ", font, size)
-    canvas.drawString(R_MARGIN_X, 5 * mm, credit + (" · " + _fit_text_to_width(name, font, size, room) if name and room > 15 * mm else ""))
+    canvas.setStrokeColor(SOFT)
+    draw_credit(canvas, R_MARGIN_X, 5 * mm, font, size, (" · " + _fit_text_to_width(name, font, size, room) if name and room > 15 * mm else ""))
     canvas.restoreState()
+
+
+DURABLY_URL = "https://www.durably.eu"
+NOVARISQ_URL = "https://novarisq.com"
+
+
+def _link_span(canvas, x, y, width, size, url, relative=0):
+    """A clickable, underlined stretch of text that starts at x on the baseline y."""
+    canvas.linkURL(url, (x, y - 1.6, x + width, y + size), relative=relative, thickness=0)
+    canvas.setLineWidth(.4)
+    canvas.line(x, y - .9, x + width, y - .9)
+
+
+def draw_credit(canvas, x, y, font, size, tail=""):
+    """"(c) Durably, in collaboration with Novarisq Consulting" with both names linked to their websites. `tail` follows unlinked."""
+    canvas.setFont(font, size)
+    for text, url in (("© ", None), ("Durably", DURABLY_URL), (", in collaboration with ", None), ("Novarisq Consulting", NOVARISQ_URL), (tail, None)):
+        if not text:
+            continue
+        canvas.drawString(x, y, text)
+        width = stringWidth(text, font, size)
+        if url:
+            _link_span(canvas, x, y, width, size, url)
+        x += width
+    return x
+
+
+def draw_collaboration_right(canvas, right, y, font, size, relative=0):
+    """"In collaboration with Novarisq Consulting", right-aligned at `right`, with the company name linked."""
+    text = "In collaboration with Novarisq Consulting"
+    canvas.setFont(font, size)
+    canvas.drawRightString(right, y, text)
+    name_w = stringWidth("Novarisq Consulting", font, size)
+    _link_span(canvas, right - name_w, y, name_w, size, NOVARISQ_URL, relative=relative)
 
 
 _MAX_CARDS = 10
