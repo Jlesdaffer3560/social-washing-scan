@@ -272,14 +272,16 @@
       <p id="aiLine" class="small hidden" style="margin:0 0 10px"></p><div id="scoreCards" class="scores"></div>
       <div class="download-panel" style="background:#f0f9ff;border:1px solid #bfd7f0;border-radius:12px;padding:16px;margin-top:16px">
         <h3 style="color:#1C2D56;margin-bottom:6px">&#8595; Download company report</h3>
-        <p class="small"><strong>PDF report:</strong> a board-ready claim-risk report with scores, red flags, claim signals, score drivers and action plan &mdash; generated as a native PDF, 2&ndash;4 pages depending on findings.</p>
+        <p class="small"><strong>Two versions of the same scan, with the same scores:</strong> the <em>full report</em> has the reasons, the proof to keep and every passage; the <em>summary</em> is a few pages with what you say now and what to say instead.</p>
         <div class="toolbar">
-          <button class="btn" id="pdfReportBtn" onclick="downloadCompanyReportPdf()">Download company report (PDF)</button>
+          <button class="btn" id="pdfReportBtn" onclick="downloadCompanyReportPdf('full')">Download full report (PDF)</button>
+          <button class="btn secondary" id="pdfSummaryBtn" onclick="downloadCompanyReportPdf('summary')">Download summary (PDF)</button>
         </div>
         <div class="email-report-row">
           <label for="reportEmail" class="small" style="font-weight:700;display:block;margin:14px 0 6px">Or have it sent to your inbox</label>
           <div class="toolbar" style="gap:8px">
             <input type="email" id="reportEmail" placeholder="you@company.com" style="flex:1;min-width:200px;border:1.5px solid var(--line);border-radius:10px;padding:9px 11px;font:inherit">
+            <select id="emailReportDetail" aria-label="Version to send" style="border:1.5px solid var(--line);border-radius:10px;padding:9px 11px;font:inherit"><option value="full">Full report</option><option value="summary">Summary</option></select>
             <button class="btn secondary" id="emailReportBtn" onclick="emailCompanyReportPdf()">Email me this report</button>
           </div>
           <p id="emailReportStatus" class="small hidden" style="margin-top:8px"></p>
@@ -905,12 +907,13 @@ function renderExternal(d){let gLayer=d.external_research?.green||{},sLayer=d.ex
 function highlightActionText(text){let html=esc(text||'');let terms=['EmpCo','Regulation (EU) 2024/3015','claim evidence file','scope','methodology','evidence','verification','limitations','traceability','risk assessment','consumer-facing'];for(let term of terms.sort((a,b)=>b.length-a.length)){try{html=html.replace(_wordBoundaryRe(term),'<span class="action-key">$1</span>')}catch(e){}}return html}
 function renderActions(d){let actions=arr(d.company_action_plan);$('actions').innerHTML=actions.length?actions.map(a=>{let p=String(a.priority||''),urgent=/priority\s*1\b/i.test(p);return `<div class="action-card${urgent?' urgent-action':''}"><div class="action-head"><span class="priority-tag">${urgent?'&#9888; ':''}${esc(p)}</span><strong class="action-title">${esc(a.title||'')}</strong></div><div class="action-body">${highlightActionText(a.action||'')}</div></div>`}).join(''):'<p class="empty">No actions available.</p>'}
 function miniSource(r){return (r.source_label||r.source_url||'Reviewed material').replace(/\s+/g,' ').slice(0,90)+(r.source_page?', '+r.source_page:'')}
-async function downloadCompanyReportPdf(){
+async function downloadCompanyReportPdf(detail){
   if(!lastData) return;
-  let btn=document.getElementById('pdfReportBtn'), orig=btn?btn.textContent:null;
+  detail=detail==='summary'?'summary':'full';
+  let btn=document.getElementById(detail==='summary'?'pdfSummaryBtn':'pdfReportBtn'), orig=btn?btn.textContent:null;
   if(btn){btn.disabled=true;btn.textContent='Generating PDF\u2026'}
   try{
-    let requestPayload=lastData._report_token?{report_token:lastData._report_token}:lastData;
+    let requestPayload=Object.assign({detail},lastData._report_token?{report_token:lastData._report_token}:lastData);
     let r=await fetch('/api/report/pdf',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(requestPayload)});
     if(!r.ok){
       let t=await r.text(),msg=t;
@@ -923,7 +926,7 @@ async function downloadCompanyReportPdf(){
     }
     let blob=await r.blob();
     let stamp=(lastData.analysis_date||new Date().toISOString()).slice(0,10).replace(/[^0-9-]/g,'');
-    download(blob,'durably_company_report_'+stamp+'.pdf');
+    download(blob,'durably_company_report_'+stamp+(detail==='summary'?'_summary':'')+'.pdf');
   }catch(e){ setStatus('PDF download failed: '+esc(e.message),'notice error') }
   finally{ if(btn){btn.disabled=false;btn.textContent=orig} }
 }
@@ -938,7 +941,7 @@ async function emailCompanyReportPdf(){
   if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)){ showStatus('Please enter a valid email address.',false); return; }
   if(btn){btn.disabled=true;btn.textContent='Sending…'}
   try{
-    let requestPayload=Object.assign({email},lastData._report_token?{report_token:lastData._report_token}:lastData);
+    let requestPayload=Object.assign({email,detail:($('emailReportDetail')?.value==='summary'?'summary':'full')},lastData._report_token?{report_token:lastData._report_token}:lastData);
     let r=await fetch('/api/report/email',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(requestPayload)});
     let text=await r.text(), j; try{j=JSON.parse(text)}catch(_){ j={} }
     if(!r.ok||j.error) throw new Error(j.error||'Could not send the report email.');

@@ -88,6 +88,11 @@ def spans(text, phrases=()):
     return merged
 
 
+def has_claim_word(text):
+    """True when the text itself contains a claim word (`words` falls back to the whole text when it does not)."""
+    return bool(_CLAIM.search(fold(text or "")))
+
+
 def words(text, phrases=()):
     """The marked words as they stand in the text, each once."""
     out = []

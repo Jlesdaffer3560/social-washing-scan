@@ -526,7 +526,14 @@ def flagged_phrases(claim):
     """Everything the rules or the AI reader pointed at in this claim."""
     terms = claim.get("problematic_terms") or []
     terms = [terms] if isinstance(terms, str) else list(terms)
-    return [clean_text(x) for x in [claim.get("matched_phrase")] + terms if clean_text(x)]
+    phrases = [clean_text(x) for x in [claim.get("matched_phrase")] + terms if clean_text(x)]
+    if re.match(r"(?:generic|absolute)", claim_title(claim), re.I):
+        # v101.5: for wording that is itself the problem the flagged words are the words of the claim; a long phrase without one
+        # ("milieubeleid van Lidl haar eerste duidelijke vruchten") is not
+        phrases = [x for x in phrases if len(x.split()) <= 3 or claim_marks.has_claim_word(x)]
+        if not phrases and clean_text(claim.get("matched_phrase")):
+            phrases = [clean_text(claim.get("matched_phrase"))] if len(clean_text(claim.get("matched_phrase")).split()) <= 3 else []
+    return phrases
 
 
 def claim_excerpt(claim, max_chars=220):
@@ -729,6 +736,10 @@ def _is_verifiable_occurrence(occ):
     return source_ok and text_ok
 
 
+def _shows_claim_word(occ):
+    return claim_marks.has_claim_word(clean_text(occ.get("claim_text") or occ.get("claim") or ""))
+
+
 def _occurrence_severity_key(occ):
     return (risk_rank(occ), float(occ.get("claim_score") or 0))
 
@@ -769,7 +780,8 @@ def cluster_claims(data):
         # crawl order can never decide.
         phrase_counts = Counter(trigger_phrase(x) for x in occs if trigger_phrase(x))
         def _selection_key(x, _pc=phrase_counts):
-            return (_occurrence_severity_key(x), int(_is_verifiable_occurrence(x)), _pc.get(trigger_phrase(x), 0),
+            # v101.5: of equally severe examples the one that shows a claim word shows the claim ("awarded four stars" does not)
+            return (_occurrence_severity_key(x), int(_shows_claim_word(x)), int(_is_verifiable_occurrence(x)), _pc.get(trigger_phrase(x), 0),
                     claim_source(x), clean_text(claim_excerpt(x, 4000)).lower())
         rep = max(occs, key=_selection_key)
         # v93.38: a plain-language reason a reader can see on the card, matching whichever
@@ -777,7 +789,7 @@ def cluster_claims(data):
         # was tied and verifiability or frequency actually broke the tie.
         rep_key = _selection_key(rep)
         if all(_occurrence_severity_key(x) == rep_key[0] for x in occs):
-            if all(int(_is_verifiable_occurrence(x)) == rep_key[1] for x in occs):
+            if all(int(_is_verifiable_occurrence(x)) == rep_key[2] for x in occs):
                 reason = "most common wording in this group" if len(occs) > 1 else "the only retained occurrence in this group"
             else:
                 reason = "clearest sourced example in this group (exact passage and known source)"
@@ -2237,13 +2249,86 @@ def _build_once(data, external_limit=6, excerpt_chars=320, source_limit=8, total
     return buffer.getvalue()
 
 
-def build_company_report_pdf(data: dict) -> bytes:
-    """Build the company claim-risk report. Built twice, so that the footer can say "Page X of N"."""
-    first = _build_once(deepcopy(data))
+# v101.5: the summary report. The same scan and the same scores as the full report, in a few pages: what you say now and what to say
+# instead for every kind of claim, the passages to verify in one line each, and the scope. No proof lists, legal texts or full lists.
+_SUMMARY_MAX_CLAIMS = 12
+_SUMMARY_MAX_VERIFY = 8
+
+
+def _summary_claims_table(clusters):
+    left_w = R_W * .47
+    body = []
+    for index, cluster in enumerate(clusters[:_SUMMARY_MAX_CLAIMS], 1):
+        claim = cluster["representative"]
+        risk = claim_risk(claim)
+        title = claim_title(claim) + occurrence_count_label(cluster, compact=True)
+        said = [Paragraph(f'<b>{t(bounded_text(title, 90))}</b> &middot; <font color="{_hex(risk_color(risk))}"><b>{t(risk)}</b></font>', RS["small"]),
+                Spacer(1, 1 * mm), Paragraph(_highlight(claim, 190), RS["quote_s"]), Spacer(1, 1 * mm),
+                Paragraph(source_markup(claim, left_w - 24), RS["tiny"])]
+        template = ready_to_use_rewrite_text(claim, 520)
+        instead = Paragraph(_fill_in(template), RS["fix"]) if template else Paragraph(t(rewrite_text(claim, 260)), RS["body_ink"])
+        body.append([_Chip(index, risk_color(risk)), said, instead])
+    widths = [11 * mm, left_w - 11 * mm, R_W - left_w]
+    rows = [[Paragraph(h, RS["th"]) for h in ("#", "WHAT YOU SAY NOW", "SAY THIS INSTEAD")]] + body
+    commands = [("BACKGROUND", (0, 0), (-1, 0), INK), ("LINEBELOW", (0, 1), (-1, -1), .6, LINE), ("BACKGROUND", (2, 1), (2, -1), FIX_BG)]
+    return _box(rows, widths, *commands, pad=(6, 6, 6, 7), repeatRows=1)
+
+
+def _summary_verify_flow(data):
+    items, total = _verify_block(data)
+    if not items:
+        return []
+    flow = [section_title("To verify (not in the score)"),
+            Paragraph(f"{total} passage(s) could be claims but are not clear enough to rate. The most sensitive ones; the full report lists them with the reason.", RS["small"]),
+            Spacer(1, 2 * mm)]
+    rows = []
+    for item in items[:_SUMMARY_MAX_VERIFY]:
+        rows.append([Paragraph(f'<b>{t(clean_text(item.get("type")) or "Sustainability claim")}</b>', RS["td_ink"]),
+                     [Paragraph(font_safe_markup(_marked(item)) if len(clean_text(item.get("claim"))) <= 230 else t(bounded_text(clean_text(item.get("claim")), 230)), RS["td_ink"]),
+                      Paragraph(source_markup(item, R_W * .7 - 12), RS["tiny"])]])
+    flow.append(_box(rows, [R_W * .3, R_W * .7], ("LINEBELOW", (0, 0), (-1, -1), .6, LINE), pad=(6, 6, 5, 6)))
+    if total > min(len(items), _SUMMARY_MAX_VERIFY):
+        flow += [Spacer(1, 2 * mm), Paragraph(f"{total - min(len(items), _SUMMARY_MAX_VERIFY)} more in the full report.", RS["tiny"])]
+    return flow
+
+
+def _build_summary_once(data, total_pages=None, external_limit=3, source_limit=5):
+    buffer = io.BytesIO()
+    doc = _document(data, buffer, total_pages)
+    clusters = cluster_claims(data)
+    warning = reliability_panel(data)
+    if not clusters:                          # nothing to summarise beyond the verdict: the full layout is already short
+        return _build_once(data, total_pages=total_pages)
+    cards = detail_clusters(clusters)
+    flow = _page_one(data, clusters, cards, warning) + [PageBreak()]
+    flow += page_heading("Summary", "Claims to fix", "For each kind of claim: the wording on your pages and wording you can use instead. "
+                         "The full report adds the reasons, the proof to keep and every passage.")
+    flow.append(_summary_claims_table(clusters))
+    if len(clusters) > _SUMMARY_MAX_CLAIMS:
+        flow += [Spacer(1, 2 * mm), Paragraph(f"{len(clusters) - _SUMMARY_MAX_CLAIMS} more group(s) of claims in the full report.", RS["tiny"])]
+    flow += [Spacer(1, 6 * mm)] + _summary_verify_flow(data)
+    signals, _ = external_signals(data, external_limit)
+    if signals:
+        flow += [CondPageBreak(70 * mm), section_title("External concerns identified"), external_panel(data, external_limit)]
+    scope = scope_panel(data)
+    flow += [CondPageBreak(80 * mm), Spacer(1, 4 * mm)]
+    if scope is not None:
+        flow += [scope, Spacer(1, 4 * mm)]
+    flow += [entity_context_bar(data), Spacer(1, 4 * mm),
+             KeepTogether([section_title("What we looked at"), coverage_sources_methodology(data, source_limit)]),
+             Spacer(1, 3 * mm), Paragraph(esc(_whole_sentences(score_relationship_text(data, 5000), 600)), RS["small"])]
+    doc.build(flow, onFirstPage=draw_footer, onLaterPages=draw_footer)
+    return buffer.getvalue()
+
+
+def build_company_report_pdf(data: dict, detail: str = "full") -> bytes:
+    """Build the company claim-risk report ("full", or "summary"). Built twice, so that the footer can say "Page X of N"."""
+    build = _build_summary_once if str(detail or "").lower() == "summary" else _build_once
+    first = build(deepcopy(data))
     count = _page_count(first)
     if count is None:
         return first
-    return _build_once(deepcopy(data), total_pages=count)
+    return build(deepcopy(data), total_pages=count)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ from report_pdf import (ACCENT, AMBER, AMBER_SOFT, DISPLAY_BOLD, DISPLAY_REGULAR
                         WHITE, _box, _Chip, _FRAME_PAD, page_heading, section_title)
 
 # A plain date, not the app's release tag: this file changes only when the explanation itself changes.
-LAST_UPDATED = '5 December 2026'
+LAST_UPDATED = '6 December 2026'
 
 PAGE_W, PAGE_H = A4
 MARGIN_X, MARGIN_TOP, MARGIN_BOTTOM = rp.R_MARGIN_X, rp.R_MARGIN_TOP, rp.R_MARGIN_BOTTOM
@@ -183,7 +183,7 @@ def page_read_and_flag():
     flow += tiles([
         (ACCENT, [p('Your website', 'item'), p('First you see the company we found and are asked to confirm it. We focus on pages for consumers and the '
                                                'sustainability report: home page, up to 10 further pages, linked PDFs and, with an external search, up to '
-                                               '8 more company sources. A large site is sampled.')]),
+                                               '8 more company sources. A large site is sampled. Other countries are left out.')]),
         (ACCENT, [p('Your document', 'item'), p('Upload a report or text of up to about 400 pages. It is read and then discarded: its content and '
                                                 'file name are not saved, and it is not sent to an AI model or a search engine.')])], 2)
     flow += [gap(2.5),

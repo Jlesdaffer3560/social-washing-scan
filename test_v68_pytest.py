@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_4_language_and_focus'
+    assert app.APP_VERSION == 'hostable_v101_5_summary_and_corrections'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -8619,7 +8619,8 @@ def test_scan_of_a_dutch_text_gives_dutch_rewrites_example_and_note_with_the_com
             assert x['ready_to_use_rewrite'].count('[link op dandoy.be]') + x['ready_to_use_rewrite'].count('[link]') <= 1
             assert not _ENGLISH_LEFTOVERS.search(x['ready_to_use_rewrite'].lower()), x['rewrite_key']
             assert not _ENGLISH_LEFTOVERS.search(x['rewrite_example'].lower()), x['rewrite_key']
-            assert x['rewrite_note'] == _rx.note(x['rewrite_key'], x.get('matched_phrase', ''), '', 'nl') or x['rewrite_note'].startswith(('Een ', 'EmpCo', 'Geen', 'Vervang', 'Absolute', "'", 'Bijlage', 'Claims', 'Zeg', 'Noem'))
+            # v101.5: the explanation is English, only the wording follows the language of the claim
+            assert x['rewrite_note'] == _rx.note(x['rewrite_key'], x.get('matched_phrase', ''), '', 'en') or x['rewrite_note'].startswith(('A ', 'An ', 'No ', 'Generic', 'Absolute', 'Claims', 'Say', 'Name', 'Replace', 'EmpCo', 'Annex', "'"))
     assert seen
     # French and idempotent link step
     fr = {'original_url': 'https://www.lidl.be/fr', 'sector': {'name': ''}, 'findings': [{'rewrite_key': 'generic', 'rewrite_lang': 'fr', 'rewrite_example': 'x',
@@ -11228,3 +11229,160 @@ def test_v1014_a_french_dans_is_not_the_dutch_comparative_dan():
     for text in ("plus respectueuse de l'environnement que l'ancienne", "plus durable qu’avant", 'milieuvriendelijker dan vroeger',
                  'greener than before'):
         assert app._V981_COMPARATIVE_RE.search(text), text
+
+
+def test_v1015_the_explanation_of_a_rewrite_is_always_english():
+    """The scan speaks English: the rewrite sentence follows the language of the claim, the explanation below it does not."""
+    for text, lang in (('Onze verpakking is milieuvriendelijk en goed voor de planeet. Wij zijn klimaatneutraal dankzij compensatie.', 'nl'),
+                       ("Notre emballage est respectueux de l'environnement. Nous sommes neutres en carbone grâce à la compensation.", 'fr')):
+        r = app.analyse_uploaded_document('t.txt', text, 'TestCo', '', document_coverage=None)
+        seen = 0
+        for x in r.get('green_findings') or []:
+            if not x.get('rewrite_key'):
+                continue
+            seen += 1
+            assert x['rewrite_lang'] == lang
+            assert x['rewrite_note'] == _rx.note(x['rewrite_key'], x.get('matched_phrase', ''), '', 'en') or x['rewrite_note'].startswith(('A ', 'An ', 'No ', 'Generic', 'Absolute', 'Claims', 'Say', 'Name', 'Replace', 'EmpCo', 'Annex', "'"))
+            assert not re.search(r"\b(?:Een|Geen|bijlage|milieuclaim|Les|Une|annexe|interdit)\b", x['rewrite_note']), x['rewrite_note']
+        assert seen
+
+
+# ----------------------------------------------------------------------------------------------------------------------------
+# v101.5: a summary version of the report, and the corrections after reading four Lidl reports (one per language and one for all)
+# ----------------------------------------------------------------------------------------------------------------------------
+def _v1015_result():
+    text = ('Onze verpakking is milieuvriendelijk en goed voor de planeet. Wij zijn klimaatneutraal dankzij compensatie. '
+            'Tegen 2030 gebruiken we 100% hernieuwbare energie. Al onze producten zijn duurzaam en ecologisch.')
+    return app._unsigned_report_payload(app.analyse_uploaded_document('t.txt', text, 'TestCo', '', document_coverage=None))
+
+
+def _v1015_pdf_text(pdf):
+    import pypdf, io as _io
+    reader = pypdf.PdfReader(_io.BytesIO(pdf))
+    return len(reader.pages), ' '.join(p.extract_text() for p in reader.pages)
+
+
+def test_v1015_the_summary_is_shorter_than_the_full_report_and_has_the_wording_and_the_rewrite():
+    import report_pdf as _rp
+    data = _v1015_result()
+    n_full, full = _v1015_pdf_text(_rp.build_company_report_pdf(data, detail='full'))
+    n_sum, summary = _v1015_pdf_text(_rp.build_company_report_pdf(data, detail='summary'))
+    assert n_sum < n_full and n_sum <= 4
+    assert 'WHAT YOU SAY NOW' in summary and 'SAY THIS INSTEAD' in summary and 'milieuvriendelijk' in summary
+    assert 'PROOF YOU NEED BEFORE PUBLISHING' in full and 'PROOF YOU NEED BEFORE PUBLISHING' not in summary
+    assert 'FULL LIST OF FINDINGS' in full.upper() and 'FULL LIST OF FINDINGS' not in summary.upper()
+    assert str(data.get('global_score')) in summary                                   # the same scores
+    assert _v1015_pdf_text(_rp.build_company_report_pdf(data))[0] == n_full                # the default is the full report
+
+
+def test_v1015_the_detail_of_a_download_is_summary_or_full_and_the_page_has_both_buttons():
+    assert app._report_detail('summary') == 'summary' and app._report_detail(' SUMMARY ') == 'summary'
+    assert app._report_detail('') == 'full' and app._report_detail(None) == 'full' and app._report_detail('anything') == 'full'
+    import os as _os
+    html = open(_os.path.join(_os.path.dirname(app.__file__), 'frontend.html'), encoding='utf-8').read()
+    assert "downloadCompanyReportPdf('full')" in html and "downloadCompanyReportPdf('summary')" in html and 'emailReportDetail' in html
+
+
+def test_v1015_no_market_chosen_takes_the_market_of_the_address():
+    app._V99_PREF.value = {}
+    try:
+        app._v1015_default_market('https://www.lidl.be/nl')
+        assert app._v99_pref().get('country') == 'be' and app._v99_pref().get('country_from_address')
+        assert app._v99_url_conflicts('https://corporate.lidl.ch/fr/durabilite', app._v99_pref())
+        assert app._v99_url_conflicts('https://corporate.lidl.nl/duurzaamheid', app._v99_pref())
+        assert not app._v99_url_conflicts('https://info.lidl/en/our-responsibility', app._v99_pref())
+        assert 'taken from the address' in ' '.join(app._v99_scope_notes([], {}, app._v99_pref()))
+        app._V99_PREF.value = {'country': 'global'}
+        app._v1015_default_market('https://www.lidl.be')
+        assert app._v99_pref()['country'] == 'global'                                   # a choice stays
+        app._V99_PREF.value = {}
+        app._v1015_default_market('https://www.example.com')
+        assert not app._v99_pref().get('country')                                       # a .com says nothing
+    finally:
+        app._V99_PREF.value = None
+
+
+@pytest.mark.parametrize('typ, text, trigger, expected', [
+    ('Broad social-impact claim', 'Olemme tietoisia vastuustamme työntekijöitämme, liikekumppaneitamme, ympäristöä ja yhteiskuntaa kohtaan.', '', ('leave', 'language')),
+    ('Specific environmental action or result', 'Lidl Suisse publie son bilan carbone tous les ans.', '', ('leave', 'other country')),
+    ('Comparative environmental claim', 'Daarom heeft Lidl als eerste supermarktketen in België de prijs van plantaardige alternatieven gelijkgesteld aan hun dierlijke tegenhangers.',
+     'als eerste supermarktketen', ('leave', 'price')),
+    ('Specific environmental action or result', 'Tegelijkertijd onderstreept het rapport dat de volledige retailsector voor een belangrijke opgave staat om de ecologische impact te beperken.', '', ('leave', 'statement about the sector')),
+    ('Generic environmental claim', 'Mobilité durable. Borne de recharge électrique chez Lidl.', '', ('leave', 'heading or menu')),
+    ('Supply-chain or supplier-responsibility claim', "Notre politique pour des chaînes d'approvisionnement responsables.", '', ('leave', 'title')),
+    ('Absolute or purity environmental wording', "programma's zoals S'oups, Good Taste Zero waste en de productie van biogas uit reststromen.", 'zero waste', ('verify', None)),
+    ('Future environmental-performance claim', "D'ici 2025, tous les emballages seront recyclables.", '', ('verify', None)),
+])
+def test_v1015_what_is_no_claim_of_the_company_is_left_out_or_set_aside(typ, text, trigger, expected):
+    verdict, why = app._v1015_reason_to_leave({'type': typ, 'claim': text, 'matched_phrase': trigger}, {'country': 'be'})
+    assert verdict == expected[0] and (expected[1] is None or why == expected[1])
+
+
+@pytest.mark.parametrize('typ, text, trigger', [
+    ('Generic environmental claim', 'Onze verpakking is milieuvriendelijk en goed voor de planeet.', 'milieuvriendelijk'),
+    ('Generic environmental claim', 'Eco-friendly packaging.', 'eco-friendly'),
+    ('Absolute or purity environmental wording', 'Our new bottle is zero waste and 100% natural.', 'zero waste'),
+    ('Comparative environmental claim', 'De productie van plantaardige producten vereist aantoonbaar minder water, land en energie dan die van dierlijke producten.', 'minder water'),
+    ('Future environmental-performance claim', "D'ici 2030, tous les emballages seront recyclables.", ''),
+    ('Future environmental-performance claim', 'Al in 2019 stelden wij klimaatdoelstellingen op, we verminderen tegen 2030 onze uitstoot met 40%.', ''),
+    ('Specific environmental action or result', 'Wij kopen sinds 2022 uitsluitend groene stroom in voor onze winkels.', ''),
+])
+def test_v1015_real_claims_stay(typ, text, trigger):
+    assert app._v1015_reason_to_leave({'type': typ, 'claim': text, 'matched_phrase': trigger}, {'country': 'be', 'language': None}) == ('', '')
+
+
+def test_v1015_an_old_report_and_the_names_of_programmes_and_a_company_goal():
+    assert app._v1015_old_source('https://corporate.lidl.be/nl/content/download/13937/fileupload/Duurzaamheidsverslag_BJ2015-16_FINAAL_NL.pdf') == 2015
+    assert app._v1015_old_source('https://corporate.lidl.be/report-2026.pdf') == 0 and app._v1015_old_source('https://x.be/page-2015') == 0
+    assert 'Lean' not in app._v1015_without_names('For this, it was awarded four stars in the Europe-wide Lean & Green program .')
+    assert not app._V100_EXPLICIT_GENERIC_RE.search(app._v1015_without_names('For this, it was awarded four stars in the Europe-wide Lean & Green program .'))
+    assert app._V100_EXPLICIT_GENERIC_RE.search(app._v1015_without_names('This is a green product.'))
+    assert app._v101_company_future_goal("Lidl s'engage à atteindre la neutralité carbone, appelé le zéro net, d'ici 2050.")
+    assert not app._v101_company_future_goal('We aim for all our coffee to be carbon neutral by 2030.')
+
+
+def test_v1015_the_unknown_language_finnish_is_not_assessed_in_any_language():
+    fi = 'Emme tavoittele taloudellista tehokkuutta hinnalla millä hyvänsä, vaan yhteiskunnallisena toimijana kannamme vastuumme niin työntekijöistämme kuin ympäristöstä.'
+    assert app._v99_unsupported_language(fi) == 'Finnish'
+    assert app._v1014_in_language(fi * 3, 'en')[0] == ''
+    for ok in ('We are committed to reducing the emissions of our stores and of our suppliers over the coming years.',
+               'Wij zijn gestart met het verminderen van de uitstoot van onze winkels en onze leveranciers.',
+               "Nous réduisons les émissions de nos magasins et de nos fournisseurs depuis plusieurs années."):
+        assert not app._v99_unsupported_language(ok)
+
+
+def test_v1015_a_passage_and_its_translation_count_once_when_all_languages_are_scanned():
+    fr = {'type': 'Future environmental-performance claim', 'claim': "D'ici fin 2030, tous les emballages des marques propres de Lidl auront une recyclabilité moyenne pondérée d'au moins 85 %.", 'claim_score': 70}
+    nl = {'type': 'Future environmental-performance claim', 'claim': 'Tegen eind 2030 zullen alle huismerkverpakkingen van Lidl een gewogen gemiddelde recycleerbaarheid van ten minste 85% hebben.', 'claim_score': 68}
+    other = {'type': 'Future environmental-performance claim', 'claim': 'Tegen eind 2027 zal Lidl haar interne orderpicking voor minstens 99% overzetten op herbruikbare pallets.', 'claim_score': 70}
+    kept, left = app._v1015_merge_translations([fr, nl, other], lambda f: f['claim'])
+    assert left == 1 and len(kept) == 2 and fr in kept and other in kept
+    same_language = dict(nl, claim='Tegen eind 2030 zullen alle huismerkverpakkingen van Lidl een recycleerbaarheid van ten minste 85% hebben.')
+    assert app._v1015_merge_translations([nl, same_language], lambda f: f['claim'])[1] == 0         # no translation: both stay
+    different_figure = dict(nl, claim=nl['claim'].replace('85%', '90%'))
+    assert app._v1015_merge_translations([fr, different_figure], lambda f: f['claim'])[1] == 0
+
+
+def test_v1015_external_signals_exclude_the_companys_own_answer_other_markets_and_remarks_about_someone_else():
+    rows = [{'title': 'Response from Lidl GB re alleged abusive living conditions at Castleton Farm', 'url': 'https://www.business-humanrights.org/a'},
+            {'title': 'Lidl response re forced labour in Spain', 'url': 'https://www.business-humanrights.org/b'},
+            {'title': 'Lidl and P&G counsel: Greenwashing claims underpriced as litigation risks rise', 'url': 'https://www.worldipreview.com/c'},
+            {'title': 'Lidl bottom of recyclable packaging survey, says Which? - BBC News', 'url': 'https://www.bbc.co.uk/news/d'},
+            {'title': 'Lidl lawsuit (re working conditions in Bangladesh)', 'url': 'https://www.business-humanrights.org/e'}]
+    kept = app._v1015_relevant_signals(rows, 'Lidl', {'country': 'be'})
+    assert [r['url'][-1] for r in kept] == ['e']
+    assert len(app._v1015_relevant_signals(rows, 'Lidl', {})) == 2                      # no market: only the answers and the counsel go
+
+
+def test_v1015_the_flagged_words_of_wording_are_claim_words_and_the_example_shows_the_claim():
+    import report_pdf as _rp
+    generic = {'type': 'Generic environmental claim', 'claim': 'De resultaten tonen aan dat het beleid van Lidl haar eerste duidelijke vruchten afwerpt, en dat is duurzaam.',
+               'matched_phrase': 'beleid van Lidl haar eerste duidelijke vruchten', 'problematic_terms': ['duurzaam']}
+    assert _rp.flagged_phrases(generic) == ['duurzaam']
+    future = {'type': 'Future environmental-performance claim', 'claim': 'We will completely phase out diesel-powered vehicles.', 'matched_phrase': 'completely phase out diesel-powered vehicles'}
+    assert _rp.flagged_phrases(future) == ['completely phase out diesel-powered vehicles']
+    plain = {'claim': 'For this, it was awarded four stars in the Europe-wide program.', 'risk': 'High', 'claim_score': 74, 'type': 'Generic environmental claim', 'source_url': 'https://a.be/x'}
+    clear = {'claim': 'Sustainable construction as a benchmark for the future of building.', 'risk': 'High', 'claim_score': 74, 'type': 'Generic environmental claim', 'source_url': 'https://a.be/x'}
+    data = {'findings': [plain, clear]}
+    cluster = _rp.cluster_claims(data)[0]
+    assert 'Sustainable' in cluster['representative']['claim']

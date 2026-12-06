@@ -102,8 +102,8 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_4_language_and_focus"
-APP_RELEASE_LABEL="v101.4"
+APP_VERSION="hostable_v101_5_summary_and_corrections"
+APP_RELEASE_LABEL="v101.5"
 APP_RELEASE_DATE="2026-12-05"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
@@ -2138,14 +2138,19 @@ def crawl(url,max_extra_pages=None,deadline=None,log=None,candidate_source='prim
             add_candidate(g,'common_path')
 
     candidates.sort(key=_candidate_score)
-    candidates=_v1014_balanced(candidates)[:CRAWL_MAX_PAGE_ATTEMPTS]
+    factor=_v1015_language_factor(candidates)               # v101.5: all languages: every language its own share of the budget
+    candidates=_v1014_balanced(candidates)[:CRAWL_MAX_PAGE_ATTEMPTS*factor]
+    if factor>1:
+        max_extra_pages=min(24,max_extra_pages*factor)
+        deadline+=10*(factor-1)
+        _V1015_FACTOR.value=max(factor,getattr(_V1015_FACTOR,'value',1) or 1)
     successful=0
     cursor=0
     attempts=0
     # Modest headroom beyond the level-1 budget for pages discovered one hop deeper (see below)
     # -- reports are frequently linked only from a Sustainability/CSR hub page, not the homepage
     # or the sitemap, so without this a valid PDF found there would otherwise go unfetched.
-    max_attempts=CRAWL_MAX_PAGE_ATTEMPTS+8
+    max_attempts=CRAWL_MAX_PAGE_ATTEMPTS*factor+8
     # Small parallel batches prevent two slow/blocked pages from exhausting the entire crawl
     # budget while keeping request concurrency modest for the target site.
     # Reported on a live scan (gaaschpack.eu): the same site gave 22 findings on one run and 13-15
@@ -2314,7 +2319,7 @@ def crawl(url,max_extra_pages=None,deadline=None,log=None,candidate_source='prim
     # flatten every page from every site into one shared budget distribution instead of
     # distributing this site's already-fairly-shared text as a single opaque unit against
     # other sites' text -- which could truncate this site's own last page(s) all over again.
-    return '\n\n'.join(_distribute_text_budget(chunks,150000)), pages, chunks
+    return '\n\n'.join(_distribute_text_budget(chunks,150000*factor)), pages, chunks
 
 COMPANY_SUFFIXES=r'(?:Corp\.?|Inc\.?|Ltd\.?|LLC|LLP|PLC|N\.?V\.?|S\.?A\.?|B\.?V\.?|GmbH|AG|SE|Group|Holdings?|Company|Co\.?|Limited)'
 _NAME_CAP=r'A-ZÀ-ÖØ-Þ'
@@ -4956,7 +4961,7 @@ def enrich_green_finding(f, trigger=''):
     f['rewrite_subject']=_claim_subject(analysis_text)[0] if f['rewrite_key'] in ('generic','default') else ''
     f['rewrite_lang']=_rewrite_lang(analysis_text)
     f['rewrite_example']=rewrite_examples.example(f['rewrite_key'],'',f['rewrite_subject'],f['rewrite_lang'])
-    f['rewrite_note']=rewrite_examples.note(f['rewrite_key'],_rw_trigger,f.get('type',''),f['rewrite_lang'])
+    f['rewrite_note']=rewrite_examples.note(f['rewrite_key'],_rw_trigger,f.get('type',''),'en')     # v101.5: the explanation is always English; only the wording follows the claim's language
     if f.get('type')=='Specific environmental action or result' and not f.get('blacklisted_practice_indicator'):     # v101.3
         f['rewrite_note']=' '.join(s for s in re.split(r"(?<=[.!?])\s+",str(f.get('rewrite_note') or ''))
                                    if not re.search(r"bijlage I|annexe? I\b|punt 4a|point 4a|verboden|\bbanned\b|interdit",s,re.I))
@@ -4984,10 +4989,15 @@ _V1012_OFFER_RE=re.compile(r"\b(?:products?|goods|items?|ranges?|collections?|se
                            r"|producten|goederen|diensten|dienst|vluchten|vlucht|reizen|reis|ritten|rit|leveringen|levering|bezorging\w*|verzending\w*|pakjes|pakketten|verpakking\w*|assortiment|collectie\w*|flesje\w*|flessen|aanbieden|bieden|verkopen|verkoopt"
                            r"|produits?|marchandises|vols|voyages?|trajets?|livraisons?|envois?|colis|emballages?|gammes?|bouteilles?|proposons|offrons|vendons)\b",re.I)
 
+# v101.5: the company by its own name ("Lidl s'engage à atteindre la neutralité carbone d'ici 2050") is the same as "we"
+_V1015_NAMED_SELF_RE=re.compile(r"(?:^|[.;:!?]\s+|(?:\bd'ici|\bby|\btegen|\bin)\s+20[2-9]\d,?\s+)(?!(?:We|Our|The|All|Every|Each|This|That|It|They|There|Wij|Onze|Ons|De|Het|Alle|Dit|Dat|Nous|Nos|Notre|Les|La|Le|Tous|Toutes|Ce|Cette)\b)[A-Z][\w&\-]+(?:\s[A-Z][\w&\-]+)?\s+"
+                                r"(?:s'engage|se fixe|vise|souhaite|veut|wil|zal|streeft|verbindt zich|zet zich in|is committed|commits?|aims?|will|intends?|plans?)\b")
+
 def _v101_company_future_goal(claim_text):
     """True for "we will become carbon neutral by 2030"; False for goods and services, for a claim about today and in doubt."""
     c=_normalize_apostrophes(str(claim_text or ''))
-    return bool(_V101_FUTURE_RE.search(c) and (_V1012_ORG_RE.search(c) or _V1012_SELF_RE.search(c)) and not _V1012_OFFER_RE.search(c))
+    return bool(_V101_FUTURE_RE.search(c) and (_V1012_ORG_RE.search(c) or _V1012_SELF_RE.search(c) or _V1015_NAMED_SELF_RE.search(c))
+                and not _V1012_OFFER_RE.search(c))
 
 
 def green_query_themes(findings):
@@ -6147,11 +6157,21 @@ _V99_OTHER_LANGUAGE_WORDS={
     'Danish or Norwegian':{'og','til','af','vores','v\u00e5r','ikke','er','med','et'},
 }
 
+_V1015_FINNISH_END_RE=re.compile(r"(?:ssa|ss\u00e4|sta|st\u00e4|lla|ll\u00e4|lle|ista|ist\u00e4|iin|aan|\u00e4\u00e4n|nsa|mme|ttaa|tt\u00e4|kin|kaan|k\u00e4\u00e4n|ksi|inen|isia|ilta)$")
+_V1015_FINNISH_WORDS={'ja','on','ei','ett\u00e4','ovat','mutta','my\u00f6s','tai','kuin','niin','olemme','emme','kanssa','joka','jotka','meid\u00e4n','sek\u00e4','vaan','kohtaan','koska','yli'}
+
+def _v1015_finnish(words):
+    """True for Finnish text (words ending in -ssa, -mme, -aan and the like, and the small words of the language); the scan cannot judge it."""
+    hits=sum(1 for w in words if w in _V1015_FINNISH_WORDS or (len(w)>=6 and _V1015_FINNISH_END_RE.search(w)))
+    return hits>=4 and hits/len(words)>=0.4
+
 def _v99_unsupported_language(text):
     """The name of the language when the text is clearly not English, Dutch or French, else ''."""
     words=re.findall(r"[a-z\u00df-\u00ff\u0105\u0119\u0142\u0144\u015b\u017a\u017c\u0107']+",str(text or '').lower())[:4000]
     if len(words)<8:
         return ''
+    if _v1015_finnish(words):
+        return 'Finnish'
     supported=max(sum(1 for w in words if w in vocab) for vocab in _LANG_WORDS.values())
     best,count='',0
     for name,vocab in _V99_OTHER_LANGUAGE_WORDS.items():
@@ -6216,6 +6236,10 @@ def _v1014_in_language(text, language):
     page=_v1014_guess(text); kept=_v1014_only_language(text,language)
     if page and page!=language and len(kept)<200:
         return '',page
+    if not page:                                     # v101.5: a page in a language the scan cannot judge (Finnish) is not in any chosen language
+        other=_v99_unsupported_language(text)
+        if other:
+            return '',other
     return kept,''
 
 def _v1014_wrong_language(text):
@@ -6255,7 +6279,8 @@ def _v1014_drop_other_language(findings, language):
     if not language:
         return findings
     return [f for f in findings if is_placeholder_finding(f.get('type',''))
-            or _v1014_guess(f.get('full_claim_text') or f.get('claim') or '') in ('',language)]
+            or (_v1014_guess(f.get('full_claim_text') or f.get('claim') or '') in ('',language)
+                and not _v99_unsupported_language(f.get('full_claim_text') or f.get('claim') or ''))]
 
 def _v1014_discovery_note(found):
     if not found:
@@ -6347,8 +6372,9 @@ def _v1014_add_company_sources(full_text, pages, name, original_url, crawl_log):
         return full_text,pages,0
     language=_v99_pref().get('language','')
     deadline=time.time()+_V1014_DISCOVERY_SECONDS
+    room=_V1014_MAX_EXTRA_SOURCES if language else _V1014_MAX_EXTRA_SOURCES+4          # v101.5: all languages: a few more
     try:
-        urls=_v1014_find_company_sources(name,original_url,language,pages)[:_V1014_MAX_EXTRA_SOURCES*2]
+        urls=_v1014_find_company_sources(name,original_url,language,pages)[:room*2]
     except Exception as error:
         print(f'[discovery] failed: {type(error).__name__}: {str(error)[:200]}',flush=True)
         return full_text,pages,0
@@ -6367,7 +6393,7 @@ def _v1014_add_company_sources(full_text, pages, name, original_url, crawl_log):
     seen={hash(re.sub(r'\s+',' ',s.get('text','')).strip()[:4000]) for s in extract_page_segments(full_text,pages)}
     pages=list(pages); added=0
     for future,url in futures.items():                       # in the order of rank
-        if future not in completed or added>=_V1014_MAX_EXTRA_SOURCES:
+        if future not in completed or added>=room:
             continue
         try:
             text,kind,method,_links,_base,final_url=future.result()
@@ -6472,9 +6498,29 @@ def _v99_url_conflicts(url, pref):
         return wanted_country=='global' or country!=wanted_country
     return False
 
+def _v1015_default_market(url):
+    """With no market chosen, the market of the address that is scanned (lidl.be: Belgium), so that the sites of the same company in other
+    countries (lidl.ch, lidl.nl, lidl.fi) are not read as claims of this one. 'Global site' still reads everything."""
+    pref=getattr(_V99_PREF,'value',None)
+    if pref is None or pref.get('country'):
+        return
+    suffix=(urlparse(str(url or '')).hostname or '').rsplit('.',1)[-1].lower()
+    suffix={'gb':'uk'}.get(suffix,suffix)
+    if suffix in _V99_COUNTRY_CODES and suffix in _V99_COUNTRY_NAMES:
+        pref['country']=suffix; pref['country_from_address']=True
+
 def _v1014_other_country(url):
     """True when the address clearly belongs to another country than the one chosen. The language is judged on the text itself."""
     return _v99_url_conflicts(url,{k:v for k,v in _v99_pref().items() if k!='language'})
+
+_V1015_FACTOR=threading.local()
+
+def _v1015_language_factor(candidates):
+    """2 or 3 when no language was chosen and the site has pages in two or three of our languages, else 1."""
+    if _v99_pref().get('language'):
+        return 1
+    found={_v99_url_locale(c[0])[1] for c in candidates if c[1]!='common_path'}&_V99_SUPPORTED_LANG_CODES
+    return len(found) if len(found)>=2 else 1
 
 def _v1014_balanced(candidates):
     """With no language chosen, one report covers the languages of the site: their pages are read in turn, each in its own order."""
@@ -6685,7 +6731,11 @@ def _v99_scope_notes(pages, unsupported, pref, doubtful=0, green_findings=None, 
         notes.append(f'{len(unsupported)} page(s) in {languages} were not assessed. GreenCheck assesses English, Dutch and French only.')
     if pref.get('country') or pref.get('language'):
         chosen=', '.join(x for x in (_V99_COUNTRY_NAMES.get(pref.get('country'),''),_V99_LANGUAGE_NAMES.get(pref.get('language'),'')) if x)
-        notes.append(f'You chose: {chosen}.'+(' Linked pages that clearly belong to another country were left out.' if pref.get('country') else ''))
+        if pref.get('country_from_address'):
+            notes.append(f'Market: {_V99_COUNTRY_NAMES.get(pref.get("country"),"")}, taken from the address.'+(f' Language: {_V99_LANGUAGE_NAMES.get(pref.get("language"),"")}.' if pref.get('language') else '')
+                         +' Pages that clearly belong to another country were left out. Choose "Global site" as the market to read them as well.')
+        else:
+            notes.append(f'You chose: {chosen}.'+(' Linked pages that clearly belong to another country were left out.' if pref.get('country') else ''))
     if languages_note:
         notes.append(languages_note)
     if not pref.get('country'):
@@ -6947,6 +6997,16 @@ def _v1013_social_rating(f, quote, typ):
         f['claim_score']=min(f['claim_score'],40)
     f['claim_score']=_v9811_wording_score(f)             # v101.2: the same wording correction as _v9811_finish_social(), once
 
+_V1015_NAME_RE=re.compile(r"\b[A-Z][\w\-]*(?:\s*&\s*|\s+)(?:[A-Z][\w\-]*(?:\s*&\s*|\s+))*[A-Z][\w\-]*\b")
+
+def _v1015_without_names(text):
+    """The text without names of programmes, labels and bodies written with capitals in the middle of a sentence."""
+    text=str(text or '')
+    def keep(match):
+        before=text[:match.start()].rstrip()
+        return match.group(0) if (not before or before[-1] in '.!?:;') else ' '
+    return _V1015_NAME_RE.sub(keep,text)
+
 def _v100_assess(claim, dimension, typ, note, customers):
     """An AI passage assessed by the rules: the item for the "to verify" list, with under '_finding' the finding it becomes
     when it is clear enough to count."""
@@ -6960,7 +7020,7 @@ def _v100_assess(claim, dimension, typ, note, customers):
                  else 'Substantiate the social claim with scope, evidence, reporting period, limitations and remediation/traceability where relevant.'),
        'problematic_terms':problematic_terms_for_finding(quote,typ),'found_by':'ai'}
     f=(enrich_green_finding if dimension=='green' else enrich_social_finding)(f,key)
-    if typ=='Generic environmental claim' and not _V100_EXPLICIT_GENERIC_RE.search(_normalize_apostrophes(quote)):
+    if typ=='Generic environmental claim' and not _V100_EXPLICIT_GENERIC_RE.search(_v1015_without_names(_normalize_apostrophes(quote))):
         # EmpCo recital 9: without an explicit generic term this is not the Annex I practice, only case-by-case
         f.update({'blacklisted_practice_indicator':False,'risk':'Medium','claim_score':min(f['claim_score'],45),
                   'issue':'Broad environmental wording without a clear scope or evidence can mislead (UCPD Articles 6 and 7).',
@@ -7140,6 +7200,224 @@ def _v1013_tidy(green_fs, social_fs, to_verify):
             item['source_page']=page
     return {'total':max(0,int(to_verify.get('total') or 0)-dropped),'findings':keep}
 
+# v101.5: what a first read of a large site showed. None of these is a claim of the company about its own environmental or social performance.
+_V1015_PRICE_RE=re.compile(r"\bprij(?:s|zen)\b|\bprices?\b|\bprix\b|\bpricing\b|price parity|prijsgelijk|prijsparit|parit\u00e9 (?:de )?prix",re.I)
+_V1015_PRODUCT_WORDS_RE=re.compile(r"plantaardig\w*|plant-based|vegan\w*|vegetarisch\w*|v\u00e9g\u00e9tal\w*|v\u00e9g\u00e9tarien\w*|vegetal\w*",re.I)
+_V1015_PROGRAMME_RE=re.compile(r"^.{0,80}?\b(?:initiative|initiatief|programma|programme|project|campagne|campaign|pakket\w*|packages?|actie)\b",re.I)
+_V1015_SECTOR_RE=re.compile(r"\b(?:de|het) (?:volledige |hele |gehele )?(?:retail)?sector\b|\bthe (?:whole |entire |wider )?(?:retail )?(?:sector|industry)\b|\ble secteur\b"
+                            r"|\bhet rapport (?:onderstreept|benadrukt|stelt)\b|\bthe report (?:stresses|underlines|notes|states)\b|\ble rapport (?:souligne|indique)\b",re.I)
+_V1015_FRAGMENT_VERB_RE=re.compile(r"\b(?:is|are|was|were|has|have|had|will|can|zijn|is|heeft|hebben|wordt|worden|werd|zal|zullen|kunnen|kan|est|sont|a|ont|sera|seront|peut|peuvent"
+                                   r"|we|wij|nous|ons|onze|ontdek\w*|d\u00e9couvrez|discover|offer\w*|biedt|bieden|offre\w*|propos\w*|reduc\w*|verminder\w*|verlag\w*|r\u00e9duis\w*|diminu\w*|investeer\w*|investi\w*"
+                                   r"|werk\w*|work\w*|travaill\w*|stimul\w*|support\w*|ondersteun\w*|soutien\w*|soutenons|maken|maakt|make|makes|rendre|rendons|streef\w*|aim\w*|vis\w*)\b",re.I)
+_V1015_POLICY_TITLE_RE=re.compile(r"^\W*(?:notre|nos|onze|ons|our)\s+(?:politique|beleid|policy|charte|charter|code|approche|aanpak|approach|engagement)\b",re.I)
+_V1015_OTHER_COUNTRIES={
+    'be':r"Austria|Autriche|Oostenrijk|Switzerland|Suisse|Schweiz|Zwitserland|Netherlands|Nederland|Pays-Bas|Germany|Deutschland|Allemagne|Duitsland|France|Frankrijk|Poland|Polska|Pologne|Polen"
+         r"|Italy|Italia|Italie|Itali\u00eb|Spain|Espa\u00f1a|Espagne|Spanje|Finland|Suomi|Finlande|Ireland|Irlande|Ierland|Great Britain|\bGB\b|UK|England|Scotland",
+}
+_V1015_OTHER_COUNTRIES['nl']=_V1015_OTHER_COUNTRIES['be'].replace('Netherlands|Nederland|Pays-Bas|','Belgium|Belgi\u00eb|Belgique|')
+_V1015_OTHER_COUNTRIES['fr']=_V1015_OTHER_COUNTRIES['be'].replace('France|Frankrijk|','Belgium|Belgi\u00eb|Belgique|')
+
+def _v1015_menu_like(text):
+    """Menu items and headings run together: short pieces split by full stops, or capitals in the middle of a run of words."""
+    pieces=[x for x in re.split(r"[.!?]+\s*",text) if x.strip()]
+    if len(pieces)>=2 and all(len(x.split())<=6 for x in pieces):
+        return True
+    tokens=text.split()
+    isolated=0
+    for i in range(1,len(tokens)-1):
+        word=tokens[i]
+        if word[:1].isupper() and word[1:].islower() and tokens[i-1][:1].islower() and tokens[i+1][:1].islower() and not tokens[i-1].endswith(('.','!','?',':')):
+            isolated+=1
+    return isolated>=2
+
+_V1015_TARGET_YEAR_RE=re.compile(r"(?:d'ici(?: fin| la fin de)?|by(?: the end of| end of)?|tegen(?: eind)?|before|until|jusqu'en|vanaf|against|voor eind|fin)\s+(20[0-3]\d)\b",re.I)
+
+def _v1015_year_bounds(text):
+    """(first, last) of the TARGET years in a text ("d'ici 2025", "tegen 2030"): the years of a baseline or a history are not targets."""
+    years=[int(y) for y in _V1015_TARGET_YEAR_RE.findall(_normalize_apostrophes(str(text or '')))]
+    return (min(years),max(years)) if years else (None,None)
+
+def _v1015_old_source(url):
+    """The year of a report that is at least four years old, from its address ("...BJ2015-16..." or "...2021..."); 0 for a current one."""
+    name=unquote(str(url or '')).lower().split('?')[0]
+    if not name.endswith('.pdf'):
+        return 0
+    years=[int(y) for y in re.findall(r"(?<!\d)(20[0-3]\d)(?!\d)",name)]
+    return max(years) if years and max(years)<=datetime.date.today().year-4 else 0
+
+def _v1015_reason_to_leave(item, pref, to_verify_item=False):
+    """('leave', why) for a passage that is no claim of this company, ('verify', note) for one that needs a human check instead of a score,
+    ('', '') for one that stays."""
+    text=re.sub(r'\s+',' ',str(item.get('full_claim_text') or item.get('claim') or '')).strip()
+    if not text:
+        return '',''
+    typ=str(item.get('type') or '')
+    trigger=str(item.get('matched_phrase') or '').strip()
+    low=_normalize_apostrophes(text).lower()
+    chosen=pref.get('language')
+    if _v99_unsupported_language(text) or (chosen and _v1014_guess(text) not in ('',chosen)):
+        return 'leave','language'
+    # another country version of the company
+    names=_V1015_OTHER_COUNTRIES.get(pref.get('country') or '')
+    if names and re.search(r"\b[A-Z][\w&]+\s+(?:"+names+r")\b",text):
+        return 'leave','other country'
+    # a statement about the sector or about a report, not about the company
+    if _V1015_SECTOR_RE.search(low) and not re.search(r"\b(?:we|wij|nous|our|onze|notre|lidl)\b",low,re.I):
+        return 'leave','statement about the sector'
+    # price is no environmental performance
+    if _V1015_PRICE_RE.search(low):
+        window=low
+        if 'omparative' in typ and trigger:
+            at=low.find(_normalize_apostrophes(trigger.lower()))
+            window=low[at:at+160] if at>=0 else low
+        if not _V101_ENV_RE.search(_V1015_PRODUCT_WORDS_RE.sub(' ',window)):
+            return 'leave','price'
+    if typ in ('Absolute or purity environmental wording','Generic environmental claim','Supply-chain or supplier-responsibility claim'):
+        # the name of a programme, a campaign or a label
+        if typ=='Absolute or purity environmental wording' and trigger:
+            at=low.find(_normalize_apostrophes(trigger.lower()))
+            if at>=0:
+                written=text[at:at+len(trigger)]
+                before=text[:at].split()[-2:]
+                capital_name=(written[:1].isupper() and at>0 and text[:at].rstrip()[-1:] not in '.!?:') or (len(before)>=2 and all(w[:1].isupper() for w in before))
+                if capital_name or _V1015_PROGRAMME_RE.search(low[at:at+90]):
+                    return 'verify','This looks like the name of a programme or initiative. Check whether the name, shown to consumers, says more than the programme can prove.'
+        # a menu, a heading or the title of a policy
+        words=text.split()
+        if _V1015_POLICY_TITLE_RE.search(text) and len(words)<=12:
+            return 'leave','title'
+        if len(words)<=20 and not _V1015_FRAGMENT_VERB_RE.search(low) and _v1015_menu_like(text):
+            return 'leave','heading or menu'
+    # a past target year: the goal is not a future goal any more
+    if 'future' in typ.lower():
+        low_year,high_year=_v1015_year_bounds(text)
+        if high_year and high_year<datetime.date.today().year:
+            return 'verify','The target year has passed. Check whether the goal was met and say so, or replace the wording.'
+    return '',''
+
+_V1015_LEFT_OUT_LABELS={'other country':"passages of another country's version of the company",'price':'statements about prices','heading or menu':'headings and menu items',
+                        'title':'titles of policies','statement about the sector':'remarks about the sector','older report':'passages of reports that are four years old or more','language':'passages in another language','translation':'passages that are a translation of another passage, counted once'}
+
+def _v1015_left_out_note(left):
+    left=dict(left or {})
+    notes=[]
+    translated=left.pop('translation',0)
+    if translated:
+        notes.append(f'{translated} passage(s) are the translation of a passage that is already in this report and are counted once.')
+    if left:
+        listed=', '.join(f'{_V1015_LEFT_OUT_LABELS.get(k,k)} ({n})' for k,n in sorted(left.items(),key=lambda x:-x[1]))
+        notes.append(f'Left out because they are not claims of this company: {listed}.')
+    return notes
+
+_V1015_TOPICS=tuple((name,re.compile(words)) for name,words in (
+    ('chain',r"supply chain|toeleveringsketen|chaines? d.approvisionnement|waardeketen|chaines? de valeur|value chain"),
+    ('footprint',r"ecologi\w* (?:impact|voetafdruk|footprint)|impact (?:ecologi|environnemental)|empreinte|voetafdruk|footprint|environmental impact"),
+    ('climate',r"climat|klimaat|climate"),('emission',r"emission|emissie|uitstoot"),('recycling',r"recycl|recyclab"),
+    ('packaging',r"emballage|verpakking|packaging"),('energy',r"energ"),('water',r"\bwater\b|\beau\b"),('fuel',r"carburant|brandstof|fuel"),
+    ('transport',r"transport"),('biodiversity',r"biodivers"),('plastic',r"plastic|plastique"),('waste',r"dechet|afval|waste|gaspillage|verspilling"),
+    ('forest',r"deforest|ontbossing|forest|bos\b|forets"),('rights',r"mensenrecht|droits (?:de l.homme|humains)|human rights"),
+    ('supplier',r"leverancier|fournisseur|supplier"),('farmer',r"landbouwer|agriculteur|farmer|boeren"),('science',r"science|wetenschap|scientific"),
+    ('electric',r"electri|elektri"),('solar',r"solaire|zonne|solar|photovolta"),('cocoa',r"cacao|cocoa"),('label',r"\bfsc\b|\bpefc\b|\bmsc\b|fairtrade|rainforest|breeam"),
+))
+
+def _v1015_topics(text):
+    folded=unicodedata.normalize('NFKD',_normalize_apostrophes(str(text or '').lower())).encode('ascii','ignore').decode()
+    return {name for name,rx in _V1015_TOPICS if rx.search(folded)},set(re.findall(r"\d+",folded))
+
+def _v1015_translation_pair(a, b):
+    """The same passage in two languages: the same kind of claim, the same figures and the same subjects."""
+    la=_rewrite_lang(a['text']); lb=_rewrite_lang(b['text'])
+    if la==lb or a['type']!=b['type']:
+        return False
+    if not (0.55<=len(a['text'])/max(1,len(b['text']))<=1.8):
+        return False
+    ta,na=_v1015_topics(a['text']); tb,nb=_v1015_topics(b['text'])
+    if na!=nb:
+        return False
+    if na:
+        return bool(ta&tb) or (not ta and not tb)
+    return len(ta)>=2 and ta==tb
+
+def _v1015_merge_translations(items, text_of):
+    """(items without the translations of a passage that is already there, how many were left out). Of two translations the one with the
+    higher score stays; in doubt both stay."""
+    kept=[]; units=[]; left=0
+    for item in items:
+        typ=str(item.get('type') or '')
+        if is_placeholder_finding(typ):
+            kept.append(item); units.append(None); continue
+        unit={'text':re.sub(r'\s+',' ',str(text_of(item) or '')),'type':typ}
+        twin=next((i for i,u in enumerate(units) if u is not None and not u.get('taken') and _v1015_translation_pair(u,unit)),None)
+        if twin is None:
+            kept.append(item); units.append(unit); continue
+        left+=1
+        units[twin]['taken']=True
+        if int(item.get('claim_score',0) or 0)>int(kept[twin].get('claim_score',0) or 0):
+            kept[twin]=item
+    return kept,left
+
+def _v1015_relevant_signals(rows, company, pref):
+    """External signals that are about this company's market and are not the company's own answer ("Response from Lidl ...")
+    or about someone else ("Lidl and P&G counsel")."""
+    first=re.escape((str(company or '').split() or [''])[0])
+    answer=re.compile(r"\b(?:response|reply|statement|reactie|antwoord|r\u00e9ponse)\b[^.]{0,20}\b(?:from|by|of|van|de)\b[^.]{0,6}\b"+first+r"\b|\b"+first+r"(?:'s)?\s+(?:response|reply|statement|reactie|r\u00e9ponse)\b",re.I) if first else None
+    names=_V1015_OTHER_COUNTRIES.get(pref.get('country') or '')
+    out=[]
+    for row in rows or []:
+        title=str(row.get('title') or '')
+        if answer is not None and answer.search(title):
+            continue
+        if re.search(r"\bcounsel\b|\blawyers?\b|\battorneys?\b",title,re.I):
+            continue
+        if pref.get('country') and pref.get('country')!='global':
+            if _v99_url_conflicts(row.get('url') or '',{'country':pref['country']}):
+                continue
+            if names and re.search(r"\b"+first+r"\s+(?:"+names+r")\b",title):
+                continue
+        out.append(row)
+    return out
+
+def _v1015_clean(green_fs, social_fs, to_verify, pref):
+    """Takes out what is no claim of this company (another country, a price, a heading, a sector remark, an old report) and moves a few
+    kinds of passage from the score to "To verify"."""
+    left={}
+    verify=list(to_verify.get('findings') or [])
+    def judge(item):
+        old=_v1015_old_source(item.get('source_url') or item.get('url'))
+        if old:
+            left['older report']=left.get('older report',0)+1
+            return 'leave',''
+        verdict,why=_v1015_reason_to_leave(item,pref)
+        if verdict=='leave':
+            left[why]=left.get(why,0)+1
+        return verdict,why
+    def sift(findings,empty):
+        kept=[]
+        for f in findings:
+            if is_placeholder_finding(f.get('type','')):
+                continue
+            verdict,why=judge(f)
+            if verdict=='leave':
+                continue
+            if verdict=='verify':
+                verify.append({'status':'To verify','dimension':f.get('dimension') or ('social' if 'ocial' in str(f.get('type','')) else 'green'),'type':f.get('type',''),
+                               'category':'clear_claim','claim':str(f.get('claim') or f.get('full_claim_text') or ''),'annex_i':False,'substantiation_note':why,
+                               'source_url':f.get('source_url',''),'source_label':f.get('source_label') or 'Reviewed material'})
+                continue
+            kept.append(f)
+        return kept if kept else empty('')
+    green=sift(green_fs,detect_green_claims)
+    social=sift(social_fs,detect_claims)
+    n_orig=len(to_verify.get('findings') or [])
+    keep=[]; kept_orig=0
+    for position,item in enumerate(verify):
+        verdict,_why=judge(item) if item.get('claim') else ('','')
+        if verdict!='leave':
+            keep.append(item)
+            if position<n_orig: kept_orig+=1
+    total=max(len(keep),int(to_verify.get('total') or 0)-(n_orig-kept_orig)+(len(verify)-n_orig))
+    return green,social,{'total':total,'findings':keep},left
+
 def _v101_merge_ai(job, green_fs, social_fs, customers, page_segments, documents, crawl_log):
     """One list of findings: the clear claims the AI found join the rule findings before anything is scored.
     Returns (green_fs, social_fs, review, note, number of doubtful findings added)."""
@@ -7195,6 +7473,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     else:
         original_url,resolution_note=resolve_scan_input(resolution_input)
     fallback_note=resolution_note or ''; related_notes=[]
+    _v1015_default_market(original_url)                                       # v101.5: no market chosen: the market of the address
     # v93.24: the user gave their own explicit URL/domain AND KBO separately lists an
     # official website for this number -- if they disagree, that is worth a visible note
     # (not a hard error: a company can legitimately run several regional/sub-brand sites,
@@ -7283,6 +7562,15 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     _progress_step('score')
     green_fs,to_verify=_v101_set_aside(green_fs,ai_review)
     to_verify=_v1013_tidy(green_fs,social_fs,to_verify)
+    green_fs,social_fs,to_verify,left_out=_v1015_clean(green_fs,social_fs,to_verify,pref)     # v101.5
+    if not pref.get('language'):                    # all languages: a passage and its translation are one passage
+        text_of=lambda f:f.get('full_claim_text') or f.get('claim')
+        green_fs,n_green=_v1015_merge_translations(green_fs,text_of)
+        social_fs,n_social=_v1015_merge_translations(social_fs,text_of)
+        shown,n_verify=_v1015_merge_translations(to_verify.get('findings') or [],lambda i:i.get('claim'))
+        to_verify={'total':max(len(shown),int(to_verify.get('total') or 0)-n_verify),'findings':shown}
+        if n_green+n_social+n_verify:
+            left_out['translation']=n_green+n_social+n_verify
     exttext=' '.join(r.get('title','')+' '+r.get('content','') for r in (social_ext.get('results',[])+green_ext.get('results',[])))
     nace_hint_text='\n'.join(a['description'] for a in (kbo_info or {}).get('nace_activities',[]))
     sec=infer_sector(comp,txt+'\n'+exttext+('\n'+nace_hint_text if nace_hint_text else ''),page_segments,url,
@@ -7296,6 +7584,8 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     # score.
     social_targeted=targeted_negative_sources(social_ext.get('results',[]), comp.get('company',''), 10, [d.get('url') for d in documents_checked], is_negative_external_source)
     green_targeted=targeted_negative_sources(green_ext.get('results',[]), comp.get('company',''), 10, [d.get('url') for d in documents_checked], is_green_negative_source)
+    social_targeted=_v1015_relevant_signals(social_targeted,comp.get('company',''),pref)          # v101.5
+    green_targeted=_v1015_relevant_signals(green_targeted,comp.get('company',''),pref)
     # Score and display only retained external stakeholder signals. Company-owned policies,
     # reports and sustainability pages are deliberately excluded from this layer.
     social_ext_scoring=dict(social_ext, results=social_targeted, compact_sources=social_targeted, targeted_negative_sources=social_targeted)
@@ -7427,7 +7717,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     # report's "Key sustainability claim signals" table get a display-only top-12 selection,
     # already sorted by severity from detect_green_claims()/detect_claims().
     green_findings_display=green_fs[:12]; social_findings_display=social_fs[:12]
-    result={'version':APP_VERSION,'scan_options':dict(pref),'scope_notes':_v99_scope_notes(pages,unsupported,pref,doubtful,green_fs,_v1014_languages_note(pref,page_segments,crawl_log))+_v1014_discovery_note(found_sources),'source_label':url,'original_url':original_url,'fallback_note':fallback_note,'company_identity_check':company_identity_check,'analysis_date':datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'),
+    result={'version':APP_VERSION,'scan_options':dict(pref),'scope_notes':_v99_scope_notes(pages,unsupported,pref,doubtful,green_fs,_v1014_languages_note(pref,page_segments,crawl_log))+_v1014_discovery_note(found_sources)+_v1015_left_out_note(left_out),'source_label':url,'original_url':original_url,'fallback_note':fallback_note,'company_identity_check':company_identity_check,'analysis_date':datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'),
         'overall_score':overall,'overall_risk':level(overall),'global_score':overall,'global_risk':level(overall),
         'green_score':green_score,'green_risk':level(green_score),'green_conclusion':green_conclusion,
         'social_score':social_score,'social_risk':level(social_score),'social_conclusion':social_conclusion,
@@ -7544,10 +7834,12 @@ def green_negative_compact_sources(results, limit=5):
 # Override v26 endpoint implementation with v27 implementation.
 def analyse_url(raw, company_number='', chosen_url='', scan_options=None):
     _V99_PREF.value=_v99_clean_options(scan_options)          # v99.0: market and customers, for this scan (this thread) only
+    _V1015_FACTOR.value=1
     try:
         return analyse_url_v27(raw, company_number, chosen_url)
     finally:
         _V99_PREF.value=None
+        _V1015_FACTOR.value=1
 
 
 # -----------------------------
@@ -8271,6 +8563,10 @@ def _rate_limit_allowed(client,bucket,maximum):
                 del _RATE_EVENTS[stale_key]
     return True
 
+
+def _report_detail(value):
+    """v101.5: 'summary' (a few pages) or 'full' (the whole report)."""
+    return 'summary' if str(value or '').strip().lower()=='summary' else 'full'
 
 def _unsigned_report_payload(payload):
     return {k:v for k,v in (payload or {}).items() if k not in {
@@ -10386,13 +10682,14 @@ class Handler(BaseHTTPRequestHandler):
         if verify_report_signature(data) and _legacy_report_is_fresh(data): return data,None
         return None,self._json({'error':'The report download token is missing or invalid. Run a new scan before downloading the report.'},403)
 
-    def _respond_pdf(self,scan_result):
+    def _respond_pdf(self,scan_result,detail='full'):
         build_fn=_get_build_company_report_pdf()
         if build_fn is None: return self._json({'error':'PDF report generation is unavailable: '+(_report_pdf_import_error or 'unknown import error')},500)
-        try: pdf_bytes=build_fn(_unsigned_report_payload(scan_result))
+        detail=_report_detail(detail)
+        try: pdf_bytes=build_fn(_unsigned_report_payload(scan_result),detail=detail)
         except Exception as e: return self._json({'error':'Could not generate PDF report: '+str(e)},500)
         stamp=re.sub(r'[^0-9-]','',(scan_result.get('analysis_date') or datetime.date.today().isoformat())[:10])
-        fname=f'durably_company_report_{stamp or datetime.date.today().isoformat()}.pdf'
+        fname=f'durably_company_report_{stamp or datetime.date.today().isoformat()}{"_summary" if detail=="summary" else ""}.pdf'
         return self._send(pdf_bytes,'application/pdf',200,{'Content-Disposition':f'attachment; filename="{fname}"'})
 
     def do_HEAD(self):
@@ -10798,7 +11095,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not _rate_limit_allowed(client,'report',RATE_LIMIT_REPORTS): return self._json({'error':'Report download rate limit reached. Try again later.'},429)
                 payload,err=self._resolve_report_payload(data)
                 if err is not None: return err
-                return self._respond_pdf(payload)
+                return self._respond_pdf(payload,data.get('detail'))
             if self.path=='/api/report/email':
                 if not _rate_limit_allowed(client,'report',RATE_LIMIT_REPORTS): return self._json({'error':'Report email rate limit reached. Try again later.'},429)
                 email=(data.get('email') or '').strip()
@@ -10807,7 +11104,7 @@ class Handler(BaseHTTPRequestHandler):
                 if err is not None: return err
                 build_fn=_get_build_company_report_pdf()
                 if build_fn is None: return self._json({'error':'PDF report generation is unavailable: '+(_report_pdf_import_error or 'unknown import error')},500)
-                try: pdf_bytes=build_fn(_unsigned_report_payload(payload))
+                try: pdf_bytes=build_fn(_unsigned_report_payload(payload),detail=_report_detail(data.get('detail')))
                 except Exception as e: return self._json({'error':'Could not generate PDF report: '+str(e)},500)
                 stamp=re.sub(r'[^0-9-]','',(payload.get('analysis_date') or datetime.date.today().isoformat())[:10]) or datetime.date.today().isoformat()
                 comp=payload.get('company'); company_name=comp.get('company','') if isinstance(comp,dict) else ''
@@ -11379,7 +11676,7 @@ DETECTION_BUDGET_SECONDS=max(8,int(os.environ.get("DETECTION_BUDGET_SECONDS","45
 def _v985_start_detection_clock():
     """v98.5: a soft time budget for one run of detect_green_claims() / detect_claims(). Past it no new candidates are examined and what has been found
     so far is returned: a very long page full of claims gives a partial result in seconds instead of a scan that runs for minutes."""
-    _V985_TL.deadline=time.time()+DETECTION_BUDGET_SECONDS
+    _V985_TL.deadline=time.time()+DETECTION_BUDGET_SECONDS*(1+0.5*((getattr(_V1015_FACTOR,'value',1) or 1)-1))
     _V985_TL.keys={}
 
 def _v985_release_detection_cache():
@@ -12638,7 +12935,7 @@ def enrich_social_finding(f, trigger=''):
     f['rewrite_key']=social_rewrite_key(f.get('type',''),analysis_text,_rw_trigger)
     f['rewrite_lang']=_rewrite_lang(analysis_text)
     f['rewrite_example']=rewrite_examples.example(f['rewrite_key'],'','',f['rewrite_lang'])
-    f['rewrite_note']=rewrite_examples.note(f['rewrite_key'],_rw_trigger,f.get('type',''),f['rewrite_lang'])
+    f['rewrite_note']=rewrite_examples.note(f['rewrite_key'],_rw_trigger,f.get('type',''),'en')     # v101.5: the explanation is always English; only the wording follows the claim's language
     f['pre_publication_decision']='Do not publish/reuse without legal/compliance and evidence review.' if f.get('risk')=='High' and not is_placeholder_finding(f.get('type','')) else 'Can normally proceed only after standard evidence and wording review.'
     return f
 
@@ -15429,8 +15726,17 @@ def crawl_with_related_sites(original_url,overall_deadline=None,company_name_hin
             def _dup_union(_x,_y):
                 _rx,_ry=_dup_find(_x),_dup_find(_y)
                 if _rx!=_ry: _parent[_rx]=_ry
+            # v101.5: the exact comparison below takes about half a second per pair; with 17 pages that was 86 s. Only pairs that share
+            # most of their words (a cheap test on sets of five-word groups) get the exact comparison.
+            _shingles=[]
+            for _c in _eligible:
+                _w=_c.lower().split()
+                _shingles.append({' '.join(_w[_k:_k+5]) for _k in range(max(1,len(_w)-4))})
             for _i in range(_n):
                 for _j in range(_i+1,_n):
+                    _sa,_sb=_shingles[_i],_shingles[_j]
+                    if len(_sa&_sb)<0.4*max(1,min(len(_sa),len(_sb))):
+                        continue
                     _a,_b=_eligible[_i],_eligible[_j]
                     _shorter,_longer=(_a,_b) if len(_a)<=len(_b) else (_b,_a)
                     _matcher=difflib.SequenceMatcher(None,_shorter,_longer,autojunk=False)
@@ -15460,7 +15766,8 @@ def crawl_with_related_sites(original_url,overall_deadline=None,company_name_hin
     # v93.31: distribute the budget once across every page from every site, flat -- not per
     # site as an opaque unit (see the long comment above `all_chunks=[]`). floor_chars matches
     # crawl()'s own per-page floor now that the unit here is a page, not a whole site.
-    return '\n\n'.join(_distribute_text_budget(all_chunks,180000,floor_chars=4000)),all_pages[:16],source_notes,crawl_log,duplicate_content_info
+    factor=getattr(_V1015_FACTOR,'value',1) or 1
+    return '\n\n'.join(_distribute_text_budget(all_chunks,180000*factor,floor_chars=4000)),all_pages[:16*factor],source_notes,crawl_log,duplicate_content_info
 
 
 
