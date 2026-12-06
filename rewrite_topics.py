@@ -1,0 +1,189 @@
+"""Topic-specific rewrites (v101.8): the suggested wording has to be about the subject of the claim.
+
+A claim about plant-based sales, new buildings, water, food waste, charging points or "the first retailer to ..." used to get the
+climate or the neutral "cut our emissions" wording. This module holds, per topic and per language (English, Dutch, French):
+the fill-in template, the fictional example and the note. `install()` adds them to rewrite_examples and its language modules; app.py
+reads the English templates from here to build its topic tables.
+"""
+
+_TAIL_EN = ("The plan, with its steps and the budget set aside, is published at {link}, and {expert} checks our progress every {period} and publishes the findings.\"")
+_TAIL_NL = ("Het plan, met de stappen en het gereserveerde budget, staat op {link} en {expert} controleert onze voortgang elke {period} en publiceert de bevindingen.\"")
+_TAIL_FR = ("Le plan, avec ses étapes et le budget prévu, est publié sur {link} et {expert} vérifie nos progrès tous les {period} et publie ses conclusions.\"")
+
+
+def _tail(lang, example=False):
+    if example:
+        return {'en': "The plan, with its steps and the budget set aside, is published at {dom}/plan, and an independent third-party expert checks our progress every year and publishes the findings.\"",
+                'nl': "Het plan, met de stappen en het gereserveerde budget, staat op {dom}/plan en een onafhankelijke externe deskundige controleert onze voortgang elk jaar en publiceert de bevindingen.\"",
+                'fr': "Le plan, avec ses étapes et le budget prévu, est publié sur {dom}/plan et un expert indépendant externe vérifie nos progrès chaque année et publie ses conclusions.\""}[lang]
+    return {'en': _TAIL_EN.format(link='[link]', expert='[an independent third-party expert]', period='[period]'),
+            'nl': _TAIL_NL.format(link='[link]', expert='[een onafhankelijke externe deskundige]', period='[periode]'),
+            'fr': _TAIL_FR.format(link='[lien]', expert='[un expert indépendant externe]', period='[période]')}[lang]
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Templates
+# ---------------------------------------------------------------------------------------------------------------------------
+TEMPLATES = {
+    'en': {
+        # the neutral future wording: no topic, so no emissions in it
+        'future': '"We aim to [concrete goal, with a figure: what, how much] by [year], up from [X] in [latest year], measured by [how you count]. The plan to get there has these main steps: [steps with dates and the budget set aside]. It is published at [link], and [an independent third-party expert] checks our progress every [period] and publishes the findings."',
+        'future_assortment': '"We aim to raise the share of [product group, e.g. plant-based or organic products] in [our range / our sales in which country] from [X%] in [latest year] to [X%] by [year], counted by [sales volume / revenue / number of products]. Interim target: [X%] by [year]. ' + _tail('en'),
+        'future_buildings': '"We aim to build [X%] of our new [stores / buildings] to [named standard and level, e.g. BREEAM Very Good or higher] by [year], up from [X%] in [latest year], assessed by [named independent assessor]. This covers [new builds only / also renovations]. Interim target: [X%] by [year]. ' + _tail('en'),
+        'future_water': '"We aim to cut our water use by [X%] by [year], compared with [base year], at [which sites, or the whole company], measured in [m³ per unit made / total m³]. Interim target: [X%] by [year]. ' + _tail('en'),
+        'future_sourcing': '"We aim to source [X%] of our [raw material, e.g. cocoa / palm oil / soy / timber] from [named certification scheme or origin, e.g. deforestation-free supply chains] by [year], up from [X%] in [latest year], traced back to [the farm / plantation / forest]. Interim target: [X%] by [year]. ' + _tail('en'),
+        'future_nature': '"We aim to [protect / restore / plant] [X hectares or X trees] of [type of area, e.g. forest or wetland] at [named place] by [year], measured by [method, e.g. a yearly survey by an independent ecologist]. Interim target: [X] by [year]. ' + _tail('en'),
+        'future_foodwaste': '"We aim to cut our food waste by [X%] by [year], compared with [base year], measured in [kilograms per store / total tonnes] at [which sites]. Unsold food that is left will be [donated to named food banks / used as animal feed / recycled]. Interim target: [X%] by [year]. ' + _tail('en'),
+        'assortment': '"In [year], [X%] of the [products / sales] in [our range / our stores in which country] were [product group, e.g. plant-based or organic], up from [X%] in [earlier year], counted by [sales volume / revenue / number of products]. Details: [link]."',
+        'foodwaste': '"In [year], [which sites] wasted [X tonnes] of food, [X%] [less/more] than in [base year], measured by weight. Of the unsold food, [X%] was [donated to named food banks] and [X%] [used as animal feed / recycled]. Details: [link]."',
+        'charging': '"At the end of [year], [X] of our [Y] [stores / sites] had charging points for electric vehicles ([X] points in total), [open to the public / for employees only]. They delivered [X MWh] of electricity in [year], of which [X%] [matched with guarantees of origin]. Details: [link]."',
+        'superlative': '"[Company] was the first [retailer / company / maker] in [named country or market] to [one specific, verifiable achievement], on [date]. This is based on [named source, e.g. a study or a register] that compared [which competitors or market]. It covers [what exactly]. Details: [link]."',
+    },
+    'nl': {
+        'future': '"We streven ernaar om [concreet doel, met een cijfer: wat, hoeveel] tegen [jaar], tegenover [X] in [laatste jaar], geteld met [hoe je meet]. Het plan bestaat uit deze hoofdstappen: [stappen met data en het gereserveerde budget]. Het staat op [link] en [een onafhankelijke externe deskundige] controleert onze voortgang elke [periode] en publiceert de bevindingen."',
+        'future_assortment': '"We streven ernaar het aandeel van [productgroep, bv. plantaardige of biologische producten] in [ons assortiment / onze verkoop in welk land] te verhogen van [X%] in [laatste jaar] naar [X%] tegen [jaar], geteld op [verkoopvolume / omzet / aantal producten]. Tussendoel: [X%] tegen [jaar]. ' + _tail('nl'),
+        'future_buildings': '"We streven ernaar tegen [jaar] [X%] van onze nieuwe [winkels / gebouwen] te bouwen volgens [genoemde norm en niveau, bv. BREEAM Very Good of hoger], tegenover [X%] in [laatste jaar], beoordeeld door [genoemde onafhankelijke beoordelaar]. Dit betreft [alleen nieuwbouw / ook renovaties]. Tussendoel: [X%] tegen [jaar]. ' + _tail('nl'),
+        'future_water': '"We streven ernaar ons waterverbruik tegen [jaar] met [X%] te verminderen, ten opzichte van [basisjaar], bij [welke vestigingen, of het hele bedrijf], gemeten in [m³ per geproduceerde eenheid / totaal m³]. Tussendoel: [X%] tegen [jaar]. ' + _tail('nl'),
+        'future_sourcing': '"We streven ernaar tegen [jaar] [X%] van onze [grondstof, bv. cacao / palmolie / soja / hout] te betrekken uit [genoemd certificeringssysteem of herkomst, bv. ontbossingsvrije ketens], tegenover [X%] in [laatste jaar], herleid tot [de boerderij / plantage / het bos]. Tussendoel: [X%] tegen [jaar]. ' + _tail('nl'),
+        'future_nature': '"We streven ernaar tegen [jaar] [X hectare of X bomen] [type gebied, bv. bos of wetland] te [beschermen / herstellen / planten] bij [genoemde plaats], gemeten met [methode, bv. een jaarlijkse inventarisatie door een onafhankelijke ecoloog]. Tussendoel: [X] tegen [jaar]. ' + _tail('nl'),
+        'future_foodwaste': '"We streven ernaar onze voedselverspilling tegen [jaar] met [X%] te verminderen, ten opzichte van [basisjaar], gemeten in [kilo per winkel / totaal ton] bij [welke vestigingen]. Onverkocht voedsel dat overblijft wordt [geschonken aan genoemde voedselbanken / gebruikt als diervoeder / gerecycleerd]. Tussendoel: [X%] tegen [jaar]. ' + _tail('nl'),
+        'assortment': '"In [jaar] was [X%] van de [producten / verkoop] in [ons assortiment / onze winkels in welk land] [productgroep, bv. plantaardig of biologisch], tegenover [X%] in [eerder jaar], geteld op [verkoopvolume / omzet / aantal producten]. Details: [link]."',
+        'foodwaste': '"In [jaar] verspilden [welke vestigingen] [X ton] voedsel, [X%] [minder/meer] dan in [basisjaar], gemeten op gewicht. Van het onverkochte voedsel werd [X%] [geschonken aan genoemde voedselbanken] en [X%] [gebruikt als diervoeder / gerecycleerd]. Details: [link]."',
+        'charging': '"Eind [jaar] hadden [X] van onze [Y] [winkels / vestigingen] laadpunten voor elektrische voertuigen ([X] punten in totaal), [open voor het publiek / alleen voor medewerkers]. Ze leverden in [jaar] [X MWh] elektriciteit, waarvan [X%] [gedekt door garanties van oorsprong]. Details: [link]."',
+        'superlative': '"[Bedrijf] was het eerste [warenhuis / bedrijf / merk] in [genoemd land of markt] dat [één specifieke, controleerbare prestatie], op [datum]. Dit is gebaseerd op [genoemde bron, bv. een studie of register] die [welke concurrenten of markt] vergeleek. Het geldt voor [wat precies]. Details: [link]."',
+    },
+    'fr': {
+        'future': '"Nous visons à [objectif concret, chiffré : quoi, combien] d’ici [année], contre [X] en [dernière année], mesuré avec [comment vous comptez]. Le plan comporte ces étapes principales : [étapes avec dates et budget prévu]. Il est publié sur [lien] et [un expert indépendant externe] vérifie nos progrès tous les [période] et publie ses conclusions."',
+        'future_assortment': '"Nous visons à faire passer la part de [groupe de produits, par ex. produits végétaux ou bio] dans [notre gamme / nos ventes dans quel pays] de [X %] en [dernière année] à [X %] d’ici [année], comptée en [volume de ventes / chiffre d’affaires / nombre de produits]. Objectif intermédiaire : [X %] d’ici [année]. ' + _tail('fr'),
+        'future_buildings': '"Nous visons à construire [X %] de nos nouveaux [magasins / bâtiments] selon [norme et niveau cités, par ex. BREEAM Very Good ou plus] d’ici [année], contre [X %] en [dernière année], évalués par [évaluateur indépendant cité]. Cela concerne [uniquement les constructions neuves / aussi les rénovations]. Objectif intermédiaire : [X %] d’ici [année]. ' + _tail('fr'),
+        'future_water': '"Nous visons à réduire notre consommation d’eau de [X %] d’ici [année], par rapport à [année de référence], sur [quels sites, ou toute l’entreprise], mesurée en [m³ par unité produite / total en m³]. Objectif intermédiaire : [X %] d’ici [année]. ' + _tail('fr'),
+        'future_sourcing': '"Nous visons à nous approvisionner d’ici [année] pour [X %] de notre [matière première, par ex. cacao / huile de palme / soja / bois] auprès de [système de certification ou origine cités, par ex. filières sans déforestation], contre [X %] en [dernière année], avec traçabilité jusqu’à [l’exploitation / la plantation / la forêt]. Objectif intermédiaire : [X %] d’ici [année]. ' + _tail('fr'),
+        'future_nature': '"Nous visons à [protéger / restaurer / planter] [X hectares ou X arbres] de [type de zone, par ex. forêt ou zone humide] à [lieu cité] d’ici [année], mesuré par [méthode, par ex. un inventaire annuel par un écologue indépendant]. Objectif intermédiaire : [X] d’ici [année]. ' + _tail('fr'),
+        'future_foodwaste': '"Nous visons à réduire notre gaspillage alimentaire de [X %] d’ici [année], par rapport à [année de référence], mesuré en [kilos par magasin / total en tonnes] sur [quels sites]. Les invendus restants seront [donnés à des banques alimentaires citées / utilisés comme alimentation animale / recyclés]. Objectif intermédiaire : [X %] d’ici [année]. ' + _tail('fr'),
+        'assortment': '"En [année], [X %] des [produits / ventes] de [notre gamme / nos magasins dans quel pays] étaient [groupe de produits, par ex. végétaux ou bio], contre [X %] en [année antérieure], comptés en [volume de ventes / chiffre d’affaires / nombre de produits]. Détails : [lien]."',
+        'foodwaste': '"En [année], [quels sites] ont gaspillé [X tonnes] de nourriture, soit [X %] [de moins/de plus] qu’en [année de référence], mesuré au poids. Parmi les invendus, [X %] ont été [donnés à des banques alimentaires citées] et [X %] [utilisés comme alimentation animale / recyclés]. Détails : [lien]."',
+        'charging': '"Fin [année], [X] de nos [Y] [magasins / sites] disposaient de bornes de recharge pour véhicules électriques ([X] bornes au total), [ouvertes au public / réservées aux employés]. Elles ont fourni [X MWh] d’électricité en [année], dont [X %] [couverts par des garanties d’origine]. Détails : [lien]."',
+        'superlative': '"[Entreprise] a été la première [enseigne / entreprise / marque] de [pays ou marché cité] à [une réalisation précise et vérifiable], le [date]. Cela repose sur [source citée, par ex. une étude ou un registre] qui a comparé [quels concurrents ou marché]. Cela concerne [quoi précisément]. Détails : [lien]."',
+    },
+}
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Fictional examples (tokens as in rewrite_examples: {dom}, {site}, {co}, {raw} ...). The neutral "future" has none: an example
+# about another topic would only confuse.
+# ---------------------------------------------------------------------------------------------------------------------------
+EXAMPLES = {
+    'en': {
+        'future': '',
+        'future_assortment': '"We aim to raise the share of plant-based products in our range from 12% in 2025 to 20% by 2028, counted by number of products. Interim target: 16% by 2026. ' + _tail('en', True),
+        'future_buildings': '"We aim to build 100% of our new buildings to BREEAM Very Good or higher by 2027, up from 55% in 2025, assessed by an independent BREEAM assessor. This covers new builds, not renovations. Interim target: 80% by 2026. ' + _tail('en', True),
+        'future_water': '"We aim to cut the water we use at {site} by 30% per unit made by 2030, compared with 2022, measured with meter readings. Interim target: 15% by 2027. ' + _tail('en', True),
+        'future_sourcing': '"We aim to source 100% of our {raw} from supply chains certified under a named scheme by 2028, up from 64% in 2025, traced back to the farm. Interim target: 80% by 2026. ' + _tail('en', True),
+        'future_nature': '"We aim to restore 500 hectares of wetland near {site} by 2030, measured by a yearly survey of an independent ecologist. Interim target: 200 hectares by 2027. ' + _tail('en', True),
+        'future_foodwaste': '"We aim to cut our food waste by 50% by 2030, compared with 2022, measured in kilograms per site. Unsold food that is left is donated to food banks. Interim target: 25% by 2027. ' + _tail('en', True),
+        'assortment': '"In 2025, 14% of the products in our range were certified organic, up from 9% in 2022, counted by number of products. Details: {dom}/range."',
+        'foodwaste': '"In 2025, {site} wasted 42 tonnes of food, 18% less than in 2022, measured by weight. Of the unsold food, 35% was donated to food banks and 20% became animal feed. Details: {dom}/food-waste."',
+        'charging': '"At the end of 2025, 120 of our 300 sites had charging points for electric vehicles (840 points in total), open to the public. They delivered 2.1 GWh of electricity in 2025, of which 100% was matched with guarantees of origin. Details: {dom}/charging."',
+        'superlative': '"{co} was the first company in its sector in Belgium to publish the CO2 footprint of every product it sells, on 1 March 2026. This is based on a comparison of the ten largest competitors by an independent auditor (April 2026). It covers products sold in Belgium. Details: {dom}/first."',
+    },
+    'nl': {
+        'future': '',
+        'future_assortment': '"We streven ernaar het aandeel plantaardige producten in ons assortiment te verhogen van 12% in 2025 naar 20% tegen 2028, geteld op aantal producten. Tussendoel: 16% tegen 2026. ' + _tail('nl', True),
+        'future_buildings': '"We streven ernaar tegen 2027 al onze nieuwe gebouwen te bouwen volgens BREEAM Very Good of hoger, tegenover 55% in 2025, beoordeeld door een onafhankelijke BREEAM-beoordelaar. Dit betreft nieuwbouw, geen renovaties. Tussendoel: 80% tegen 2026. ' + _tail('nl', True),
+        'future_water': '"We streven ernaar het water dat we gebruiken bij {site} tegen 2030 per geproduceerde eenheid met 30% te verminderen, ten opzichte van 2022, gemeten met meterstanden. Tussendoel: 15% tegen 2027. ' + _tail('nl', True),
+        'future_sourcing': '"We streven ernaar tegen 2028 100% van onze {raw} te betrekken uit ketens die onder een genoemd keurmerk zijn gecertificeerd, tegenover 64% in 2025, herleid tot de boerderij. Tussendoel: 80% tegen 2026. ' + _tail('nl', True),
+        'future_nature': '"We streven ernaar tegen 2030 500 hectare wetland bij {site} te herstellen, gemeten met een jaarlijkse inventarisatie door een onafhankelijke ecoloog. Tussendoel: 200 hectare tegen 2027. ' + _tail('nl', True),
+        'future_foodwaste': '"We streven ernaar onze voedselverspilling tegen 2030 met 50% te verminderen, ten opzichte van 2022, gemeten in kilo per vestiging. Onverkocht voedsel dat overblijft wordt geschonken aan voedselbanken. Tussendoel: 25% tegen 2027. ' + _tail('nl', True),
+        'assortment': '"In 2025 was 14% van de producten in ons assortiment biologisch gecertificeerd, tegenover 9% in 2022, geteld op aantal producten. Details: {dom}/assortiment."',
+        'foodwaste': '"In 2025 verspilde {site} 42 ton voedsel, 18% minder dan in 2022, gemeten op gewicht. Van het onverkochte voedsel werd 35% geschonken aan voedselbanken en 20% werd diervoeder. Details: {dom}/voedselverspilling."',
+        'charging': '"Eind 2025 hadden 120 van onze 300 vestigingen laadpunten voor elektrische voertuigen (840 punten in totaal), open voor het publiek. Ze leverden in 2025 2,1 GWh elektriciteit, waarvan 100% gedekt door garanties van oorsprong. Details: {dom}/laden."',
+        'superlative': '"{co} was op 1 maart 2026 het eerste bedrijf in zijn sector in België dat de CO2-voetafdruk van elk product dat het verkoopt publiceerde. Dit is gebaseerd op een vergelijking van de tien grootste concurrenten door een onafhankelijke auditor (april 2026). Het geldt voor producten die in België worden verkocht. Details: {dom}/eerste."',
+    },
+    'fr': {
+        'future': '',
+        'future_assortment': '"Nous visons à faire passer la part de produits végétaux dans notre gamme de 12 % en 2025 à 20 % d’ici 2028, comptée en nombre de produits. Objectif intermédiaire : 16 % d’ici 2026. ' + _tail('fr', True),
+        'future_buildings': '"Nous visons à construire 100 % de nos nouveaux bâtiments selon BREEAM Very Good ou plus d’ici 2027, contre 55 % en 2025, évalués par un évaluateur BREEAM indépendant. Cela concerne les constructions neuves, pas les rénovations. Objectif intermédiaire : 80 % d’ici 2026. ' + _tail('fr', True),
+        'future_water': '"Nous visons à réduire de 30 % l’eau que nous utilisons à {site} par unité produite d’ici 2030, par rapport à 2022, mesuré avec les relevés de compteurs. Objectif intermédiaire : 15 % d’ici 2027. ' + _tail('fr', True),
+        'future_sourcing': '"Nous visons à nous approvisionner d’ici 2028 pour 100 % de notre {raw} auprès de filières certifiées selon un label cité, contre 64 % en 2025, avec traçabilité jusqu’à l’exploitation. Objectif intermédiaire : 80 % d’ici 2026. ' + _tail('fr', True),
+        'future_nature': '"Nous visons à restaurer 500 hectares de zone humide près de {site} d’ici 2030, mesuré par un inventaire annuel d’un écologue indépendant. Objectif intermédiaire : 200 hectares d’ici 2027. ' + _tail('fr', True),
+        'future_foodwaste': '"Nous visons à réduire notre gaspillage alimentaire de 50 % d’ici 2030, par rapport à 2022, mesuré en kilos par site. Les invendus restants sont donnés à des banques alimentaires. Objectif intermédiaire : 25 % d’ici 2027. ' + _tail('fr', True),
+        'assortment': '"En 2025, 14 % des produits de notre gamme étaient certifiés bio, contre 9 % en 2022, comptés en nombre de produits. Détails : {dom}/gamme."',
+        'foodwaste': '"En 2025, {site} a gaspillé 42 tonnes de nourriture, soit 18 % de moins qu’en 2022, mesuré au poids. Parmi les invendus, 35 % ont été donnés à des banques alimentaires et 20 % sont devenus de l’alimentation animale. Détails : {dom}/gaspillage-alimentaire."',
+        'charging': '"Fin 2025, 120 de nos 300 sites disposaient de bornes de recharge pour véhicules électriques (840 bornes au total), ouvertes au public. Elles ont fourni 2,1 GWh d’électricité en 2025, dont 100 % couverts par des garanties d’origine. Détails : {dom}/recharge."',
+        'superlative': '"{co} a été, le 1er mars 2026, la première entreprise de son secteur en Belgique à publier l’empreinte CO2 de chaque produit qu’elle vend. Cela repose sur une comparaison des dix plus grands concurrents par un auditeur indépendant (avril 2026). Cela concerne les produits vendus en Belgique. Détails : {dom}/premier."',
+    },
+}
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Notes: why the wording follows the rules, and when it may be used. The future_* keys use the note of "future".
+# ---------------------------------------------------------------------------------------------------------------------------
+NOTES = {
+    'en': {
+        'assortment': "A claim about the share of a type of product in your range is only credible with the share, the way it is counted, the year and the range it covers (UCPD Articles 6 and 7). Do not let the share suggest that the whole range is more sustainable (EmpCo Annex I point 4b). Use it only with the sales or range data on file.",
+        'foodwaste': "A food-waste claim needs the amount, the unit, the base year and the sites it covers; 'zero waste' is an absolute claim (EmpCo Annex I points 4a and 4b). Use it only with the waste records and the receipts of the food banks or other recipients on file.",
+        'charging': "A claim about charging points needs the number, the sites, who may use them and where the electricity comes from (EmpCo Annex I point 4a; UCPD Article 6). Use it only with the installation list and the electricity data on file.",
+        'superlative': "'First', 'only' or 'leading' compares you with others: it must be true for a stated market and date, and the basis must be public and still current (UCPD Articles 6 and 7). Do not use it for a legal requirement or a feature that others also have. Use it only if you hold the comparison on file.",
+    },
+    'nl': {
+        'assortment': "Een uitspraak over het aandeel van een soort product in uw assortiment is alleen geloofwaardig met het percentage, de manier van tellen, het jaar en het assortiment dat het dekt (UCPD artikelen 6 en 7). Laat het aandeel niet doen geloven dat het hele assortiment duurzamer is (EmpCo Annex I punt 4b). Gebruik het alleen met de verkoop- of assortimentsgegevens in uw dossier.",
+        'foodwaste': "Een uitspraak over voedselverspilling heeft de hoeveelheid, de eenheid, het basisjaar en de vestigingen nodig; 'nul verspilling' is een absolute claim (EmpCo Annex I punten 4a en 4b). Gebruik het alleen met de afvalregistraties en de ontvangstbewijzen van voedselbanken of andere ontvangers in uw dossier.",
+        'charging': "Een uitspraak over laadpunten heeft het aantal, de vestigingen, wie ze mag gebruiken en de herkomst van de elektriciteit nodig (EmpCo Annex I punt 4a; UCPD artikel 6). Gebruik het alleen met de installatielijst en de elektriciteitsgegevens in uw dossier.",
+        'superlative': "'Eerste', 'enige' of 'toonaangevend' vergelijkt u met anderen: het moet waar zijn voor een genoemde markt en datum, en de basis moet openbaar en actueel zijn (UCPD artikelen 6 en 7). Gebruik het niet voor een wettelijke verplichting of een kenmerk dat anderen ook hebben. Gebruik het alleen als u de vergelijking in uw dossier hebt.",
+    },
+    'fr': {
+        'assortment': "Une affirmation sur la part d’un type de produit dans votre gamme n’est crédible qu’avec la part, la manière de compter, l’année et la gamme concernée (UCPD articles 6 et 7). Ne laissez pas cette part suggérer que toute la gamme est plus durable (EmpCo annexe I, point 4b). Ne l’utilisez qu’avec les données de ventes ou de gamme à portée de main.",
+        'foodwaste': "Une affirmation sur le gaspillage alimentaire exige la quantité, l’unité, l’année de référence et les sites concernés ; « zéro gaspillage » est une allégation absolue (EmpCo annexe I, points 4a et 4b). Ne l’utilisez qu’avec les relevés de déchets et les reçus des banques alimentaires ou autres bénéficiaires à portée de main.",
+        'charging': "Une affirmation sur des bornes de recharge exige le nombre, les sites, qui peut les utiliser et l’origine de l’électricité (EmpCo annexe I, point 4a ; UCPD article 6). Ne l’utilisez qu’avec la liste des installations et les données d’électricité à portée de main.",
+        'superlative': "« Premier », « seul » ou « leader » vous compare aux autres : cela doit être vrai pour un marché et une date précisés, et la base doit être publique et à jour (UCPD articles 6 et 7). Ne l’utilisez pas pour une obligation légale ou une caractéristique que d’autres ont aussi. Ne l’utilisez que si vous avez la comparaison à portée de main.",
+    },
+}
+NOTE_ALIASES = {'future_assortment': 'future', 'future_buildings': 'future', 'future_water': 'future', 'future_sourcing': 'future', 'future_nature': 'future',
+                'future_foodwaste': 'future', 'assortment': 'assortment', 'charging': 'charging'}
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Saving energy is another subject than the share of renewable electricity
+# ---------------------------------------------------------------------------------------------------------------------------
+TEMPLATES['en'].update({
+    'energysaving': '"In [year], we used [X kWh] of energy at [which sites, or the whole company], [X%] [less/more] than in [base year], measured by [meter readings / energy invoices]. This covers [electricity / heating / fuel]. The measures behind it were [named measures, e.g. LED lighting, heat recovery]. Details: [link]."',
+    'future_energysaving': '"We aim to cut our energy use by [X%] by [year], compared with [base year], at [which sites, or the whole company], measured in [kWh per m² / total kWh]. Interim target: [X%] by [year]. ' + _tail('en'),
+})
+TEMPLATES['nl'].update({
+    'energysaving': '"In [jaar] gebruikten we [X kWh] energie bij [welke vestigingen, of het hele bedrijf], [X%] [minder/meer] dan in [basisjaar], gemeten met [meterstanden / energiefacturen]. Dit betreft [elektriciteit / verwarming / brandstof]. De maatregelen erachter waren [genoemde maatregelen, bv. ledverlichting, warmteterugwinning]. Details: [link]."',
+    'future_energysaving': '"We streven ernaar ons energiegebruik tegen [jaar] met [X%] te verminderen, ten opzichte van [basisjaar], bij [welke vestigingen, of het hele bedrijf], gemeten in [kWh per m² / totaal kWh]. Tussendoel: [X%] tegen [jaar]. ' + _tail('nl'),
+})
+TEMPLATES['fr'].update({
+    'energysaving': '"En [année], nous avons consommé [X kWh] d’énergie sur [quels sites, ou toute l’entreprise], soit [X %] [de moins/de plus] qu’en [année de référence], mesuré avec [relevés de compteurs / factures d’énergie]. Cela concerne [l’électricité / le chauffage / les carburants]. Les mesures derrière ce résultat : [mesures citées, par ex. éclairage LED, récupération de chaleur]. Détails : [lien]."',
+    'future_energysaving': '"Nous visons à réduire notre consommation d’énergie de [X %] d’ici [année], par rapport à [année de référence], sur [quels sites, ou toute l’entreprise], mesurée en [kWh par m² / total en kWh]. Objectif intermédiaire : [X %] d’ici [année]. ' + _tail('fr'),
+})
+EXAMPLES['en'].update({
+    'energysaving': '"In 2025, {site} used 4.1 GWh of energy, 12% less than in 2022, measured with meter readings. This covers electricity and heating. The measures behind it were LED lighting and heat recovery. Details: {dom}/energy-use."',
+    'future_energysaving': '"We aim to cut the energy use of {site} by 25% by 2030, compared with 2022, measured in kWh per m². Interim target: 12% by 2027. ' + _tail('en', True),
+})
+EXAMPLES['nl'].update({
+    'energysaving': '"In 2025 gebruikte {site} 4,1 GWh energie, 12% minder dan in 2022, gemeten met meterstanden. Dit betreft elektriciteit en verwarming. De maatregelen erachter waren ledverlichting en warmteterugwinning. Details: {dom}/energieverbruik."',
+    'future_energysaving': '"We streven ernaar het energiegebruik van {site} tegen 2030 met 25% te verminderen, ten opzichte van 2022, gemeten in kWh per m². Tussendoel: 12% tegen 2027. ' + _tail('nl', True),
+})
+EXAMPLES['fr'].update({
+    'energysaving': '"En 2025, {site} a consommé 4,1 GWh d’énergie, soit 12 % de moins qu’en 2022, mesuré avec les relevés de compteurs. Cela concerne l’électricité et le chauffage. Les mesures derrière ce résultat : éclairage LED et récupération de chaleur. Détails : {dom}/consommation-energie."',
+    'future_energysaving': '"Nous visons à réduire de 25 % la consommation d’énergie de {site} d’ici 2030, par rapport à 2022, mesurée en kWh par m². Objectif intermédiaire : 12 % d’ici 2027. ' + _tail('fr', True),
+})
+NOTES['en']['energysaving'] = "'Energy-saving' is a generic claim unless it gives the amount, the unit, the base year and the sites (EmpCo Annex I point 4a). Use it only with the meter data or energy invoices on file."
+NOTES['nl']['energysaving'] = "'Energiebesparend' is een generieke claim zonder de hoeveelheid, de eenheid, het basisjaar en de vestigingen (EmpCo Annex I punt 4a). Gebruik het alleen met de meterstanden of energiefacturen in uw dossier."
+NOTES['fr']['energysaving'] = "« Économe en énergie » est une allégation générique sans la quantité, l’unité, l’année de référence et les sites (EmpCo annexe I, point 4a). Ne l’utilisez qu’avec les relevés de compteurs ou les factures d’énergie à portée de main."
+NOTE_ALIASES['future_energysaving'] = 'future'
+
+
+def install(rewrite_examples):
+    """Adds the topic wordings to rewrite_examples (English) and to its Dutch and French modules."""
+    rewrite_examples.EXAMPLES.update(EXAMPLES['en'])
+    rewrite_examples.NOTES.update(NOTES['en'])
+    rewrite_examples.NOTE_ALIASES.update({k: v for k, v in NOTE_ALIASES.items() if k.startswith('future_')})
+    packs = {'nl': rewrite_examples._nl, 'fr': rewrite_examples._fr}
+    for lang, mod in packs.items():
+        mod.EXAMPLES.update(EXAMPLES[lang])
+        mod.NOTES.update(NOTES[lang])
+        mod.TEMPLATES.update(TEMPLATES[lang])
+    # a sector example of the neutral future wording would be about emissions again: the neutral wording has no example
+    for pack in (rewrite_examples.OVERRIDES, rewrite_examples._nl.OVERRIDES, rewrite_examples._fr.OVERRIDES):
+        for sector in pack.values():
+            sector.pop('future', None)

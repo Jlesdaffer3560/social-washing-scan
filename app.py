@@ -10,6 +10,7 @@ from pathlib import Path
 import json, os, ssl, socket, ipaddress, datetime, base64, zipfile, re, io, time, gzip, zlib, hmac, hashlib, secrets, threading, unicodedata, csv, difflib, uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as _FuturesTimeoutError
 import rewrite_examples
+import rewrite_topics
 import ai_layer
 import claim_marks
 
@@ -102,8 +103,8 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_7_review_of_lidl_reports"
-APP_RELEASE_LABEL="v101.7"
+APP_VERSION="hostable_v101_8_topic_rewrites"
+APP_RELEASE_LABEL="v101.8"
 APP_RELEASE_DATE="2026-12-05"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
@@ -4403,8 +4404,14 @@ _COMPARATIVE_TEMPLATE=(
 _VERIFIED_BY=('It is published at [link], and [an independent third-party expert] checks our progress every [period] '
               'and publishes the findings."')
 _GREEN_FUTURE={
-    'future': ('"We aim to [concrete goal, e.g. cut our emissions by X%] by [year]. The plan to get there has these '
-               'main steps: [steps with dates and the budget set aside]. '+_VERIFIED_BY,'future'),
+    'future': (rewrite_topics.TEMPLATES['en']['future'],'future'),
+    'future_assortment': (rewrite_topics.TEMPLATES['en']['future_assortment'],'future_assortment'),
+    'future_buildings': (rewrite_topics.TEMPLATES['en']['future_buildings'],'future_buildings'),
+    'future_water': (rewrite_topics.TEMPLATES['en']['future_water'],'future_water'),
+    'future_sourcing': (rewrite_topics.TEMPLATES['en']['future_sourcing'],'future_sourcing'),
+    'future_nature': (rewrite_topics.TEMPLATES['en']['future_nature'],'future_nature'),
+    'future_foodwaste': (rewrite_topics.TEMPLATES['en']['future_foodwaste'],'future_foodwaste'),
+    'future_energysaving': (rewrite_topics.TEMPLATES['en']['future_energysaving'],'future_energysaving'),
     'future_climate': ('"We aim to cut our greenhouse-gas emissions by [X%] by [year], compared with [base year], '
                'covering [which emissions: only our own sites and energy / also our suppliers and products]. Interim '
                'target: [X%] by [year]. Offsets do not count towards this target. The plan, with its steps and the '
@@ -4435,7 +4442,9 @@ _GREEN_FUTURE={
 }
 # the topic of a future claim decides which goal the rewrite is about; other topics keep the neutral "future" wording
 _GREEN_FUTURE_ROUTE={'neutral':'future_climate','emissions':'future_climate','energy':'future_energy',
-                     'waste':'future_waste','packaging':'future_packaging','transport':'future_transport'}
+                     'waste':'future_waste','packaging':'future_packaging','transport':'future_transport',
+                     'assortment':'future_assortment','buildings':'future_buildings','water':'future_water','sourcing':'future_sourcing',
+                     'biodiversity':'future_nature','foodwaste':'future_foodwaste','energysaving':'future_energysaving'}
 
 _GREEN_REWRITES=[
     (('climate', 'offset'), _NEUTRAL_TEMPLATE, 'neutral'),
@@ -4488,6 +4497,12 @@ _GREEN_TOPICS=[
     ('comparison',
      'better than|greener than|cleaner than|more sustainable than|more eco[- ]?friendly than|more environmentally[- ]friendly than|than (?:the |our )?(?:competition|competitors?|others|other brands|average|alternatives|conventional|market)|beter dan|groener dan|duurzamer dan|milieuvriendelijker dan|meilleur que|plus (?:vert|durable|[eé]cologique) que|besser als|umweltfreundlicher als|meilleurs? (?:pour [^.,;]{3,30} )?que|moins polluants? que|que (?:ceux |celles )?(?:de )?(?:la |les )?(?:concurrence|concurrents|autres)|beter (?:voor [^.,;]{3,30} )?dan|dan (?:die |dat )?(?:van )?(?:de |het )?(?:concurrentie|concurrenten|anderen|andere merken|markt)',
      _COMPARATIVE_TEMPLATE, 'comparative'),
+    ('biodiversity',
+     'biodivers|\\bnature\\b|\\bnatuur\\b|\\bnatur\\b|habitat|\\bforest|\\bbos(?:sen)?\\b|\\bwoud|deforest|ontbossing|ecosystem|[eé]cosyst|\\bwald\\b|\\bfauna|\\bflora|wildlife|\\bbirds?\\b|\\bvogels?\\b|oiseaux|\\btrees\\b|\\bbomen\\b|\\barbres\\b|hectare|reforest|herbebos|reboisement|pollinat|\\bbijen\\b',
+     '"At [named site or area] we [specific action, e.g. restored X hectares of habitat / stopped using named '
+     'pesticides] since [year]. The effect is measured by [what you count, e.g. species or hectares], checked by '
+     '[independent party]. Details: [link]."',
+     'biodiversity'),
     ('supplier',
      'supplier|supply[- ]chain|value[- ]chain|procure|scope 3|leverancier|toeleverancier|waardeketen|ketenpartner|inkoop|fournisseur|cha[iî]ne d|achats responsables|lieferant|lieferkette|beschaffung',
      '"We work with suppliers on [specific environmental goal, e.g. cutting emissions in the supply chain] through '
@@ -4501,6 +4516,14 @@ _GREEN_TOPICS=[
      'projects] as of [date]. It follows [named rules or label, e.g. SFDR Article 8 / the EU Green '
      'Bond Standard]. The selection and exclusion rules and the full list of holdings are published at [link]."',
      'finance'),
+    ('assortment',
+     'plant[- ]based|plantaardig|v[eé]g[eé]tal|v[eé]g[eé]talien|v[eé]g[eé]tarien|vegetarisch|vegetarian|\\bvegan|veganist|vegane?\\b|'
+     '(?:produits?|producten|products?) (?:[àa] |met een |with )(?:(?:faibles?|basses?|lagere?|lage|low(?:er)?)[- ]?)(?:[eé]missions?|uitstoot|emissions?)|'
+     '(?:share|aandeel|part|anteil) (?:of|van|de|des|an) (?:\\w+ ){0,3}(?:products|producten|produits|range|assortiment|gamme|sales|verkoop|ventes)',
+     rewrite_topics.TEMPLATES['en']['assortment'],'assortment'),
+    ('charging',
+     'laadpa|laadpunt|laadinfrastructuur|charging (?:point|station|infrastructure)|charge points?|bornes? de recharge|infrastructures? de recharge|recharge pour v[eé]hicules',
+     rewrite_topics.TEMPLATES['en']['charging'],'charging'),
     ('buildings',
      'energy label|energielabel|\\bepc\\b|\\bepb\\b|breeam|\\bleed\\b|\\bdgnb\\b|passive house|passiefhuis|passivhaus|nearly zero|bijna-energieneutraal|energy[- ]efficient (?:building|home|house)|duurzaam gebouw|sustainable building|green building|b[aâ]timent durable|nachhaltiges geb[aä]ude|net-zero building|energieneutral',
      '"[Building or portfolio] has [energy label or rating, e.g. energy label A / BREEAM Excellent], assessed by '
@@ -4514,11 +4537,14 @@ _GREEN_TOPICS=[
      'covered by [what you do about it]. Details: [link]."',
      'sourcing'),
     ('transport',
-     'transport|logistic|logistiek|\\bfleet|vloot|vehicle|voertuig|vervoer|mobility|mobiliteit|\\bflotte|v[eé]hicule|fahrzeug|shipping|verzending|leveringen|\\btrucks?\\b|\\blorr(?:y|ies)\\b|\\btrailers?\\b|vrachtwagen|vrachtvervoer|camions?\\b|\\blkw\\b|\\bfreight',
+     'transport|logistic|logistiek|\\bfleet|vloot|vehicle|voertuig|vervoer|mobility|mobiliteit|\\bflotte|v[eé]hicule|fahrzeug|shipping|verzending|leveringen|\\btrucks?\\b|\\blorr(?:y|ies)\\b|\\btrailers?\\b|vrachtwagen|vrachtvervoer|camions?\\b|\\blkw\\b|\\bfreight|bedrijfswagen|bedrijfsauto|company cars?|wagenpark|voitures? de soci[eé]t[eé]|v[eé]hicules? de fonction',
      '"In [year], [X%] of [our vehicles / our deliveries / the kilometres we drive] was [emission-free, e.g. '
      'electric or by rail], measured by [how you count]. Emissions from transport were [X tonnes CO2e], [X%] '
      '[lower/higher] than in [earlier year]. Details: [link]."',
      'transport'),
+    ('energysaving',
+     'energy[- ]saving|energy[- ]efficien|save[sd]? energy|saving energy|(?:reduc|lower|cut|less|decreas)\\w* (?:\\w+ ){0,2}energy (?:use|usage|consumption|demand)|energy (?:use|usage|consumption) (?:\\w+ ){0,2}(?:reduc|lower|cut|down|fell|dropped)|energiebesparing|energiebesparend|energiezuinig|energie-effici|bespaar\\w* (?:\\w+ ){0,2}energie|(?:verminder|verlaag|verlag|beperk|daal|daalt|reduc)\\w* (?:\\w+ ){0,2}energie(?:verbruik|gebruik)|energie(?:verbruik|gebruik)[^.;]{0,30}?(?:verminder|verlaag|verlag|beperk|daal|gedaald|reduc)|[eé]conomies? d.[eé]nergie|[eé]conome en [eé]nergie|efficacit[eé] [eé]nerg[eé]tique|(?:r[eé]duc|baiss|diminu)\\w* (?:\\w+ ){0,2}consommation d.[eé]nergie|consommation d.[eé]nergie (?:\\w+ ){0,2}(?:r[eé]duit|baiss|diminu)|energieeinspar|energieeffizien',
+     rewrite_topics.TEMPLATES['en']['energysaving'],'energysaving'),
     ('energy',
      'energy|energie|[eé]nergie|electric|elektri|[eé]lectri|renewable|hernieuwbaar|duurzame stroom|groene stroom|renouvelable|erneuerbar|solar|zonne|photovolta|\\bwind(?:energ|park|turbin|kracht)|\\bkwh\\b|\\bstrom\\b',
      '"In [year], [X%] of the electricity we use at [which sites, or the whole company] came from [renewable '
@@ -4531,6 +4557,9 @@ _GREEN_TOPICS=[
      '[earlier year], measured at [which sites]. The water comes from [source], and we [what you do to reduce use '
      'or clean the water we discharge]. Details: [link]."',
      'water'),
+    ('foodwaste',
+     'food waste|voedselverspilling|voedselafval|verspilling van voedsel|gaspillage alimentaire|d[eé]chets alimentaires|lebensmittelverschwendung|surplus alimentaire|voedseloverschot|voedselbank|banques? alimentaires?',
+     rewrite_topics.TEMPLATES['en']['foodwaste'],'foodwaste'),
     ('waste',
      '\\bwaste|afval|d[eé]chet|abfall|landfill|storten|zero[- ]waste|zero afval|z[eé]ro d[eé]chet',
      '"In [year], [X%] of the waste from [which sites or activities] was [recycled / reused / sent to landfill], '
@@ -4542,12 +4571,6 @@ _GREEN_TOPICS=[
      'cardboard / reusable / recyclable in the country of sale], checked against [name of the test or standard]. '
      'This does not cover [exceptions, e.g. the lid or the label]. Details: [link]."',
      'packaging'),
-    ('biodiversity',
-     'biodivers|\\bnature\\b|\\bnatuur\\b|\\bnatur\\b|habitat|\\bforest|\\bbos(?:sen)?\\b|\\bwoud|deforest|ontbossing|ecosystem|[eé]cosyst|\\bwald\\b|\\bfauna|\\bflora',
-     '"At [named site or area] we [specific action, e.g. restored X hectares of habitat / stopped using named '
-     'pesticides] since [year]. The effect is measured by [what you count, e.g. species or hectares], checked by '
-     '[independent party]. Details: [link]."',
-     'biodiversity'),
     ('biodegradable',
      'biodegrad|compostable|composteer|\\bcompost|biologisch afbreekbaar|biod[eé]gradable',
      '"[Product] breaks down [fully / X%] within [time] under [conditions: industrial composting / home composting '
@@ -4773,6 +4796,10 @@ def _subject_is_plural(phrase, lang):
         return head.endswith(('s','x')) and head not in ('s\u00e9ries',)
     return head.endswith('s') and not head.endswith(_PLURAL_SINGULAR_ENDINGS_EN)
 
+_V1018_SUPPLIER_ENV_RE=re.compile(r"emission|uitstoot|[eé]missions|scope ?3|carbon|\bco2|co\u2082|climat|klimaat|energ|[eé]nergie|footprint|voetafdruk|empreinte|greenhouse|broeikas|effet de serre",re.I)
+_V1018_SUPERLATIVE_RE=re.compile(r"\b(?:first|only|leading|leader|sole|premi[eè]re?s?|seul(?:e|s)?|unique|eerste|enige|toonaangevend\w*|marktleider|pionni\w+|pionier\w*|pioneer\w*|one of the few|l'un des rares|een van de weinige|[eé]n van de weinige)\b",re.I)
+_V1018_COMPARISON_RE=re.compile(r"\b(?:less|more|fewer|lower|higher|than|moins|plus|davantage|minder|meer|lager|hoger|dan|versus|compared|vergeleken|par rapport)\b",re.I)
+
 def _green_pick(claim_type, claim_text='', trigger='', lang=None):
     """(template, key) for a green claim. Future claims keep a FUTURE template (goal, interim target, plan, independent
     verifier) whatever they are about; the topic only chooses the goal. Broad claims about a product or the company
@@ -4786,12 +4813,17 @@ def _green_pick(claim_type, claim_text='', trigger='', lang=None):
         name=entry[0] if entry else ''
         if name=='supplier' and _V98_USE_PHASE_RE.search(claim_text or '') and not re.search(r"supplier|leverancier|fournisseur|purchased|ingekocht|gekochte|achet[e\u00e9]",claim_text or '',re.I):
             name='emissions'          # v98.4: "halve scope 3 emissions from customers using our appliances" is about use, not about the goods we buy
+        if name=='supplier' and not _V1018_SUPPLIER_ENV_RE.search(str(claim_text or '')+' '+str(trigger or '')):
+            return _localize_rewrite(_GREEN_FUTURE['future'],lang)        # v101.8: "suppliers earn a living income" is no emissions goal
         if name=='supplier':
             # v97.7: a TARGET about suppliers (or about scope 3, the suppliers' emissions) is still a future claim: plan, interim target,
             # independent verification -- and it keeps the supplier subject, with the categories and the scope covered
             return _localize_rewrite(_GREEN_FUTURE['future_supplier'],lang)
         return _localize_rewrite(_GREEN_FUTURE[_GREEN_FUTURE_ROUTE.get(name,'future')],lang)
-    picked=_pick_rewrite(_GREEN_REWRITES,_GREEN_REWRITE_DEFAULT,claim_type,claim_text,_GREEN_TOPICS,_GREEN_TOPIC_TYPES,None,trigger)
+    topics=[e for e in _GREEN_TOPICS if e[0] not in ('supplier','comparison')] if 'absolute' in t or 'purity' in t else _GREEN_TOPICS
+    picked=_pick_rewrite(_GREEN_REWRITES,_GREEN_REWRITE_DEFAULT,claim_type,claim_text,topics,_GREEN_TOPIC_TYPES,None,trigger)
+    if picked[1]=='comparative' and _V1018_SUPERLATIVE_RE.search(str(claim_text or '')) and not _V1018_COMPARISON_RE.search(str(claim_text or '')):
+        picked=(rewrite_topics.TEMPLATES['en']['superlative'],'superlative')           # "the first retailer to ..." compares no product
     if picked[1]=='absolute' and re.search(r"keurmerk|\blabels?\b|certific|certif|getoetst|geverifieerd|gecontroleerd|\bverified|\baudited|\bv\u00e9rifi|contr\u00f4l\u00e9",
                                            _normalize_apostrophes(f'{claim_text} {trigger}').lower()):
         picked=next((e[1],e[2]) for e in _GREEN_REWRITES if e[2]=='label')      # v101.6: a claim about checks needs the label rewrite

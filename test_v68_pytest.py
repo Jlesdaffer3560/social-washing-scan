@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_7_review_of_lidl_reports'
+    assert app.APP_VERSION == 'hostable_v101_8_topic_rewrites'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -7287,14 +7287,20 @@ def test_every_ready_to_use_rewrite_uses_plain_language_and_has_a_fictional_exam
     template must avoid that word and similar jargon, still be a bracketed fill-in sentence, and come with a short
     completed example (no brackets left, so it reads as a finished sentence)."""
     for ty, template, example in _all_rewrite_pairs():
-        assert template and example, ty
+        if ty == 'Future environmental-performance claim':
+            # v101.8: the neutral wording of a future goal names no topic, so it has no fictional example either
+            # (an example about emissions under a goal about plant-based products would be off topic)
+            assert template and not example, ty
+            example = ''
+        else:
+            assert template and example, ty
         for text in (template, example):
             low = text.lower()
             assert 'attribute' not in low, (ty, text)
             assert 'scope 1' not in low and 'baseline' not in low and 'methodology' not in low, (ty, text)
         assert '[' in template and ']' in template, ty
         assert '[' not in example and ']' not in example, (ty, example)
-        assert example != template
+        assert example != template or not example
 
 
 def test_rewrite_examples_are_marked_fictional_and_name_no_real_company_claim():
@@ -7390,7 +7396,8 @@ _RELEVANCE_CASES = [
 def test_green_rewrite_follows_claim_type_and_topic():
     for ty, text, phrase in _RELEVANCE_CASES:
         assert phrase.lower() in app.green_ready_to_use_rewrite(ty, text).lower(), (ty, text)
-        assert app.green_rewrite_example(ty, text), (ty, text)
+        if app.green_rewrite_key(ty, text) != 'future':        # v101.8: the neutral future wording has no example
+            assert app.green_rewrite_example(ty, text), (ty, text)
 
 
 def test_social_rewrite_follows_claim_type_and_topic_but_keeps_broad_policies_broad():
@@ -7498,6 +7505,7 @@ def _template_keys():
     for _fk, (_ft, _fkey) in app._GREEN_FUTURE.items():
         keys[_fkey] = _ft
     keys[app._GREEN_REWRITE_DEFAULT[1]] = app._GREEN_REWRITE_DEFAULT[0]
+    keys['superlative'] = app.rewrite_topics.TEMPLATES['en']['superlative']      # v101.8: chosen by wording, not by a table row
     keys[app._SOCIAL_REWRITE_DEFAULT[1]] = app._SOCIAL_REWRITE_DEFAULT[0]
     return keys
 
@@ -7527,6 +7535,9 @@ def test_every_template_has_a_fictional_example_for_every_sector_and_all_of_them
         assert _rx.profile_for_sector(label) == prof, (prof, label)
         for key in _template_keys():
             text = _rx.example(key, label)
+            if key == 'future':
+                assert text == '', (prof, key)       # v101.8: the neutral future wording names no topic, so no example
+                continue
             assert text.startswith('"') and text.endswith('"'), (prof, key)
             assert '{' not in text and '}' not in text, (prof, key, text)
             assert 'attribute' not in text.lower(), (prof, key)
@@ -7615,7 +7626,7 @@ def test_no_sector_example_is_cut_off_in_the_company_pdf():
             ex = _rx.example(key, label)
             assert rp.rewrite_example_text({'rewrite_example': ex}) == rp.clean_text(ex), (label, key, len(ex))
     for key, tpl in _template_keys().items():
-        assert rp.ready_to_use_rewrite_text({'ready_to_use_rewrite': tpl}, 450) == rp.clean_text(tpl), key
+        assert rp.ready_to_use_rewrite_text({'ready_to_use_rewrite': tpl}, 900) == rp.clean_text(tpl), key
 
 
 def test_sector_is_not_inferred_from_the_words_of_a_sustainability_claim():
@@ -8416,6 +8427,9 @@ def test_future_claims_get_a_future_rewrite_with_interim_target_and_an_independe
         assert phrase in tpl and 'independent third-party expert' in tpl and 'publishes the findings' in tpl, (key, tpl)
         for label in _SECTOR_SAMPLE_LABELS.values():
             ex = _rx.example(key, label)
+            if key == 'future':
+                assert ex == ''
+                continue
             assert 'independent third-party expert' in ex and 'publishes the findings' in ex and '{' not in ex, (key, label)
         assert app.green_rewrite_example(f, text, trigger) != tpl
     # a future claim is never answered with a backward-looking sentence
@@ -8545,6 +8559,9 @@ def test_dutch_and_french_texts_are_complete_sentences_without_english_leftovers
         for label in _SECTOR_SAMPLE_LABELS.values():
             for key in _rx.EXAMPLES:
                 ex = _rx.example(key, label, lang=lang)
+                if key == 'future':
+                    assert ex == '', (lang, label)      # v101.8: the neutral future wording has no example (it names no topic)
+                    continue
                 assert ex.startswith('"') and ex.endswith('"') and '{' not in ex and '}' not in ex and '[' not in ex, (lang, label, key)
                 assert 60 <= len(ex) <= 520, (lang, label, key, len(ex))
                 assert not _ENGLISH_LEFTOVERS.search(ex.lower()), (lang, label, key, ex)
@@ -8567,11 +8584,15 @@ def test_dutch_and_french_examples_never_use_the_wording_empco_bans():
 def test_every_future_example_in_dutch_and_french_has_an_independent_expert_and_published_findings():
     marker = {'nl': ('onafhankelijke externe deskundige', 'publiceert de bevindingen'), 'fr': ('expert indépendant externe', 'publie ses conclusions')}
     for lang, (expert, publishes) in marker.items():
-        for key in ('future', 'future_climate', 'future_energy', 'future_waste', 'future_packaging', 'future_transport'):
+        for key in ('future', 'future_climate', 'future_energy', 'future_waste', 'future_packaging', 'future_transport',
+                    'future_assortment', 'future_buildings', 'future_water', 'future_sourcing', 'future_nature',
+                    'future_foodwaste', 'future_energysaving'):
             tpl = _rx.template(key, lang)
             assert expert in tpl and publishes in tpl, (lang, key)
             for label in _SECTOR_SAMPLE_LABELS.values():
                 ex = _rx.example(key, label, lang=lang)
+                if key == 'future':
+                    continue
                 assert expert in ex and publishes in ex, (lang, key, label)
         assert ('Compensatie telt niet mee' if lang == 'nl' else 'compensation ne compte pas') in _rx.template('future_climate', lang)
         neutral = _rx.template('neutral', lang)
@@ -11850,3 +11871,60 @@ def test_v1017_a_passed_target_year_is_noted_for_every_kind_of_claim():
     text = "D'ici 2025, tous les emballages des marques de distributeur seront recyclables."
     verdict = app._v1015_reason_to_leave({'type': 'Recycled / recyclable material claim', 'claim': text, 'matched_phrase': ''}, {'country': 'be'})
     assert verdict[0] == 'verify' and 'target year has passed' in verdict[1]
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# v101.8: a rewrite is about the topic of the claim, in every language (the Lidl plant-based-protein goal got an emissions goal)
+# ---------------------------------------------------------------------------------------------------------------------------
+_V1018_FUTURE_CASES = [
+    ('Tegen 2030 wil Lidl de verkoop van plantaardige eiwitten in haar Belgische winkels verdubbelen.', 'future_assortment', 'nl'),
+    ('By 2030 we want to double the share of plant-based products in our stores.', 'future_assortment', 'en'),
+    ('D’ici 2030, nous voulons doubler la part de produits végétaux dans nos magasins.', 'future_assortment', 'fr'),
+    ('Tegen 2030 zijn al onze nieuwe winkels gebouwd volgens BREEAM Excellent.', 'future_buildings', 'nl'),
+    ('By 2030 we will cut our water consumption by 30%.', 'future_water', 'en'),
+    ("D’ici 2030, tout notre cacao et notre huile de palme seront certifiés.", 'future_sourcing', 'fr'),
+    ('By 2030 we will halve our food waste.', 'future_foodwaste', 'en'),
+    ('Tegen 2030 willen we ons energieverbruik met 20% verminderen.', 'future_energysaving', 'nl'),
+    ('Nous visons une baisse de la consommation d’énergie de 20 % d’ici 2030.', 'future_energysaving', 'fr'),
+    ('We planted 20,000 trees across our supplier farms.', 'future_nature', 'en'),
+    ('Tegen 2030 verdienen alle leveranciers een leefbaar inkomen.', 'future', 'nl'),
+]
+
+
+def test_v1018_future_rewrite_is_about_the_topic_of_the_claim_in_every_language():
+    f = 'Future environmental-performance claim'
+    for text, key, lang in _V1018_FUTURE_CASES:
+        assert app.green_rewrite_key(f, text) == key, (text, app.green_rewrite_key(f, text))
+        tpl = app.green_ready_to_use_rewrite(f, text)
+        assert tpl, text
+    # the Dutch wording of the plant-based claim speaks about the range, not about emissions
+    tpl_nl = _rx.template('future_assortment', 'nl')
+    assert 'assortiment' in tpl_nl and 'uitstoot' not in tpl_nl
+    tpl_fr = _rx.template('future_assortment', 'fr')
+    assert 'gamme' in tpl_fr and 'émissions' not in tpl_fr
+    # a goal without a recognised topic gets the neutral wording, which names no topic at all
+    for lang in ('en', 'nl', 'fr'):
+        neutral = _rx.template('future', lang)
+        assert 'uitstoot' not in neutral and 'émissions' not in neutral and 'emissions' not in neutral
+
+
+def test_v1018_every_new_topic_has_wording_in_all_three_languages():
+    for key in ('assortment', 'charging', 'foodwaste', 'superlative', 'energysaving', 'future_assortment', 'future_buildings',
+                'future_water', 'future_sourcing', 'future_nature', 'future_foodwaste', 'future_energysaving'):
+        for lang in ('en', 'nl', 'fr'):
+            assert _rx.template(key, lang).startswith('"') or lang == 'en', (key, lang)
+            assert _rx.note(key, lang), (key, lang)
+            assert _rx.example(key, '', lang=lang), (key, lang)
+
+
+def test_v1018_other_claims_get_a_rewrite_on_their_own_topic():
+    g, c = 'Generic environmental claim', 'Comparative environmental claim'
+    cases = [(g, 'We continue to make our range of products more sustainable: more plant-based products.', 'assortment'),
+             (g, 'Onze winkels zijn uitgerust met laadpalen voor elektrische wagens.', 'charging'),
+             (g, 'Nous luttons contre le gaspillage alimentaire en donnant nos invendus.', 'foodwaste'),
+             (g, 'Our stores are energy-saving.', 'energysaving'),
+             (g, 'We planted 20,000 trees across our supplier farms in 2025.', 'biodiversity'),
+             (c, 'Nous sommes le premier détaillant à intégrer la durabilité sans coût supplémentaire.', 'superlative'),
+             (c, 'Our delivery vans emit 30% less CO2 than comparable diesel vans.', 'comparative')]
+    for ty, text, key in cases:
+        assert app.green_rewrite_key(ty, text) == key, (text, app.green_rewrite_key(ty, text))

@@ -572,3 +572,8 @@ def link_placeholder(lang='en'):
     word = mod.LINK_WORD if mod is not None else 'link'
     on = mod.LINK_ON if mod is not None else 'link on'
     return '[' + word + ']', on
+
+
+# v101.8: the wording of topics that had no wording of their own (assortment, buildings, water, food waste, charging, "first")
+import rewrite_topics as _topics
+_topics.install(__import__(__name__))
