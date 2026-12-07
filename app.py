@@ -103,8 +103,8 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_10_credit_links"
-APP_RELEASE_LABEL="v101.10"
+APP_VERSION="hostable_v101_11_access_code_charlotte"
+APP_RELEASE_LABEL="v101.11"
 APP_RELEASE_DATE="2026-12-05"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
@@ -8709,6 +8709,7 @@ _EXTRA_ACCESS_CODES={
     'Cristina':{'hash':'4e767095b30ef81c46cfef6619ef3b366b20f6071a739ac3da49bf2c7d599bf8','valid_until':'2026-12-10'},
     'Alex Kuch':{'hash':'3061dbbc09b5e56cb39fe121490b608808e5bc7e20630ccfbec5058e32c1dc64','valid_until':'2026-12-10'},
     'Flavia':{'hash':'1e1b669ed14f8c55b9c8075bf7761ac9b947aa98d0fed474452c4765b89fe593','valid_until':'2026-12-15'},
+    'Charlotte':{'hash':'b8e6ac528cd5c9784afb2483ce56bc2a97b4f0d3d36db991605ec7f98d42a1f3','valid_until':'2027-01-07'},
 }
 
 def _access_code_digest(value):
