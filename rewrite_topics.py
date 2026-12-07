@@ -8,7 +8,7 @@ reads the English templates from here to build its topic tables.
 
 _TAIL_EN = ("The plan, with its steps and the budget set aside, is published at {link}, and {expert} checks our progress every {period} and publishes the findings.\"")
 _TAIL_NL = ("Het plan, met de stappen en het gereserveerde budget, staat op {link} en {expert} controleert onze voortgang elke {period} en publiceert de bevindingen.\"")
-_TAIL_FR = ("Le plan, avec ses étapes et le budget prévu, est publié sur {link} et {expert} vérifie nos progrès tous les {period} et publie ses conclusions.\"")
+_TAIL_FR = ("Le plan, avec ses étapes et le budget prévu, est publié sur {link} et {expert} vérifie nos progrès {period} et publie ses conclusions.\"")
 
 
 def _tail(lang, example=False):
@@ -18,7 +18,7 @@ def _tail(lang, example=False):
                 'fr': "Le plan, avec ses étapes et le budget prévu, est publié sur {dom}/plan et un expert indépendant externe vérifie nos progrès chaque année et publie ses conclusions.\""}[lang]
     return {'en': _TAIL_EN.format(link='[link]', expert='[an independent third-party expert]', period='[period]'),
             'nl': _TAIL_NL.format(link='[link]', expert='[een onafhankelijke externe deskundige]', period='[periode]'),
-            'fr': _TAIL_FR.format(link='[lien]', expert='[un expert indépendant externe]', period='[période]')}[lang]
+            'fr': _TAIL_FR.format(link='[lien]', expert='[un expert indépendant externe]', period='[tous les ans / tous les deux ans]')}[lang]
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -53,7 +53,7 @@ TEMPLATES = {
         'superlative': '"[Bedrijf] was het eerste [warenhuis / bedrijf / merk] in [genoemd land of markt] dat [één specifieke, controleerbare prestatie], op [datum]. Dit is gebaseerd op [genoemde bron, bv. een studie of register] die [welke concurrenten of markt] vergeleek. Het geldt voor [wat precies]. Details: [link]."',
     },
     'fr': {
-        'future': '"Nous visons à [objectif concret, chiffré : quoi, combien] d’ici [année], contre [X] en [dernière année], mesuré avec [comment vous comptez]. Le plan comporte ces étapes principales : [étapes avec dates et budget prévu]. Il est publié sur [lien] et [un expert indépendant externe] vérifie nos progrès tous les [période] et publie ses conclusions."',
+        'future': '"Nous visons à [objectif concret, chiffré : quoi, combien] d’ici [année], contre [X] en [dernière année], mesuré avec [comment vous comptez]. Le plan comporte ces étapes principales : [étapes avec dates et budget prévu]. Il est publié sur [lien] et [un expert indépendant externe] vérifie nos progrès [tous les ans / tous les deux ans] et publie ses conclusions."',
         'future_assortment': '"Nous visons à faire passer la part de [groupe de produits, par ex. produits végétaux ou bio] dans [notre gamme / nos ventes dans quel pays] de [X %] en [dernière année] à [X %] d’ici [année], comptée en [volume de ventes / chiffre d’affaires / nombre de produits]. Objectif intermédiaire : [X %] d’ici [année]. ' + _tail('fr'),
         'future_buildings': '"Nous visons à construire [X %] de nos nouveaux [magasins / bâtiments] selon [norme et niveau cités, par ex. BREEAM Very Good ou plus] d’ici [année], contre [X %] en [dernière année], évalués par [évaluateur indépendant cité]. Cela concerne [uniquement les constructions neuves / aussi les rénovations]. Objectif intermédiaire : [X %] d’ici [année]. ' + _tail('fr'),
         'future_water': '"Nous visons à réduire notre consommation d’eau de [X %] d’ici [année], par rapport à [année de référence], sur [quels sites, ou toute l’entreprise], mesurée en [m³ par unité produite / total en m³]. Objectif intermédiaire : [X %] d’ici [année]. ' + _tail('fr'),
@@ -119,20 +119,20 @@ EXAMPLES = {
 NOTES = {
     'en': {
         'assortment': "A claim about the share of a type of product in your range is only credible with the share, the way it is counted, the year and the range it covers (UCPD Articles 6 and 7). Do not let the share suggest that the whole range is more sustainable (EmpCo Annex I point 4b). Use it only with the sales or range data on file.",
-        'foodwaste': "A food-waste claim needs the amount, the unit, the base year and the sites it covers; 'zero waste' is an absolute claim (EmpCo Annex I points 4a and 4b). Use it only with the waste records and the receipts of the food banks or other recipients on file.",
-        'charging': "A claim about charging points needs the number, the sites, who may use them and where the electricity comes from (EmpCo Annex I point 4a; UCPD Article 6). Use it only with the installation list and the electricity data on file.",
+        'foodwaste': "A food-waste claim is easiest to check with the amount, the unit, the base year and the sites it covers; without them it can mislead (UCPD Articles 6 and 7). Avoid 'zero waste' unless it is literally true. Use it only with the waste records and the receipts of the food banks or other recipients on file.",
+        'charging': "A factual statement about installed charging points is not by itself a generic environmental claim. If you present it as a green benefit, state the number, the sites, who may use them and where the electricity comes from (UCPD Articles 6 and 7). Use it only with the installation list and the electricity data on file.",
         'superlative': "'First', 'only' or 'leading' compares you with others: it must be true for a stated market and date, and the basis must be public and still current (UCPD Articles 6 and 7). Do not use it for a legal requirement or a feature that others also have. Use it only if you hold the comparison on file.",
     },
     'nl': {
         'assortment': "Een uitspraak over het aandeel van een soort product in uw assortiment is alleen geloofwaardig met het percentage, de manier van tellen, het jaar en het assortiment dat het dekt (UCPD artikelen 6 en 7). Laat het aandeel niet doen geloven dat het hele assortiment duurzamer is (EmpCo Annex I punt 4b). Gebruik het alleen met de verkoop- of assortimentsgegevens in uw dossier.",
-        'foodwaste': "Een uitspraak over voedselverspilling heeft de hoeveelheid, de eenheid, het basisjaar en de vestigingen nodig; 'nul verspilling' is een absolute claim (EmpCo Annex I punten 4a en 4b). Gebruik het alleen met de afvalregistraties en de ontvangstbewijzen van voedselbanken of andere ontvangers in uw dossier.",
-        'charging': "Een uitspraak over laadpunten heeft het aantal, de vestigingen, wie ze mag gebruiken en de herkomst van de elektriciteit nodig (EmpCo Annex I punt 4a; UCPD artikel 6). Gebruik het alleen met de installatielijst en de elektriciteitsgegevens in uw dossier.",
+        'foodwaste': "Een uitspraak over voedselverspilling is het best controleerbaar met de hoeveelheid, de eenheid, het basisjaar en de vestigingen; zonder die gegevens kan ze misleiden (UCPD artikelen 6 en 7). Vermijd 'nul verspilling' tenzij het letterlijk klopt. Gebruik het alleen met de afvalregistraties en de ontvangstbewijzen van voedselbanken of andere ontvangers in uw dossier.",
+        'charging': "Een feitelijke mededeling over geplaatste laadpunten is op zich geen generieke milieuclaim. Stelt u ze voor als een milieuvoordeel, vermeld dan het aantal, de vestigingen, wie ze mag gebruiken en de herkomst van de elektriciteit (UCPD artikelen 6 en 7). Gebruik het alleen met de installatielijst en de elektriciteitsgegevens in uw dossier.",
         'superlative': "'Eerste', 'enige' of 'toonaangevend' vergelijkt u met anderen: het moet waar zijn voor een genoemde markt en datum, en de basis moet openbaar en actueel zijn (UCPD artikelen 6 en 7). Gebruik het niet voor een wettelijke verplichting of een kenmerk dat anderen ook hebben. Gebruik het alleen als u de vergelijking in uw dossier hebt.",
     },
     'fr': {
         'assortment': "Une affirmation sur la part d’un type de produit dans votre gamme n’est crédible qu’avec la part, la manière de compter, l’année et la gamme concernée (UCPD articles 6 et 7). Ne laissez pas cette part suggérer que toute la gamme est plus durable (EmpCo annexe I, point 4b). Ne l’utilisez qu’avec les données de ventes ou de gamme à portée de main.",
-        'foodwaste': "Une affirmation sur le gaspillage alimentaire exige la quantité, l’unité, l’année de référence et les sites concernés ; « zéro gaspillage » est une allégation absolue (EmpCo annexe I, points 4a et 4b). Ne l’utilisez qu’avec les relevés de déchets et les reçus des banques alimentaires ou autres bénéficiaires à portée de main.",
-        'charging': "Une affirmation sur des bornes de recharge exige le nombre, les sites, qui peut les utiliser et l’origine de l’électricité (EmpCo annexe I, point 4a ; UCPD article 6). Ne l’utilisez qu’avec la liste des installations et les données d’électricité à portée de main.",
+        'foodwaste': "Une affirmation sur le gaspillage alimentaire se vérifie le mieux avec la quantité, l’unité, l’année de référence et les sites concernés ; sans ces données elle peut induire en erreur (UCPD articles 6 et 7). Évitez « zéro gaspillage » sauf si c’est littéralement vrai. Ne l’utilisez qu’avec les relevés de déchets et les reçus des banques alimentaires ou autres bénéficiaires à portée de main.",
+        'charging': "Une information factuelle sur des bornes installées n’est pas en soi une allégation environnementale générique. Si vous la présentez comme un avantage écologique, indiquez le nombre, les sites, qui peut les utiliser et l’origine de l’électricité (UCPD articles 6 et 7). Ne l’utilisez qu’avec la liste des installations et les données d’électricité à portée de main.",
         'superlative': "« Premier », « seul » ou « leader » vous compare aux autres : cela doit être vrai pour un marché et une date précisés, et la base doit être publique et à jour (UCPD articles 6 et 7). Ne l’utilisez pas pour une obligation légale ou une caractéristique que d’autres ont aussi. Ne l’utilisez que si vous avez la comparaison à portée de main.",
     },
 }
@@ -167,9 +167,9 @@ EXAMPLES['fr'].update({
     'energysaving': '"En 2025, {site} a consommé 4,1 GWh d’énergie, soit 12 % de moins qu’en 2022, mesuré avec les relevés de compteurs. Cela concerne l’électricité et le chauffage. Les mesures derrière ce résultat : éclairage LED et récupération de chaleur. Détails : {dom}/consommation-energie."',
     'future_energysaving': '"Nous visons à réduire de 25 % la consommation d’énergie de {site} d’ici 2030, par rapport à 2022, mesurée en kWh par m². Objectif intermédiaire : 12 % d’ici 2027. ' + _tail('fr', True),
 })
-NOTES['en']['energysaving'] = "'Energy-saving' is a generic claim unless it gives the amount, the unit, the base year and the sites (EmpCo Annex I point 4a). Use it only with the meter data or energy invoices on file."
-NOTES['nl']['energysaving'] = "'Energiebesparend' is een generieke claim zonder de hoeveelheid, de eenheid, het basisjaar en de vestigingen (EmpCo Annex I punt 4a). Gebruik het alleen met de meterstanden of energiefacturen in uw dossier."
-NOTES['fr']['energysaving'] = "« Économe en énergie » est une allégation générique sans la quantité, l’unité, l’année de référence et les sites (EmpCo annexe I, point 4a). Ne l’utilisez qu’avec les relevés de compteurs ou les factures d’énergie à portée de main."
+NOTES['en']['energysaving'] = "'Energy-saving' on its own is generic wording (EmpCo Annex I point 4a) unless it is specified on the same medium. The amount, the unit, the base year and the sites are a good way to specify it. Use it only with the meter data or energy invoices on file."
+NOTES['nl']['energysaving'] = "'Energiebesparend' alleen is generieke taal (EmpCo Annex I punt 4a) tenzij ze op hetzelfde medium wordt gespecificeerd. De hoeveelheid, de eenheid, het basisjaar en de vestigingen zijn daarvoor een goede manier. Gebruik het alleen met de meterstanden of energiefacturen in uw dossier."
+NOTES['fr']['energysaving'] = "« Économe en énergie » seul est une formule générique (EmpCo annexe I, point 4a) sauf si elle est précisée sur le même support. La quantité, l’unité, l’année de référence et les sites permettent de la préciser. Ne l’utilisez qu’avec les relevés de compteurs ou les factures d’énergie à portée de main."
 NOTE_ALIASES['future_energysaving'] = 'future'
 
 

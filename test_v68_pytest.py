@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_11_access_code_charlotte'
+    assert app.APP_VERSION == 'hostable_v101_12_review_fixes'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -11941,12 +11941,12 @@ def test_v1019_press_release_with_a_dateline_is_recognised_as_old():
     assert app._v93_extract_report_year(url, page, 'html') == 2021
     assert app._v93_document_predates_screening_cutoff(url, page) is False or app._v93_extract_report_year(url, page, 'html') < app.DOCUMENT_SCREENING_CUTOFF_YEAR
     for line, year in (('26 mai 2021', 2021), ('May 26, 2021', 2021), ('26.05.2021', 2021), ('12 maart 2022', 2022)):
-        assert app._v1019_dateline_year('Titel\n' + line + '\nTekst') == year, line
+        assert app._v1019_dateline_year('Persbericht\n' + line + '\nTekst') == year, line
     # a date inside running text, or far down the page, is not the date of the page
     assert app._v1019_dateline_year('Tekst\nWe groeiden op 26/5/21 met 12%.\nMeer tekst') is None
     assert app._v1019_dateline_year('x\n' * 900 + '26/5/21\n') is None
     # a current dateline keeps the page
-    assert app._v1019_dateline_year('Titel\n' + '3 november 2026' + '\nTekst') == 2026
+    assert app._v1019_dateline_year('Persbericht\n' + '3 november 2026' + '\nTekst') == 2026
 
 
 def test_v1019_external_source_title_is_never_only_a_platform_name():
@@ -11972,3 +11972,97 @@ def test_v10110_credit_line_links_durably_and_novarisq_in_every_pdf_and_the_web_
         assert 'https://www.durably.eu' in uris and 'https://novarisq.com' in uris, uris
     html = open('frontend.html', encoding='utf-8').read()
     assert '<a href="https://www.durably.eu"' in html and '<a href="https://novarisq.com"' in html
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# v101.12: external review of v101.11
+# ---------------------------------------------------------------------------------------------------------------------------
+def test_v10112_a_date_that_is_no_dateline_does_not_make_a_page_old():
+    page = "Our company\nPrevious meeting\n26/5/21\nToday we sell only climate-neutral products."
+    assert app._v93_extract_report_year('https://x.be/about', page, 'html') is None
+    assert app._v93_extract_report_year('https://x.be/news/item', page, 'html') is None          # the line above gives the date another meaning
+    assert app._v93_extract_report_year('https://x.be/news/item', "Titel\n26/5/21\nTekst", 'html') == 2021
+    assert app._v93_extract_report_year('https://x.be/personal-care', "Titel\n26/5/21\nTekst", 'html') is None
+    assert app._v93_extract_report_year('https://x.be/nieuws', "Titel\n26/5/21\nTekst\n3 november 2026\nTekst", 'html') == 2026
+
+
+@pytest.mark.parametrize('typ, text, expected', [
+    ('Human-rights or labour-rights claim', 'We monitor human rights and pay a living wage to our workers.', ''),
+    ('Human-rights or labour-rights claim', 'We assess our suppliers and our workers earn a living wage.', ''),
+    ('Human-rights or labour-rights claim', 'We identify human rights risks and set up processes to respect them.', 'verify'),
+    ('Climate neutrality claim', 'Carbon Neutral Delivery Worldwide', ''),
+    ('Human-rights or labour-rights claim', 'Child Labour Free Chocolate', ''),
+])
+def test_v10112_a_result_or_a_promise_stays_in_the_score(typ, text, expected):
+    assert app._v1015_reason_to_leave({'type': typ, 'claim': text, 'matched_phrase': ''}, {'country': 'be'})[0] == expected
+
+
+def test_v10112_two_sites_are_no_translation_of_each_other():
+    typ = 'Absolute or purity environmental wording'
+    brussels = {'text': 'Our factory in Brussels runs on 100% renewable energy.', 'type': typ}
+    assert not app._v1015_translation_pair(brussels, {'text': 'Onze fabriek in Gent draait op 100% hernieuwbare energie.', 'type': typ})
+    assert app._v1015_translation_pair(brussels, {'text': 'Onze fabriek in Brussel draait op 100% hernieuwbare energie.', 'type': typ})
+
+
+def test_v10112_a_mixed_group_says_so_and_a_banned_passage_leads():
+    import io as _io
+    import pypdf
+    import report_pdf as rp
+    base = {'claim_type': 'Generic environmental claim', 'risk_level': 'High', 'source_url': 'https://x.be/a'}
+    rows = [dict(base, claim_text='Our building is among the greenest 3% in Belgium.', claim_score=74, legal_basis_category='problematic'),
+            dict(base, claim_text='We make our buildings climate friendly.', claim_score=68, legal_basis_category='prohibited')]
+    cluster = rp.cluster_claims({'claim_inventory': rows})[0]
+    assert cluster['representative']['legal_basis_category'] == 'prohibited'
+    assert rp.mixed_legal_note(cluster).startswith('Mixed group: 1 of 2 passages')
+    text = ' '.join(p.extract_text() for p in pypdf.PdfReader(_io.BytesIO(rp.build_company_report_pdf({'company': {'name': 'X'}, 'claim_inventory': rows}))).pages)
+    assert 'Mixed group: 1 of 2' in ' '.join(text.split())
+
+
+def test_v10112_the_explanation_follows_the_legal_rating():
+    f = app.enrich_green_finding({'type': 'Generic environmental claim', 'risk': 'High', 'claim_score': 74,
+                                  'claim': 'Our eco-friendly bag is made from 100% recycled material, certified by an independent third party.',
+                                  'issue': 'EmpCo risk: a generic environmental claim is prohibited under UCPD Annex I point 4a.'}, 'eco-friendly')
+    if f['legal_basis_category'] != 'prohibited':
+        assert 'is prohibited' not in f['issue']
+
+
+@pytest.mark.parametrize('text, trigger, key', [
+    ('Ontdek hoe wij onze gebouwen klimaatvriendelijk maken.', 'klimaatvriendelijk', 'buildings'),
+    ('D\u00e9couvrez comment nous rendons nos b\u00e2timents respectueux du climat.', 'respectueux du climat', 'buildings'),
+    ('Daarnaast zetten we in op duurzaam bouwen en duurzaam transport om onze uitstoot verder te verminderen.', 'duurzaam bouwen', 'default'),
+    ('Our buildings run on 100% renewable electricity.', '100% renewable', 'energy'),
+])
+def test_v10112_the_rewrite_keeps_the_subject(text, trigger, key):
+    assert app.green_rewrite_key('Generic environmental claim', text, trigger) == key
+
+
+def test_v10112_a_dutch_goal_gets_a_dutch_rewrite():
+    assert app._rewrite_lang('We streven ernaar tegen 2030 uitsluitend ontbossingsvrije cacao in te kopen.') == 'nl'
+
+
+def test_v10112_no_new_promise_outside_the_brackets():
+    import re
+    import rewrite_examples as rx
+    for text in (rx.template('human', 'nl'), rx.template('human', 'fr'), app.social_ready_to_use_rewrite('Human-rights or labour-rights claim', 'We respect human rights.')):
+        outside = re.sub(r'\[[^\]]*\]', ' ', text)
+        assert not re.search(r'put things right|recht te zetten|r\u00e9parer', outside), text
+
+
+def test_v10112_an_email_needs_the_access_code_and_a_report_is_not_sent_endlessly():
+    source = open('app.py', encoding='utf-8').read()
+    route = source[source.index("if self.path=='/api/report/email':"):]
+    route = route[:route.index('send_report_pdf_email(')]
+    assert '_access_gate(client,data)' in route and "'report_one'" in route and "'report_to'" in route
+    assert 'access_code:getAccessCode(),detail:' in open('frontend.html', encoding='utf-8').read()
+
+
+def test_v10112_an_ai_request_that_gets_no_place_is_not_sent_or_billed(monkeypatch):
+    import ai_layer
+    class Full:
+        def acquire(self, timeout=None): return False
+        def release(self): raise AssertionError('nothing was acquired')
+    settled = []
+    monkeypatch.setattr(ai_layer, '_REQUEST_SLOTS', Full())
+    monkeypatch.setattr(ai_layer.SPEND, 'settle', lambda held, spent: settled.append((held, spent)))
+    monkeypatch.setattr(ai_layer, '_read_batch', lambda *a: pytest.fail('sent'))
+    assert ai_layer._read_in_slot(0, None, 'm', 'c', [], 1.5)[3] == 'the AI reader was busy' and settled == [(1.5, 0.0)]

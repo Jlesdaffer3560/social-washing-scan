@@ -310,6 +310,21 @@ def describe_company(host, title, description, text, sectors, client=None):
         SPEND.settle(hold, spent)
 
 
+# v101.12: a request that outlives the time limit of its scan keeps its place until it really ends, so a next scan cannot pile
+# more requests on top of it.
+_REQUEST_SLOTS = threading.BoundedSemaphore(MAX_WORKERS * 2)
+
+
+def _read_in_slot(deadline, client, chosen_model, company, batch, reserved):
+    if not _REQUEST_SLOTS.acquire(timeout=max(0.05, deadline - time.time())):
+        SPEND.settle(reserved, 0.0)             # never sent: nothing is billed
+        return [], 0, 0, 'the AI reader was busy'
+    try:
+        return _read_batch(client, chosen_model, company, batch, reserved)
+    finally:
+        _REQUEST_SLOTS.release()
+
+
 class Job:
     """The requests run in the background while the scan continues; result() waits for them, up to the time limit."""
 
@@ -339,7 +354,7 @@ class Job:
             return
         self.pool = ThreadPoolExecutor(max_workers=MAX_WORKERS)
         for batch, hold in zip(batches, holds):
-            future = self.pool.submit(_read_batch, client, self.model, company, batch, hold)
+            future = self.pool.submit(_read_in_slot, self.deadline, client, self.model, company, batch, hold)
             future.add_done_callback(lambda done, hold=hold: done.cancelled() and SPEND.settle(hold, 0.0))
             self.futures.append(future)
 

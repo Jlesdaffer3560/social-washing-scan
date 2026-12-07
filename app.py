@@ -103,8 +103,8 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_11_access_code_charlotte"
-APP_RELEASE_LABEL="v101.11"
+APP_VERSION="hostable_v101_12_review_fixes"
+APP_RELEASE_LABEL="v101.12"
 APP_RELEASE_DATE="2026-12-05"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
@@ -1720,7 +1720,7 @@ def _v93_extract_report_year(url,text,kind=None):
                 window=low[max(0,m.start()-radius):m.end()+radius]
                 if _REPORT_YEAR_KEYWORD_RE.search(window):
                     return year
-    return _v96_extract_update_year(text) or (_v1019_dateline_year(text) if is_page or kind=='pdf' else None)
+    return _v96_extract_update_year(text) or (_v1019_dateline_year(text,url) if is_page or kind=='pdf' else None)
 
 # v96.21: a policy that states "Last updated May 2020" has no report keyword next to its year, so the check above never saw it
 # (the Schwarz Group human-rights policy on the Lidl scan). A year directly after an update/publication phrase counts as the
@@ -1751,13 +1751,26 @@ _V1019_DATELINE_RES=(
     re.compile(r"^"+_MONTHS_RE+r"\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20[12]\d)$",re.I),
 )
 
-def _v1019_dateline_year(text):
-    """Year of a date that stands alone on a short line in the first 1,500 characters of a page (the date of a press release or
-    news item), else None. A date in running text is not a dateline."""
+# v101.12: a date alone on a line can be anything (a meeting, a deadline). It dates the page only when the address or the opening of
+# the page shows that it is a press release or news item, and the line above does not give the date another meaning.
+_V1020_PRESS_URL_RE=re.compile(r"(?:^|[/\-_.])(?:press|presse|pers|persberichte?n?|persmededelingen|news|nieuws|actualites?|communiques?|newsroom|blog)(?=$|[/\-_.?#])|press-?releases?|prezly",re.I)
+_V1020_PRESS_TEXT_RE=re.compile(r"press release|persbericht|persmededeling|communiqu[\u00e9e] de presse|newsroom|galeries? m[\u00e9e]dias|media gallery|mediagalerij",re.I)
+_V1020_OTHER_DATE_RE=re.compile(r"meeting|deadline|event|since|until|valid|\bnext\b|previous|vergadering|bijeenkomst|evenement|uiterlijk|geldig|volgende|vorige|"
+                                r"r[\u00e9e]union|[\u00e9e]v[\u00e9e]nement|date limite|jusqu|prochaine|pr[\u00e9e]c[\u00e9e]dente",re.I)
+
+def _v1019_dateline_year(text,url=''):
+    """Year of the date line of a press release or news item (a date that stands alone on a short line in the first 1,500 characters),
+    else None. A date in running text, or on a page that is not shown to be a news item, is not a dateline."""
     head=(text or '')[:1500]
+    if not (_V1020_PRESS_URL_RE.search(str(url or '')) or _V1020_PRESS_TEXT_RE.search(head)):
+        return None
+    years=[]; above=''
     for line in head.split('\n'):
         line=line.strip().strip('\u200b').strip()
-        if not line or len(line)>32 or not re.search(r'\d',line):
+        if not line:
+            continue
+        label,above=above,line
+        if len(line)>32 or not re.search(r'\d',line) or (len(label)<=40 and _V1020_OTHER_DATE_RE.search(label)):
             continue
         for rx in _V1019_DATELINE_RES:
             m=rx.match(line)
@@ -1766,8 +1779,8 @@ def _v1019_dateline_year(text):
             raw=m.group(m.lastindex)
             year=int(raw) if len(raw)==4 else 2000+int(raw)
             if 2015<=year<=2035:
-                return year
-    return None
+                years.append(year)
+    return max(years) if years else None          # a news overview shows several: the newest says how current the page is
 
 def _v93_document_predates_screening_cutoff(url,text):
     """True only when _v93_extract_report_year() finds an explicit, confident report year
@@ -4727,7 +4740,8 @@ _REWRITE_FR_WORDS=frozenset("""nous notre nos énergie durables produits entrepr
 _REWRITE_NL_MORE=frozenset("""werken enkel alleen ethische ethisch elk elke dan groener duurzamer concurrerend concurrenten merk vestiging vestigingen mogen zich
     vrij organiseren vakbond vakbonden werknemers eerlijk eerlijke loon lonen kinderarbeid dwangarbeid veiligheid gezondheid iedereen niemand
     nooit altijd goed beter beste hun hebben kunnen moeten tot als maar of zo meer minder alle geen over onder tussen na zonder gedragscode
-    keurmerk zegel verpakt verpakkingen gemaakt garandeert zorgvuldig gekozen deze""".split())
+    keurmerk zegel verpakt verpakkingen gemaakt garandeert zorgvuldig gekozen deze
+    streven ernaar tegen uitsluitend inkopen kopen volledig gebruiken verminderen vanaf ontbossingsvrije""".split())
 _REWRITE_FR_MORE=frozenset("""travaillons qu avec partenaires éthiques éthique garantit garantie produit chaque toute tous toutes chacun personne
     jamais toujours sécurité santé salaire salaires équitable équitables syndicat syndicats enfants travail forcé qui ont être avoir faire
     leur leurs mais où aucun aucune sceau emballage fabriqués soin choisis""".split())
@@ -4826,6 +4840,9 @@ _V1018_SUPPLIER_ENV_RE=re.compile(r"emission|uitstoot|[eé]missions|scope ?3|car
 _V1018_SUPERLATIVE_RE=re.compile(r"\b(?:first|only|leading|leader|sole|premi[eè]re?s?|seul(?:e|s)?|unique|eerste|enige|toonaangevend\w*|marktleider|pionni\w+|pionier\w*|pioneer\w*|one of the few|l'un des rares|een van de weinige|[eé]n van de weinige)\b",re.I)
 _V1018_COMPARISON_RE=re.compile(r"\b(?:less|more|fewer|lower|higher|than|moins|plus|davantage|minder|meer|lager|hoger|dan|versus|compared|vergeleken|par rapport)\b",re.I)
 
+_V1020_BUILDING_RE=re.compile(r"\bgebouwen\b|\bb\u00e2timents?\b|\bimmeubles?\b|\bbuildings\b|\b(?:our|new|this) building\b|duurzaam bouwen|construction durable|sustainable construction",re.I)
+_V1020_TRANSPORT_RE=re.compile(r"transport|logisti|\bfleet\b|wagenpark|vervoer|\bflotte\b",re.I)
+
 def _green_pick(claim_type, claim_text='', trigger='', lang=None):
     """(template, key) for a green claim. Future claims keep a FUTURE template (goal, interim target, plan, independent
     verifier) whatever they are about; the topic only chooses the goal. Broad claims about a product or the company
@@ -4861,6 +4878,11 @@ def _green_pick(claim_type, claim_text='', trigger='', lang=None):
                 for sing,plur in _PLURAL_VERB_FORMS.get(lang,()):
                     tpl=tpl.replace(sing,plur)
             return (tpl.replace('{S}',phrase),'generic')
+    if picked[1] in ('emissions','climate','transport','generic','default') and _V1020_BUILDING_RE.search(str(claim_text or '')):
+        if _V1020_TRANSPORT_RE.search(str(claim_text or '')):
+            picked=(_GREEN_REWRITE_DEFAULT[0],_GREEN_REWRITE_DEFAULT[1])      # two subjects in one claim: wording that drops neither
+        elif picked[1]!='generic':
+            picked=next((e[2],e[3]) for e in _GREEN_TOPICS if e[0]=='buildings')
     return _localize_rewrite(picked,lang)
 
 def green_rewrite_key(claim_type, claim_text='', trigger=''):
@@ -5006,6 +5028,9 @@ def enrich_green_finding(f, trigger=''):
     # fixed list and remains a case-by-case UCPD assessment instead.
     if f['blacklisted_practice_indicator'] and ('climate' in t_low or 'offset' in t_low) and _is_scoped_corporate_claim(analysis_text):
         f['blacklisted_practice_indicator']=False
+        f['issue']=('A climate claim about the company or its operations, not about a product: not the banned claim of Annex I point 4c. It is judged '
+                    'case by case (UCPD Articles 6 and 7): state the scopes covered, the reductions achieved and the role of offsetting.')
+        f['why_flagged']=f['issue']
     # v101.0: nor is a company's goal for the future, with or without offsetting. Point 4c is about products; the Commission's FAQ on
     # Directive 2024/825 (questions 6 and 10) places company-level future goals under the case-by-case test of Article 6(2)(d).
     if f['blacklisted_practice_indicator'] and ('climate' in t_low or 'offset' in t_low) and _v101_company_future_goal(analysis_text):
@@ -5026,6 +5051,11 @@ def enrich_green_finding(f, trigger=''):
     if f.get('risk')=='High' and 'certification scheme is present' in f['regulatory_signal'].lower():
         f['risk']='Medium'
     f.update(classify_legal_basis(f))
+    # v101.12: whatever route took the Annex I rating away, the explanation may not still say that the passage is banned
+    if not f.get('blacklisted_practice_indicator') and re.search(r"\b(?:is|are) prohibited under",str(f.get('issue') or '')):
+        f['issue']=('Environmental wording that is not rated as a banned practice here, for example because something in the passage or next to it '
+                    'specifies it. Check that this is clear, prominent and covers the whole claim; it can still mislead (UCPD Articles 6 and 7).')
+        f['why_flagged']=f['issue']
     f['evidence_questions']=green_claim_evidence_questions(f.get('type',''))
     _rw_trigger=str(f.get('matched_phrase') or trigger or '')
     f['ready_to_use_rewrite']=green_ready_to_use_rewrite(f.get('type',''),analysis_text,_rw_trigger)
@@ -7367,16 +7397,24 @@ def _v1017_done_in_the_past(text):
     years=[int(y) for y in _V1017_PAST_YEAR_RE.findall(_normalize_apostrophes(str(text or '')))]
     return bool(years) and max(years)<datetime.date.today().year and not _V1017_FUTURE_RE.search(_normalize_apostrophes(str(text or '')))
 
+# v101.12: "We monitor human rights and pay a living wage" states a result next to the process: it stays in the score.
+_V1020_OUTCOME_RE=re.compile(
+    r"(?:\b(?:we|wij|nous|they)|[,;]|\band|\ben|\bet)\s+(?:(?:also|always|ook|aussi)\s+)?(?:pays?|respects?(?!\s+(?:for|of)\b)|guarantees?|provides?|offers?|"
+    r"prohibits?|bans?|eliminates?|comply|complies|betalen|betaalt|respecteren|garanderen|bieden|verbieden|payons|respectons|garantissons|offrons|interdisons)\b"
+    r"|\b(?:earns?|receives?|are paid|verdienen|krijgen|per[\u00e7c]oivent|gagnent)\b[^.;]{0,40}\b(?:wages?|loon|lonen|salaires?)\b",re.I)
+
 def _v1017_process_description(text):
-    """Says what we do, step by step, and promises no result: no figure, no absolute word."""
+    """Says what we do, step by step, and promises no result: no figure, no absolute word, no statement of what workers get."""
     plain=_normalize_apostrophes(str(text or ''))
-    return bool(_V1017_PROCESS_VERB_RE.search(plain)) and not _V1017_ASSURANCE_RE.search(plain)
+    return bool(_V1017_PROCESS_VERB_RE.search(plain)) and not _V1017_ASSURANCE_RE.search(plain) and not _V1020_OUTCOME_RE.search(plain)
 
 _V1017_SMALL_WORDS=frozenset("a an and or of the in on for to with by at from our your their its as et de du des la le les en pour sur van het een voor met in op bij aan naar".split())
 
 def _v1017_heading_like(text):
     """A short run of capitalised words with no verb and no figure: the title of a section, not a sentence."""
     words=[w for w in re.split(r"\s+",str(text or '').strip().rstrip('.:')) if w]
+    if re.search(r"\b(?:free|zero|neutral|guaranteed|certified|vrij|neutraal|sans|neutre|garanti\w*)\b",str(text or ''),re.I):
+        return False                          # "Child Labour Free Chocolate" is a promise, however it is written
     if not 3<=len(words)<=12 or re.search(r"\d",text) or _V1015_FRAGMENT_VERB_RE.search(text) or _V1015_CLAIM_VERB_RE.search(text):
         return False
     content=[w for w in words if w.lower().strip(',;:') not in _V1017_SMALL_WORDS]
@@ -7458,7 +7496,8 @@ def _v1015_reason_to_leave(item, pref, to_verify_item=False):
     if re.search(r"human|labour|labor|mensen|arbeids",typ,re.I) and re.search(r"right|recht",typ,re.I) and _v1017_process_description(text):
         return 'verify','This describes how the company works (a process), not a result that is promised. Check what the process is based on and whether its results are published.'
     # a heading in capitals ("Living Wages and Incomes In Our Supply Chains.") is a title, not a statement: checked, not scored
-    if _v1017_heading_like(text):
+    # v101.12: only for social wording. "Carbon Neutral Delivery Worldwide" is a promise to consumers, not a section title.
+    if re.search(r"human|labou?r|social|supply[- ]chain|supplier|wage|divers|inclusi|health|safety|forced|fair|communit",typ,re.I) and _v1017_heading_like(text):
         return 'verify','This looks like a heading. Check whether it is shown to consumers as a statement about the company, and what it is based on.'
     # a past target year: the goal is not a future goal any more
     low_year,high_year=_v1015_year_bounds(text)
@@ -7557,12 +7596,31 @@ def _v1015_figures(text):
         out.add((value,unit,limit,subject))
     return out
 
+_V1020_PLACE_ALIASES={'brussel':'brussels','bruxelles':'brussels','gent':'ghent','gand':'ghent','antwerpen':'antwerp','anvers':'antwerp','luik':'liege',
+    'brugge':'bruges','leuven':'louvain','mechelen':'malines','namen':'namur','bergen':'mons','belgie':'belgium','belgique':'belgium','nederland':'netherlands',
+    'frankrijk':'france','duitsland':'germany','allemagne':'germany','luxemburg':'luxembourg','europa':'europe','vlaanderen':'flanders','flandre':'flanders',
+    'wallonie':'wallonia','parijs':'paris','londen':'london','londres':'london','spanje':'spain','espagne':'spain','italie':'italy','polen':'poland',
+    'pologne':'poland','afrika':'africa','afrique':'africa','azie':'asia','asie':'asia'}
+_V1020_PLACES=frozenset(_V1020_PLACE_ALIASES)|frozenset(_V1020_PLACE_ALIASES.values())|{'charleroi','hasselt','kortrijk','oostende','genk','aalst','amsterdam','rotterdam','lille'}
+_V1020_SITE_RE=re.compile(r"\b(?:in|at|te|bij|\u00e0|en|au|aux)\s+([A-Z\u00c0-\u00dd][\w'\-]{2,})")
+
+def _v1020_places(text):
+    """Named places and sites of a passage, the same in every language: a known place anywhere, and any capitalised name after "in / at / te / \u00e0"."""
+    def fold(word):
+        word=unicodedata.normalize('NFKD',word.lower()).encode('ascii','ignore').decode()
+        return _V1020_PLACE_ALIASES.get(word,word)
+    raw=_normalize_apostrophes(str(text or ''))
+    found={fold(w) for w in re.findall(r"[^\W\d_]{3,}",raw) if fold(w) in _V1020_PLACES}
+    return found|{fold(w) for w in _V1020_SITE_RE.findall(raw)}
+
 def _v1015_translation_pair(a, b):
     """The same passage in two languages: the same kind of claim, the same figures and the same subjects."""
     la=_rewrite_lang(a['text']); lb=_rewrite_lang(b['text'])
     if la==lb or a['type']!=b['type']:
         return False
     if not (0.55<=len(a['text'])/max(1,len(b['text']))<=1.8):
+        return False
+    if _v1020_places(a['text'])!=_v1020_places(b['text']):      # the factory in Brussels is not the factory in Gent
         return False
     ta,na=_v1015_topics(a['text']); tb,nb=_v1015_topics(b['text'])
     if na!=nb or ta!=tb:                  # the same figures AND the same subjects ("our stores" is not "our suppliers")
@@ -7657,7 +7715,8 @@ def _v1015_clean(green_fs, social_fs, to_verify, pref):
                 continue
             if verdict=='verify':
                 verify.append({'status':'To verify','dimension':f.get('dimension') or ('social' if 'ocial' in str(f.get('type','')) else 'green'),'type':f.get('type',''),
-                               'category':'clear_claim','claim':str(f.get('claim') or f.get('full_claim_text') or ''),'annex_i':False,'substantiation_note':why,
+                               'category':'clear_claim','claim':str(f.get('claim') or f.get('full_claim_text') or ''),
+                               'annex_i':bool(f.get('blacklisted_practice_indicator')),'substantiation_note':why,
                                'source_url':f.get('source_url',''),'source_label':f.get('source_label') or 'Reviewed material'})
                 continue
             kept.append(f)
@@ -11360,11 +11419,16 @@ class Handler(BaseHTTPRequestHandler):
                 if err is not None: return err
                 return self._respond_pdf(payload,data.get('detail'))
             if self.path=='/api/report/email':
+                _gate=_access_gate(client,data)                  # v101.12: a report token alone no longer lets anyone send mail
+                if _gate is not None: return self._json(_gate[0],_gate[1])
                 if not _rate_limit_allowed(client,'report',RATE_LIMIT_REPORTS): return self._json({'error':'Report email rate limit reached. Try again later.'},429)
                 email=(data.get('email') or '').strip()
                 if not is_valid_email(email): return self._json({'error':'Please enter a valid email address.'},400)
                 payload,err=self._resolve_report_payload(data)
                 if err is not None: return err
+                _report_id=hashlib.sha256(str(data.get('report_token') or data.get('_report_token') or payload.get('_report_signature') or '').encode('utf-8')).hexdigest()
+                if not (_rate_limit_allowed(_report_id,'report_one',5) and _rate_limit_allowed(email.lower(),'report_to',5)):
+                    return self._json({'error':'This report or address has reached the limit for emails. Try again later, or download the PDF.'},429)
                 build_fn=_get_build_company_report_pdf()
                 if build_fn is None: return self._json({'error':'PDF report generation is unavailable: '+(_report_pdf_import_error or 'unknown import error')},500)
                 try: pdf_bytes=build_fn(_unsigned_report_payload(payload),detail=_report_detail(data.get('detail')))
@@ -13068,7 +13132,7 @@ _SOCIAL_REWRITES=[
      'supply'),
     (('human', 'labour', 'labor'),
      '"To respect human rights in [part of the business], we [describe how we find the biggest risks], offer a way '
-     'to report concerns at [link or contact] and commit to put things right where harm is found. We review this '
+     'to report concerns at [link or contact][only if this is your policy: , and commit to put things right where harm is found]. We review this '
      'every [how often]; last review: [date]."',
      'human'),
     (('safety', 'welfare', 'health'),

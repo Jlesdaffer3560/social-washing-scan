@@ -698,6 +698,8 @@ def wording_conditions(claim, max_chars=480):
 
 def rewrite_example_text(claim, max_chars=520):
     """The short FICTIONAL example (an invented company) that illustrates the fill-in template."""
+    if str(claim.get("rewrite_key") or "") in ("generic", "default") and not claim.get("rewrite_subject"):
+        return ""          # v101.12: wording that names no subject gets no example; one about another subject only confuses
     raw = clean_text(claim.get("rewrite_example") or "")
     return bounded_text(raw, max_chars) if raw else ""
 
@@ -739,8 +741,24 @@ def _shows_claim_word(occ):
     return claim_marks.has_claim_word(clean_text(occ.get("claim_text") or occ.get("claim") or ""))
 
 
+def _is_annex_i(occ):
+    return str(occ.get("legal_basis_category") or "").lower() == "prohibited"
+
+
 def _occurrence_severity_key(occ):
-    return (risk_rank(occ), float(occ.get("claim_score") or 0))
+    # v101.12: of equally rated passages the one that matches a banned practice leads the group
+    return (risk_rank(occ), int(_is_annex_i(occ)), float(occ.get("claim_score") or 0))
+
+
+def mixed_legal_note(cluster):
+    """"" unless the passages of a group have different legal ratings; then how many are which."""
+    occs = cluster.get("occurrences") or []
+    banned = sum(1 for x in occs if _is_annex_i(x))
+    if not banned or banned == len(occs):
+        return ""
+    rest = len(occs) - banned
+    return (f"Mixed group: {banned} of {len(occs)} passages match the wording of a banned practice (UCPD Annex I); "
+            f"{rest} {'is' if rest == 1 else 'are'} judged case by case.")
 
 
 def cluster_claims(data):
@@ -1759,7 +1777,9 @@ def claim_card(cluster, excerpt_chars=220, material=False, ref=None, show_exampl
             styles.append(("LINEABOVE", (0, index), (-1, index), .8, LINE))
 
     title = claim_title(claim) + occurrence_count_label(cluster)
-    heading = [Paragraph(ref_tag + t(title), RS["title"]), Paragraph(_legal_chip(claim), RS["small"])]
+    mixed = mixed_legal_note(cluster)
+    heading = [Paragraph(ref_tag + t(title), RS["title"]),
+               Paragraph(f'<font color="{_hex(RED)}"><b>{t(mixed)}</b></font>' if mixed else _legal_chip(claim), RS["small"])]
     add(_box([[heading, _RiskBadge(risk, color, width=23 * mm, height=8.4 * mm)]], [R_W - 24 - 25 * mm, 25 * mm], ("ALIGN", (1, 0), (1, 0), "RIGHT")),
         top=10, bottom=9)
     styles.append(("LINEABOVE", (0, 0), (-1, 0), 3.4, color))
@@ -1842,6 +1862,10 @@ def claim_card(cluster, excerpt_chars=220, material=False, ref=None, show_exampl
         proof_seen[ref] = needed
     add([Paragraph("PROOF YOU NEED BEFORE PUBLISHING", RS["label"]), Spacer(1, 2 * mm), proof], top=10, bottom=7, line=True)
     legal = _whole_sentences(legal_basis_explanation_text(claim, 5000), 700)
+    if legal and mixed:
+        by_case = [bounded_text(clean_text(claim_excerpt(x, 200)), 90) for x in cluster["occurrences"] if not _is_annex_i(x)][:2]
+        legal = ("This is the basis for the passage shown first. Judged case by case instead: "
+                 + "; ".join(f"“{x.rstrip('.')}”" for x in by_case) + ". " + legal)
     if legal:
         if legal_seen is None or legal not in legal_seen:                # the same text is printed once; the label above says which
             if legal_seen is not None and ref:
