@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_14_plain_methodology'
+    assert app.APP_VERSION == 'hostable_v101_15_plain_intro'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)

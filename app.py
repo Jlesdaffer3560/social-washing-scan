@@ -103,8 +103,8 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_14_plain_methodology"
-APP_RELEASE_LABEL="v101.14"
+APP_VERSION="hostable_v101_15_plain_intro"
+APP_RELEASE_LABEL="v101.15"
 APP_RELEASE_DATE="2026-12-05"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
