@@ -316,10 +316,13 @@ _REQUEST_SLOTS = threading.BoundedSemaphore(MAX_WORKERS * 2)
 
 
 def _read_in_slot(deadline, client, chosen_model, company, batch, reserved):
-    if not _REQUEST_SLOTS.acquire(timeout=max(0.05, deadline - time.time())):
+    if time.time() >= deadline or not _REQUEST_SLOTS.acquire(timeout=max(0.05, deadline - time.time())):
         SPEND.settle(reserved, 0.0)             # never sent: nothing is billed
         return [], 0, 0, 'the AI reader was busy'
     try:
+        if time.time() >= deadline:             # the wait for a place used up the time
+            SPEND.settle(reserved, 0.0)
+            return [], 0, 0, 'the time limit had passed'
         return _read_batch(client, chosen_model, company, batch, reserved)
     finally:
         _REQUEST_SLOTS.release()

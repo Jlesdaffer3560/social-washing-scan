@@ -103,8 +103,8 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_12_review_fixes"
-APP_RELEASE_LABEL="v101.12"
+APP_VERSION="hostable_v101_13_review_fixes_2"
+APP_RELEASE_LABEL="v101.13"
 APP_RELEASE_DATE="2026-12-05"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
@@ -4840,7 +4840,9 @@ _V1018_SUPPLIER_ENV_RE=re.compile(r"emission|uitstoot|[eé]missions|scope ?3|car
 _V1018_SUPERLATIVE_RE=re.compile(r"\b(?:first|only|leading|leader|sole|premi[eè]re?s?|seul(?:e|s)?|unique|eerste|enige|toonaangevend\w*|marktleider|pionni\w+|pionier\w*|pioneer\w*|one of the few|l'un des rares|een van de weinige|[eé]n van de weinige)\b",re.I)
 _V1018_COMPARISON_RE=re.compile(r"\b(?:less|more|fewer|lower|higher|than|moins|plus|davantage|minder|meer|lager|hoger|dan|versus|compared|vergeleken|par rapport)\b",re.I)
 
-_V1020_BUILDING_RE=re.compile(r"\bgebouwen\b|\bb\u00e2timents?\b|\bimmeubles?\b|\bbuildings\b|\b(?:our|new|this) building\b|duurzaam bouwen|construction durable|sustainable construction",re.I)
+# v101.13: the company's own building, not any mention of buildings ("our insulation makes buildings climate friendly" is about insulation)
+_V1020_BUILDING_RE=re.compile(r"\b(?:our|onze|ons|nos|notre)\s+(?:(?!insulation|product|material|paint|window)[\w\-]+\s+){0,2}(?:buildings?|gebouw(?:en)?|b\u00e2timents?|immeubles?)\b"
+                              r"|\b(?:this building|dit gebouw|ce b\u00e2timent)\b|duurzaam bouwen|construction durable|sustainable construction",re.I)
 _V1020_TRANSPORT_RE=re.compile(r"transport|logisti|\bfleet\b|wagenpark|vervoer|\bflotte\b",re.I)
 
 def _green_pick(claim_type, claim_text='', trigger='', lang=None):
@@ -5586,6 +5588,10 @@ def _safe_zip_entry_read(zf, name, max_bytes):
             chunks.append(chunk)
         return b''.join(chunks)
 
+class _DocxTooLarge(ValueError):
+    def __init__(self):
+        super().__init__('The main text of this DOCX file is too large to read completely. Split the document, or upload a PDF.')
+
 def extract_docx_text(data):
     # v73: a DOCX is a zip archive, and reading an entry with ZipFile.read() decompresses it
     # fully into memory with no size cap -- a small, deliberately crafted compressed entry can
@@ -5599,6 +5605,8 @@ def extract_docx_text(data):
             try:
                 info=z.getinfo(name)
                 if info.file_size>_DOCX_MAX_ENTRY_BYTES:
+                    if name=='word/document.xml':
+                        raise _DocxTooLarge()
                     continue
                 raw=_safe_zip_entry_read(z,name,_DOCX_MAX_ENTRY_BYTES)
                 total_bytes+=len(raw)
@@ -5609,8 +5617,9 @@ def extract_docx_text(data):
                 xml=re.sub(r'</w:p>', '\n', xml)
                 txt=re.sub(r'<[^>]+>', ' ', xml)
                 parts.append(re.sub(r'\s+', ' ', txt))
-            except Exception:
-                pass
+            except Exception as exc:
+                if name=='word/document.xml':        # v101.13: headers alone are not the document
+                    raise _DocxTooLarge() if isinstance(exc,(_DocxTooLarge,ValueError)) else ValueError('The main text of this DOCX file could not be read. Save it again, or upload a PDF.')
         return '\n'.join(parts).strip()
 
 def _strip_pdf_glyph_artifacts(txt):
@@ -7403,10 +7412,25 @@ _V1020_OUTCOME_RE=re.compile(
     r"prohibits?|bans?|eliminates?|comply|complies|betalen|betaalt|respecteren|garanderen|bieden|verbieden|payons|respectons|garantissons|offrons|interdisons)\b"
     r"|\b(?:earns?|receives?|are paid|verdienen|krijgen|per[\u00e7c]oivent|gagnent)\b[^.;]{0,40}\b(?:wages?|loon|lonen|salaires?)\b",re.I)
 
+# v101.13: "our workers receive a living wage" is a result with any subject and in any clause; "we check whether ..." is not.
+_V1021_WAGE_RE=re.compile(r"(?:living|fair|decent|minimum) (?:wages?|incomes?)|leefba(?:ar|re) (?:loon|lonen|inkomens?)|eerlijke? (?:loon|lonen)|"
+                          r"salaires? (?:d[\u00e9e]cents?|vital|vitaux|[\u00e9e]quitables?)|revenus? (?:vital|vitaux|d[\u00e9e]cents?)",re.I)
+_V1021_PAID_RE=re.compile(r"(?<!\bto )(?<!\bte )\b(?:pays?|paid|receives?|earns?|gets?|betaalt|betalen|ontvangt|ontvangen|krijgt|krijgen|verdient|verdienen|"
+                          r"verse|verses|versons|versent|paie|paient|payons|re[\u00e7c]oit|re[\u00e7c]oivent|touchent|per[\u00e7c]oivent|gagnent|b[\u00e9e]n[\u00e9e]ficient)\b",re.I)
+_V1021_PEOPLE_RE=re.compile(r"\b(?:workers|employees|staff|werknemers|medewerkers|travailleurs|salari[\u00e9e]s|employ[\u00e9e]s|collaborateurs)\s+(?:all\s+|allemaal\s+|tous\s+)?"
+                            r"(?:receive|earn|enjoy|work in safe|are (?:paid|free|safe)|ontvangen|verdienen|krijgen|werken in veilige|zijn (?:vrij|veilig)|"
+                            r"re[\u00e7c]oivent|touchent|gagnent|b[\u00e9e]n[\u00e9e]ficient|travaillent dans des conditions s\u00fbres|sont (?:libres|pay[\u00e9e]s))\b",re.I)
+_V1021_WHETHER_RE=re.compile(r"\b(?:whether|check(?:s|ing)? if|nagaan of|na of|controleren of|onderzoeken of|v[\u00e9e]rifi\w+ si)\b",re.I)
+
+def _v1021_states_a_result(plain):
+    if _V1021_WHETHER_RE.search(plain):
+        return False
+    return bool(_V1021_PEOPLE_RE.search(plain) or (_V1021_WAGE_RE.search(plain) and _V1021_PAID_RE.search(plain)))
+
 def _v1017_process_description(text):
     """Says what we do, step by step, and promises no result: no figure, no absolute word, no statement of what workers get."""
     plain=_normalize_apostrophes(str(text or ''))
-    return bool(_V1017_PROCESS_VERB_RE.search(plain)) and not _V1017_ASSURANCE_RE.search(plain) and not _V1020_OUTCOME_RE.search(plain)
+    return bool(_V1017_PROCESS_VERB_RE.search(plain)) and not _V1017_ASSURANCE_RE.search(plain) and not _V1020_OUTCOME_RE.search(plain) and not _v1021_states_a_result(plain)
 
 _V1017_SMALL_WORDS=frozenset("a an and or of the in on for to with by at from our your their its as et de du des la le les en pour sur van het een voor met in op bij aan naar".split())
 
@@ -7541,9 +7565,9 @@ def _v1015_topics(text):
     folded=_V1015_NUMBER_WORDS_RE.sub(lambda m:_V1015_NUMBER_WORDS[m.group(1)],folded)
     return {name for name,rx in _V1015_TOPICS if rx.search(folded)},set(re.findall(r"\d+",folded))
 
-_V1015_DECREASE_RE=re.compile(r"reduc|reduis|reduit|diminu|baiss|verminder|verlag|verklein|terugdring|beperk|limit|\bcut|lower|halv|decreas|minimi|vermijd|avoid|elimin|phase out|uitfas|supprim|abolish")
+_V1015_DECREASE_RE=re.compile(r"reduc|reduir|reduis|reduit|diminu|baiss|verminder|verlag|verklein|terugdring|beperk|limit|\bcut|lower|halv|decreas|minimi|vermijd|avoid|elimin|phase out|uitfas|supprim|abolish")
 _V1015_INCREASE_RE=re.compile(r"increas|\brais|verhog|verdubbel|doubl|augment|accroi|groei|\bgrow|stijg|uitbreid|expand|boost|maximi|vergroot|improv|ameliore|verbeter")
-_V1015_NEGATION_RE=re.compile(r"\b(?:not|never|no longer|no|geen|niet|nooit|ne|pas|jamais|aucun\w*|sans|zonder|without|plus)\b")
+_V1015_NEGATION_RE=re.compile(r"\b(?:not|never|no longer|no|geen|niet|nooit|ne|pas|jamais|aucun\w*|sans|zonder|without)\b|\bn'(?=[a-z])")     # not "plus" alone: "le plus de" is "the most"; "n'... plus" is caught by "n'"
 
 def _v1015_direction(text):
     """(reduces, increases, negated) of a passage; two passages that differ here are not each other's translation."""
@@ -7597,23 +7621,29 @@ def _v1015_figures(text):
     return out
 
 _V1020_PLACE_ALIASES={'brussel':'brussels','bruxelles':'brussels','gent':'ghent','gand':'ghent','antwerpen':'antwerp','anvers':'antwerp','luik':'liege',
-    'brugge':'bruges','leuven':'louvain','mechelen':'malines','namen':'namur','bergen':'mons','belgie':'belgium','belgique':'belgium','nederland':'netherlands',
-    'frankrijk':'france','duitsland':'germany','allemagne':'germany','luxemburg':'luxembourg','europa':'europe','vlaanderen':'flanders','flandre':'flanders',
-    'wallonie':'wallonia','parijs':'paris','londen':'london','londres':'london','spanje':'spain','espagne':'spain','italie':'italy','polen':'poland',
-    'pologne':'poland','afrika':'africa','afrique':'africa','azie':'asia','asie':'asia'}
+    'brugge':'bruges','leuven':'louvain','mechelen':'malines','namen':'namur','belgie':'belgium','belgique':'belgium','nederland':'netherlands',
+    'pays bas':'netherlands','frankrijk':'france','duitsland':'germany','allemagne':'germany','luxemburg':'luxembourg','europa':'europe',
+    'vlaanderen':'flanders','flandre':'flanders','wallonie':'wallonia','parijs':'paris','londen':'london','londres':'london','spanje':'spain',
+    'espagne':'spain','italie':'italy','polen':'poland','pologne':'poland','afrika':'africa','afrique':'africa','azie':'asia','asie':'asia',
+    'verenigde staten':'united states','etats unis':'united states','verenigd koninkrijk':'united kingdom','royaume uni':'united kingdom'}
 _V1020_PLACES=frozenset(_V1020_PLACE_ALIASES)|frozenset(_V1020_PLACE_ALIASES.values())|{'charleroi','hasselt','kortrijk','oostende','genk','aalst','amsterdam','rotterdam','lille'}
-_V1020_SITE_RE=re.compile(r"\b(?:in|at|te|bij|\u00e0|en|au|aux)\s+([A-Z\u00c0-\u00dd][\w'\-]{2,})")
+_V1020_PLACES_RE=re.compile(r"\b(?:"+"|".join(sorted(_V1020_PLACES,key=len,reverse=True))+r")\b")
+# the whole name after the preposition: "New York" is not "New Delhi"
+_V1020_SITE_RE=re.compile(r"\b(?:[Ii]n|[Aa]t|[Tt]e|[Bb]ij|\u00e0|[Ee]n|[Aa]ux?)\s+(?:(?:the|de|het|la|le|les)\s+)?([A-Z\u00c0-\u00dd][\w'\-]+(?:[ \-][A-Z\u00c0-\u00dd][\w'\-]+)*)")
 
 def _v1020_places(text):
-    """Named places and sites of a passage, the same in every language: a known place anywhere, and any capitalised name after "in / at / te / \u00e0"."""
-    def fold(word):
-        word=unicodedata.normalize('NFKD',word.lower()).encode('ascii','ignore').decode()
-        return _V1020_PLACE_ALIASES.get(word,word)
+    """Named places and sites of a passage, the same in every language: a known place anywhere, and any other name after "in / at / te / \u00e0"."""
+    def fold(value):
+        return re.sub(r"[\s\-]+",' ',unicodedata.normalize('NFKD',value.lower()).encode('ascii','ignore').decode()).strip()
     raw=_normalize_apostrophes(str(text or ''))
-    found={fold(w) for w in re.findall(r"[^\W\d_]{3,}",raw) if fold(w) in _V1020_PLACES}
-    return found|{fold(w) for w in _V1020_SITE_RE.findall(raw)}
+    found={_V1020_PLACE_ALIASES.get(m,m) for m in _V1020_PLACES_RE.findall(fold(raw))}
+    for name in _V1020_SITE_RE.findall(raw):
+        name=fold(name)
+        if len(name)>2 and not _V1020_PLACES_RE.search(name):
+            found.add(name)
+    return found
 
-def _v1015_translation_pair(a, b):
+def _v1015_translation_pair(a, b, one_subject_is_enough=False):
     """The same passage in two languages: the same kind of claim, the same figures and the same subjects."""
     la=_rewrite_lang(a['text']); lb=_rewrite_lang(b['text'])
     if la==lb or a['type']!=b['type']:
@@ -7642,9 +7672,9 @@ def _v1015_translation_pair(a, b):
     pa,pb=_v1015_figure_pairs(a['text']),_v1015_figure_pairs(b['text'])
     if (len({x[0] for x in pa})>=2 or len({x[0] for x in pb})>=2) and pa!=pb:    # several figures: every figure with its own subject
         return False
-    return bool(ta) if na else len(ta)>=2
+    return bool(ta) if (na or one_subject_is_enough) else len(ta)>=2
 
-def _v1015_merge_translations(items, text_of):
+def _v1015_merge_translations(items, text_of, one_subject_is_enough=False):
     """(items without the translations of a passage that is already there, how many were left out). Of two translations the one with the
     higher score stays; in doubt both stay."""
     kept=[]; units=[]; left=0
@@ -7655,7 +7685,7 @@ def _v1015_merge_translations(items, text_of):
         unit={'text':re.sub(r'\s+',' ',str(text_of(item) or '')),'type':typ}
         unit['langs']={_v1014_guess(unit['text'])}
         # one passage per language in a cluster (Dutch, French and English can all be there), never two of the same language
-        twin=next((i for i,u in enumerate(units) if u is not None and not (u['langs']&unit['langs']) and _v1015_translation_pair(u,unit)),None)
+        twin=next((i for i,u in enumerate(units) if u is not None and not (u['langs']&unit['langs']) and _v1015_translation_pair(u,unit,one_subject_is_enough)),None)
         if twin is None:
             kept.append(item); units.append(unit); continue
         left+=1
@@ -8218,19 +8248,15 @@ def _v96_guess_language(text):
     return best if score[best]>=2 and score[best]>others[0] else ''
 
 def _v96_collapse_translations(material):
-    """A site read in several languages (see _v96_alternate_language_urls()) states the same claim once per language, and each version
-    was counted as a separate claim. When the findings are in more than one language, only the findings of the language with the most
-    of them are counted in the score (ties: English, then Dutch, then French); findings whose language is unclear always count.
-    Every finding is still SHOWN; this only prevents one statement in three languages from counting three times."""
+    """A document in several languages states the same claim once per language: a passage and its translation count once. v101.13: only
+    passages that really are each other's translation (the same kind of claim, figures, subjects and places); a claim that stands in one
+    language only always counts. Every finding is still SHOWN."""
     if getattr(_V1015_FACTOR,'no_collapse',False):     # v101.6: a website scan merges translations itself (_v1015_merge_translations)
         return material
-    langs=[_v96_guess_language(f.get('full_claim_text') or f.get('claim') or f.get('claim_text') or '') for f in material]
-    present={l for l in langs if l}
-    if len(present)<2:
-        return material
-    counts={l:langs.count(l) for l in present}
-    keep=max(sorted(present,key=lambda l:('en','nl','fr').index(l) if l in ('en','nl','fr') else 9),key=lambda l:counts[l])
-    return [f for f,l in zip(material,langs) if not l or l==keep]
+    # in one document a translation of the same passage is likely, so one shared subject is enough; the kind of claim, the figures,
+    # the places and the direction must still be the same
+    kept,_left=_v1015_merge_translations(list(material),lambda f:f.get('full_claim_text') or f.get('claim') or f.get('claim_text') or '',True)
+    return kept
 
 def _v96_discount_group_findings(material):
     """Findings from a group-level document count lighter: their claim score is multiplied by GROUP_DOCUMENT_SCORE_WEIGHT, they do
@@ -8900,6 +8926,15 @@ _EMAIL_RE=re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
 def is_valid_email(value):
     return bool(_EMAIL_RE.match((value or '').strip())) and len(value or '')<=254
 
+class _MailMaybeSent(RuntimeError):
+    """The connection failed after the request may have reached the mail service: delivery is not known."""
+
+def _rate_limit_refund(client,bucket):
+    with _RATE_LOCK:
+        events=_RATE_EVENTS.get((client,bucket))
+        if events:
+            events.pop()
+
 def send_report_pdf_email(to_email,pdf_bytes,company_name,stamp):
     """Email the generated company-report PDF as an attachment via Brevo's transactional-email API.
 
@@ -8947,7 +8982,7 @@ def send_report_pdf_email(to_email,pdf_bytes,company_name,stamp):
                                 'in the meantime.') from e
         raise RuntimeError(f'Could not send the report email ({detail}). Please try downloading the PDF instead.') from e
     except Exception as exc:
-        raise RuntimeError(f'Could not send the report email ({exc}). Please try downloading the PDF instead.') from exc
+        raise _MailMaybeSent(f'Could not send the report email ({exc}). Please try downloading the PDF instead.') from exc
 
 
 def _report_signature(payload):
@@ -11429,14 +11464,20 @@ class Handler(BaseHTTPRequestHandler):
                 _report_id=hashlib.sha256(str(data.get('report_token') or data.get('_report_token') or payload.get('_report_signature') or '').encode('utf-8')).hexdigest()
                 if not (_rate_limit_allowed(_report_id,'report_one',5) and _rate_limit_allowed(email.lower(),'report_to',5)):
                     return self._json({'error':'This report or address has reached the limit for emails. Try again later, or download the PDF.'},429)
+                def give_back():                       # v101.13: only mails that may have left count for the report and the address
+                    _rate_limit_refund(_report_id,'report_one'); _rate_limit_refund(email.lower(),'report_to')
                 build_fn=_get_build_company_report_pdf()
-                if build_fn is None: return self._json({'error':'PDF report generation is unavailable: '+(_report_pdf_import_error or 'unknown import error')},500)
+                if build_fn is None:
+                    give_back(); return self._json({'error':'PDF report generation is unavailable: '+(_report_pdf_import_error or 'unknown import error')},500)
                 try: pdf_bytes=build_fn(_unsigned_report_payload(payload),detail=_report_detail(data.get('detail')))
-                except Exception as e: return self._json({'error':'Could not generate PDF report: '+str(e)},500)
+                except Exception as e:
+                    give_back(); return self._json({'error':'Could not generate PDF report: '+str(e)},500)
                 stamp=re.sub(r'[^0-9-]','',(payload.get('analysis_date') or datetime.date.today().isoformat())[:10]) or datetime.date.today().isoformat()
                 comp=payload.get('company'); company_name=comp.get('company','') if isinstance(comp,dict) else ''
                 try: send_report_pdf_email(email,pdf_bytes,company_name,stamp)
-                except RuntimeError as exc: return self._json({'error':str(exc)},500)
+                except _MailMaybeSent as exc: return self._json({'error':str(exc)},500)
+                except RuntimeError as exc:
+                    give_back(); return self._json({'error':str(exc)},500)
                 return self._json({'ok':True,'message':f'Report sent to {email}.'})
             return self._json({'error':'Unknown endpoint'},404)
         except OverflowError as e: return self._json({'error':str(e)},413)
@@ -12520,7 +12561,10 @@ _V1013_IMPACT_RE=re.compile(r"\becologische(?:\s+en\s+\w+e)?\s+(?:impact|voetafd
 _V1013_REDUCE_RE=re.compile(r"verlag|verlaag|vermind|verklein|beperk|\breduc|\blower|\bcut\b|\bdecreas|\bshrink|r[e\u00e9]dui|diminu|limit",re.I)
 _V1013_SMALL_RE=re.compile(r"\b(?:lage?|kleine?|minimale?|geringe?|low|small|minimal|faible|petite)\b",re.I)
 _V1013_AIM_RE=re.compile(r"\brichten\b.{0,25}\bons\b|\brichten ons\b|\bwerken\b.{0,70}\baan\b|\b(?:willen|wil|streven|streeft|ambitie|doelstelling\w*)\b|\bons doel\b|maatregelen in om|\bom\b.{0,80}\bte (?:verlagen|verminderen|verkleinen|beperken)"
-                         r"|\bwe (?:aim|want|strive|plan|work towards)\b|\bour (?:aim|goal|ambition)\b|\bnous (?:voulons|visons|souhaitons|travaillons)\b|\bnotre (?:objectif|ambition)\b",re.I)
+                         r"|\bwe (?:aim|want|strive|plan|work towards)\b|\bour (?:aim|goal|ambition)\b|\bnous (?:voulons|visons|souhaitons|travaillons)\b|\bnotre (?:objectif|ambition)\b"
+                         r"|\b(?:measures|actions|steps)\b.{0,60}\bto (?:reduce|lower|cut|shrink|decrease)\b|\b(?:in order|so as|aiming) to (?:reduce|lower|cut|shrink|decrease)\b"
+                         r"|\bto (?:gradually |further )?(?:reduce|lower|cut|shrink|decrease) (?:our|the)\b"
+                         r"|\b(?:mesures|actions)\b.{0,60}\bpour\b|\b(?:pour|afin de|visant \u00e0|dans le but de) (?:\w+ment )?(?:r[\u00e9e]duire|diminuer|limiter)\b",re.I)
 
 def _v1013_only_impact_wording(sentence, trigger):
     """The word "ecological" stands here only inside "ecological impact / footprint" in a sentence about lowering it."""

@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_12_review_fixes'
+    assert app.APP_VERSION == 'hostable_v101_13_review_fixes_2'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -8271,7 +8271,7 @@ def test_usage_queries_run_against_the_database_when_configured(monkeypatch):
 
 def test_same_claim_in_several_languages_counts_once_in_the_score():
     """v96.23 reads the other language versions of a site, which stated each claim up to three times (dandoy.be: English, Dutch and
-    French). Only the language with the most findings counts in the score; every finding is still shown."""
+    French). A passage and its translations count once in the score; every finding is still shown."""
     assert app._v96_guess_language('Our ambition is to offer sustainable transport solutions for all of our customers.') == 'en'
     assert app._v96_guess_language('Wij streven ernaar om duurzame transportoplossingen aan te bieden voor onze klanten.') == 'nl'
     assert app._v96_guess_language('Nous visons à offrir des solutions de transport durables pour nos clients.') == 'fr'
@@ -8282,7 +8282,7 @@ def test_same_claim_in_several_languages_counts_once_in_the_score():
     nl = f('Wij streven ernaar om duurzame transportoplossingen aan te bieden voor onze klanten.')
     fr = f('Nous visons à offrir des solutions de transport durables pour nos clients.')
     assert app._v96_collapse_translations([en, nl, fr]) == [en]                       # one statement, three languages: counted once
-    assert app._v96_collapse_translations([en, nl, dict(nl, claim='Onze vloot rijdt met milieuvriendelijke brandstof voor de regio.')]) != [en]  # the language with more findings wins
+    assert app._v96_collapse_translations([en, nl, dict(nl, claim='Onze vloot rijdt met milieuvriendelijke brandstof voor de regio.')]) != [en]  # another passage is not a translation
     assert app._v96_collapse_translations([en, f('Dandoy')]) == [en, f('Dandoy')]    # unclear language always counts
     assert app._v96_collapse_translations([nl]) == [nl]
     # the EmpCo minimum: the same ambition in three languages is ONE match -> High (50), not Very high (75)
@@ -11482,7 +11482,7 @@ def test_v1016_the_duplicate_warning_counts_against_all_the_pages_that_are_retur
 def test_v1016_a_website_scan_does_not_drop_the_claims_of_a_minority_language_from_the_score():
     en = {'type': 'Future environmental-performance claim', 'claim': 'We will reduce our emissions by 30% by 2030 in our stores.', 'claim_score': 70}
     nl = {'type': 'Future environmental-performance claim', 'claim': 'Wij zullen de uitstoot van onze leveranciers tegen 2030 met 30% verminderen.', 'claim_score': 80}
-    assert app._v96_collapse_translations([en, nl]) == [en]                    # a document: the old rule
+    assert app._v96_collapse_translations([en, nl]) == [en, nl]                # a document too: stores are not suppliers (v101.13)
     app._V1015_FACTOR.no_collapse = True
     try:
         assert app._v96_collapse_translations([en, nl]) == [en, nl]            # a website scan: translations were merged already
@@ -12066,3 +12066,79 @@ def test_v10112_an_ai_request_that_gets_no_place_is_not_sent_or_billed(monkeypat
     monkeypatch.setattr(ai_layer.SPEND, 'settle', lambda held, spent: settled.append((held, spent)))
     monkeypatch.setattr(ai_layer, '_read_batch', lambda *a: pytest.fail('sent'))
     assert ai_layer._read_in_slot(0, None, 'm', 'c', [], 1.5)[3] == 'the AI reader was busy' and settled == [(1.5, 0.0)]
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# v101.13: external review of v101.12
+# ---------------------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize('text, expected', [
+    ('We monitor human rights; our company pays a living wage to workers.', ''),
+    ('Wij volgen mensenrechten en onze werknemers ontvangen een leefbaar loon.', ''),
+    ('Nous \u00e9valuons les droits humains et nous versons un salaire d\u00e9cent.', ''),
+    ('We monitor whether our suppliers pay a living wage.', 'verify'),
+    ('We assess the gap to a living wage and develop plans to close it.', 'verify'),
+])
+def test_v10113_a_stated_wage_stays_in_the_score(text, expected):
+    assert app._v1015_reason_to_leave({'type': 'Human-rights or labour-rights claim', 'claim': text, 'matched_phrase': ''}, {'country': 'be'})[0] == expected
+
+
+def test_v10113_a_claim_in_one_language_only_always_counts_in_a_document():
+    rows = [{'type': 'Human-rights or labour-rights claim', 'claim': 'Wij betalen al onze werknemers een leefbaar loon.', 'claim_score': 44},
+            {'type': 'Human-rights or labour-rights claim', 'claim': 'Wij respecteren de mensenrechten in al onze fabrieken.', 'claim_score': 44},
+            {'type': 'Forced-labour assurance claim', 'claim': 'We guarantee that all our products are free from forced labour.', 'claim_score': 56}]
+    assert len(app._v96_collapse_translations(rows)) == 3
+
+
+@pytest.mark.parametrize('a, b, same', [
+    ('Our factory in New York runs on 100% renewable energy.', 'Onze fabriek in New Delhi draait op 100% hernieuwbare energie.', False),
+    ('Our factory in New York runs on 100% renewable energy.', 'Onze fabriek in New York draait op 100% hernieuwbare energie.', True),
+    ('Our factory in the Netherlands runs on 100% renewable energy.', 'Notre usine aux Pays-Bas fonctionne avec 100% d\u2019\u00e9nergie renouvelable.', True),
+])
+def test_v10113_whole_place_names_decide_about_translations(a, b, same):
+    assert (app._v1020_places(a) == app._v1020_places(b)) is same
+
+
+@pytest.mark.parametrize('text', [
+    'Nous mettons en \u0153uvre des mesures efficaces pour r\u00e9duire progressivement notre empreinte \u00e9cologique.',
+    'We voeren effectieve maatregelen in om onze ecologische voetafdruk stapsgewijs te verkleinen.',
+    'We take effective measures to gradually reduce our ecological footprint.',
+])
+def test_v10113_an_aim_reads_the_same_in_three_languages(text):
+    assert app._V1013_AIM_RE.search(text) and app._v1015_direction(text)[0]
+
+
+def test_v10113_a_stated_reduction_is_no_aim():
+    assert not app._V1013_AIM_RE.search("Nous r\u00e9duisons ainsi progressivement l'empreinte \u00e9cologique de notre assortiment.")
+
+
+def test_v10113_insulation_is_not_rewritten_as_a_building():
+    assert app.green_rewrite_key('Generic environmental claim', 'Our insulation makes buildings climate friendly.', 'climate friendly') != 'buildings'
+
+
+def test_v10113_a_docx_without_readable_main_text_is_refused():
+    import io as _io
+    import zipfile
+    blob = _io.BytesIO()
+    with zipfile.ZipFile(blob, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('word/document.xml', '<w:p>' + 'x' * 20_000_100 + '</w:p>')
+        z.writestr('word/header1.xml', '<w:p>' + 'A header about the company. ' * 5 + '</w:p>')
+    with pytest.raises(ValueError, match='too large'):
+        app.extract_docx_text(blob.getvalue())
+
+
+def test_v10113_a_mail_that_did_not_leave_gives_its_place_back():
+    for _ in range(3):
+        assert app._rate_limit_allowed('v10113', 'report_one', 3)
+    assert not app._rate_limit_allowed('v10113', 'report_one', 3)
+    app._rate_limit_refund('v10113', 'report_one')
+    assert app._rate_limit_allowed('v10113', 'report_one', 3)
+    route = open('app.py', encoding='utf-8').read()
+    assert 'except _MailMaybeSent as exc' in route and 'give_back(); return self._json' in route
+
+
+def test_v10113_nothing_is_sent_after_the_time_limit(monkeypatch):
+    import ai_layer
+    settled = []
+    monkeypatch.setattr(ai_layer.SPEND, 'settle', lambda held, spent: settled.append((held, spent)))
+    monkeypatch.setattr(ai_layer, '_read_batch', lambda *a: pytest.fail('sent'))
+    assert ai_layer._read_in_slot(0, None, 'm', 'c', [], 1.5)[0] == [] and settled == [(1.5, 0.0)]
