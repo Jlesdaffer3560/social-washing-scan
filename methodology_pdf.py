@@ -99,13 +99,13 @@ class _Cover(Flowable):
         rp.draw_collaboration_right(c, self.width, top - 11 * mm, DISPLAY_REGULAR, 8.2, relative=1)
         c.setFillColor(WHITE)
         c.setFont(DISPLAY_BOLD, 34)
-        c.drawString(0, top - 29 * mm, 'How the scan works')
+        c.drawString(0, top - 29 * mm, 'Methodology')
         c.setFillColor(colors.HexColor('#E4E9FA'))
         c.setFont(DISPLAY_REGULAR, 10.5)
         c.drawString(0, 16 * mm, 'What we read, what we flag and what the scores mean')
         c.setFillColor(colors.HexColor('#B7C2E6'))
         c.setFont(DISPLAY_REGULAR, 8.6)
-        c.drawString(0, 9 * mm, f'Methodology · Last updated {LAST_UPDATED}')
+        c.drawString(0, 9 * mm, f'Last updated {LAST_UPDATED}')
         c.restoreState()
 
 
@@ -279,7 +279,7 @@ def _footer(canvas, doc):
     if page > 1:
         canvas.setFont(DISPLAY_BOLD, 8)
         canvas.setFillColor(INK)
-        canvas.drawString(MARGIN_X, PAGE_H - 11 * mm, 'How the scan works')
+        canvas.drawString(MARGIN_X, PAGE_H - 11 * mm, 'Methodology')
         canvas.setFont(DISPLAY_REGULAR, 8)
         canvas.setFillColor(SOFT)
         canvas.drawRightString(PAGE_W - MARGIN_X, PAGE_H - 11 * mm, 'Durably Sustainability Claims Risk Scan')
@@ -297,7 +297,7 @@ def _footer(canvas, doc):
 def _build_once(total_pages=None):
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=MARGIN_X - _FRAME_PAD, rightMargin=MARGIN_X - _FRAME_PAD,
-                            topMargin=MARGIN_TOP, bottomMargin=MARGIN_BOTTOM - _FRAME_PAD, title='How the scan works — Methodology',
+                            topMargin=MARGIN_TOP, bottomMargin=MARGIN_BOTTOM - _FRAME_PAD, title='Sustainability Claims Risk Scan Methodology',
                             author='Durably', subject='Durably Sustainability Claims Risk Scan methodology')
     doc.total_pages_hint = total_pages
     flow = page_overview()
