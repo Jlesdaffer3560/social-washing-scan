@@ -57,3 +57,6 @@ services:
       # never write it in this (public) file. Optional: AI_CLAIMS_DAILY_MAX_USD (default 3), AI_CLAIMS_MODEL.
       - key: AI_CLAIMS_API_KEY
         sync: false
+      # v101.18: where the "AI credit is empty" warning goes (set it in the Render dashboard, never here: this repository is public)
+      - key: ALERT_EMAIL
+        sync: false

@@ -103,8 +103,8 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_17_review_fixes_3"
-APP_RELEASE_LABEL="v101.17"
+APP_VERSION="hostable_v101_18_credit_alert"
+APP_RELEASE_LABEL="v101.18"
 APP_RELEASE_DATE="2026-12-05"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
@@ -8977,6 +8977,74 @@ def _reserve_report_mail(report_id,email):
         return False
     return True
 
+# v101.18: a warning by e-mail to the owner when the credit of the AI reader is empty. The address comes from the environment (ALERT_EMAIL):
+# never put it in this repository. One mail per day at most, and nothing about the scan or the company in it.
+ALERT_EMAIL=os.environ.get("ALERT_EMAIL","").strip()
+_OWNER_ALERT_LOCK=threading.Lock()
+_OWNER_ALERT_STATE={'last_sent':0.0,'last_seen':0.0}
+_OWNER_ALERT_PAUSE_SECONDS=24*3600
+
+
+def _send_owner_alert(subject,text):
+    """One short plain-text mail to ALERT_EMAIL through Brevo. Raises RuntimeError when it cannot be sent."""
+    if not (ALERT_EMAIL and BREVO_API_KEY and BREVO_SENDER_EMAIL):
+        raise RuntimeError('owner alert is not configured')
+    payload={'sender':{'email':BREVO_SENDER_EMAIL,'name':'GreenCheck monitor'},'to':[{'email':ALERT_EMAIL}],'subject':subject,'textContent':text}
+    req=Request('https://api.brevo.com/v3/smtp/email',data=json.dumps(payload).encode(),method='POST',
+                headers={'Content-Type':'application/json','Accept':'application/json','api-key':BREVO_API_KEY})
+    try:
+        with _SAFE_OPENER.open(req,timeout=20) as r:
+            r.read()
+    except (HTTPError,URLError,OSError) as e:
+        raise RuntimeError(f'owner alert could not be sent ({type(e).__name__})') from e
+
+
+def _alert_once_a_day(state,subject,text,log_line):
+    """Sends `text` to the owner in the background, at most once a day per `state`. A mail that fails is tried again at the next refusal."""
+    now=time.time()
+    with _OWNER_ALERT_LOCK:
+        state['last_seen']=now
+        if now-state['last_sent']<_OWNER_ALERT_PAUSE_SECONDS:
+            return False
+        state['last_sent']=now
+    print(log_line,flush=True)
+    def _go():
+        try:
+            _send_owner_alert(subject,text)
+        except RuntimeError as e:
+            print(f'[alert] {e}',flush=True)
+            with _OWNER_ALERT_LOCK:
+                state['last_sent']=0.0
+    threading.Thread(target=_go,daemon=True).start()
+    return True
+
+
+def _notify_credit_problem(detail=''):
+    """Called by the AI layer when the service refuses a request because the credit is empty."""
+    return _alert_once_a_day(_OWNER_ALERT_STATE,'GreenCheck: AI credit is empty - top up now',
+                             'The Anthropic API refused a request because the credit balance is too low.\n\n'
+                             'Scans keep working, but without the AI reader (fixed rules only) until you top up:\n'
+                             'https://platform.claude.com/settings/billing\n\n'
+                             'Tip: switch on auto-reload there so this does not happen again.\n\n'
+                             'This message is sent at most once a day.',
+                             '[alert] the credit of the AI reader is empty')
+
+
+_SEARCH_ALERT_STATE={'last_sent':0.0,'last_seen':0.0}
+
+
+def _notify_search_limit(provider='Tavily'):
+    """Called when the search provider refuses a request because the plan or pay-as-you-go limit is reached (Tavily: HTTP 432 / 433)."""
+    return _alert_once_a_day(_SEARCH_ALERT_STATE,f'GreenCheck: {provider} search limit is reached - raise it now',
+                             f'{provider} refused a request because the usage limit of the plan is reached.\n\n'
+                             'Scans keep working, but without the external search results (news, reports, enforcement) until the limit is raised or the next billing period starts:\n'
+                             'https://app.tavily.com\n\n'
+                             'This message is sent at most once a day.',
+                             f'[alert] the {provider} search limit is reached')
+
+
+ai_layer.on_credit_problem=_notify_credit_problem
+
 def send_report_pdf_email(to_email,pdf_bytes,company_name,stamp):
     """Email the generated company-report PDF as an attachment via Brevo's transactional-email API.
 
@@ -11169,6 +11237,7 @@ class Handler(BaseHTTPRequestHandler):
                                'external_search_configured':components['external_search'],
                                'report_pdf_available':report_pdf_ok,'methodology_pdf_available':methodology_pdf_ok,
                                'report_token_enabled':True,'report_signing_key_configured':_REPORT_SIGNING_KEY_CONFIGURED,
+                               'owner_alert_configured':bool(ALERT_EMAIL and BREVO_API_KEY and BREVO_SENDER_EMAIL),'ai_credit_empty_seen':bool(_OWNER_ALERT_STATE['last_seen']),'search_limit_seen':bool(_SEARCH_ALERT_STATE['last_seen']),
                                'email_delivery_configured':bool(BREVO_API_KEY and BREVO_SENDER_EMAIL),'email_sender_set':bool(BREVO_SENDER_EMAIL),
                                # v91.3: surfaces the EFFECTIVE crawl-coverage config this running
                                # process actually resolved (env var if set and within its clamp,
@@ -16725,6 +16794,8 @@ def tavily_search(q,max_results=5,topic='general',include_domains=None,exclude_d
                 if e.code in (429,432) and attempt==0:
                     time.sleep(2.0)
                     continue
+                if e.code in (432,433):
+                    _notify_search_limit('Tavily')          # v101.18: the plan or pay-as-you-go limit is reached
                 raise ValueError(f'HTTP Error {e.code}: {body or e.reason or "(no error body)"}') from e
     return [{'title':i.get('title',''),'url':i.get('url',''),'content':i.get('content',''),
              'score':i.get('score',0),'published_date':i.get('published_date','')} for i in data.get('results',[])]

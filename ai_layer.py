@@ -97,6 +97,24 @@ def model():
     return chosen if chosen in PRICES else DEFAULT_MODEL
 
 
+# v101.18: when the credit of the API account is empty, the service answers "credit balance is too low" (HTTP 400). The app sets this
+# hook to warn its owner; the scan itself carries on without the AI reader.
+on_credit_problem = None
+
+
+def is_credit_problem(error):
+    text = str(error).lower()
+    return getattr(error, 'status_code', None) in (400, 402) and ('credit balance' in text or 'purchase credits' in text)
+
+
+def _warn_if_credit_problem(error):
+    if on_credit_problem and is_credit_problem(error):
+        try:
+            on_credit_problem(str(error)[:300])
+        except Exception as hook_error:
+            print(f'[ai] credit warning failed: {type(hook_error).__name__}', flush=True)
+
+
 class _DailySpend:
     """Spend per day (UTC), kept in memory: a guard against a batch of scans emptying the API credit. A restart resets it."""
 
@@ -252,6 +270,7 @@ def _read_batch(client, chosen_model, company, batch, reserved):
     except Exception as error:
         if getattr(error, 'status_code', None):
             spent = 0.0                  # refused by the service: nothing is billed
+        _warn_if_credit_problem(error)
         raise
     finally:
         SPEND.settle(reserved, spent)
@@ -304,6 +323,7 @@ def describe_company(host, title, description, text, sectors, client=None):
     except Exception as error:
         if getattr(error, 'status_code', None):
             spent = 0.0
+        _warn_if_credit_problem(error)
         print(f'[ai] company description failed: {type(error).__name__}: {str(error)[:200]}', flush=True)
         return None
     finally:

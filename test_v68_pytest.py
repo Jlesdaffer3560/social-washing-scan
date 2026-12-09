@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_17_review_fixes_3'
+    assert app.APP_VERSION == 'hostable_v101_18_credit_alert'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -12227,14 +12227,14 @@ def test_v10117_the_full_report_ends_with_the_sources_reviewed():
     import io, pypdf
     import report_pdf as rp
     data = _pdf_test_data([_pdf_finding(1, 'Generic environmental claim', 'High', 'Our products are good for the planet and the climate.', 70, source='page1')])
-    data['version'] = 'hostable_v101_17_review_fixes_3'
+    data['version'] = 'hostable_v101_18_credit_alert'
     data['ai_used'] = False
     data['scan_inventory'] = {'website_pages': [{'url': f'https://www.acme.example/page{i}', 'source_type': 'Website page', 'analysis_status': 'Retrieved and analysed'} for i in range(12)],
                               'documents': [], 'failed_fetches': [{'url': 'https://www.acme.example/missing', 'http_status': 404}],
                               'skipped_duplicate': [{'url': 'https://www.acme.example/copy', 'reason': 'same page'}], 'domains': ['acme.example'],
                               'summary': {'website_pages_reviewed': 12, 'domains_reviewed': 1}}
     text = ' '.join(' '.join(pg.extract_text().split()) for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data))).pages)
-    assert 'Sources reviewed' in text and 'Scan version v101.17' in text and 'AI reader not used' in text
+    assert 'Sources reviewed' in text and 'Scan version v101.18' in text and 'AI reader not used' in text
     assert 'Could not be retrieved (HTTP 404)' in text and 'Left out: the same page was already read' in text
     assert 'listed in the appendix at the end of this report' in text
     assert 'Sources reviewed' not in ' '.join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data, 'summary'))).pages)
@@ -12248,4 +12248,114 @@ def test_v10117_the_texts_are_consistent_with_the_law_and_the_code():
     assert 'for claims about products and supply chains' not in source and 'It is not a rule on claims' in source
     text = ' '.join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(__import__('methodology_pdf').build_methodology_pdf())).pages)
     assert 'low starting score' in ' '.join(text.split())
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# v101.18: warning by e-mail when the credit of the AI reader is empty
+# ---------------------------------------------------------------------------------------------------------------------------
+class _FakeServiceError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status_code = status
+
+
+def test_v10118_only_an_empty_credit_counts_as_a_credit_problem():
+    import ai_layer
+    empty = 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.'
+    assert ai_layer.is_credit_problem(_FakeServiceError(400, empty))
+    assert ai_layer.is_credit_problem(_FakeServiceError(402, empty))
+    assert not ai_layer.is_credit_problem(_FakeServiceError(400, 'max_tokens: must be greater than 0'))
+    assert not ai_layer.is_credit_problem(_FakeServiceError(429, empty))
+    assert not ai_layer.is_credit_problem(RuntimeError(empty))
+
+
+def test_v10118_a_refused_request_for_credit_reaches_the_owner_alert_once_a_day(monkeypatch):
+    import ai_layer
+    sent = []
+    monkeypatch.setattr(app, 'ALERT_EMAIL', 'owner@example.com')
+    monkeypatch.setattr(app, '_send_owner_alert', lambda subject, text: sent.append((subject, text)))
+    monkeypatch.setitem(app._OWNER_ALERT_STATE, 'last_sent', 0.0)
+    monkeypatch.setitem(app._OWNER_ALERT_STATE, 'last_seen', 0.0)
+    assert ai_layer.on_credit_problem is app._notify_credit_problem
+
+    class Client:
+        class messages:
+            @staticmethod
+            def stream(**kwargs):
+                raise _FakeServiceError(400, 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to purchase credits.')
+
+    for _ in range(3):
+        with pytest.raises(_FakeServiceError):
+            ai_layer._read_batch(Client, 'claude-opus-5-5', 'Acme', [], 0.0)
+    for thread in __import__('threading').enumerate():
+        if thread is not __import__('threading').current_thread() and thread.daemon:
+            thread.join(timeout=2)
+    assert len(sent) == 1 and 'top up' in sent[0][0] and 'platform.claude.com/settings/billing' in sent[0][1]
+    assert 'Acme' not in sent[0][1] and 'owner@example.com' not in sent[0][1]
+    assert app._OWNER_ALERT_STATE['last_seen'] > 0
+
+
+def test_v10118_a_mail_that_fails_is_tried_again_at_the_next_refusal(monkeypatch):
+    def refuse(subject, text):
+        raise RuntimeError('owner alert could not be sent (URLError)')
+    monkeypatch.setattr(app, '_send_owner_alert', refuse)
+    monkeypatch.setitem(app._OWNER_ALERT_STATE, 'last_sent', 0.0)
+    assert app._notify_credit_problem('x') is True
+    for thread in __import__('threading').enumerate():
+        if thread.daemon and thread is not __import__('threading').current_thread():
+            thread.join(timeout=2)
+    assert app._OWNER_ALERT_STATE['last_sent'] == 0.0
+
+
+def test_v10118_the_alert_address_is_never_in_the_repository_and_needs_a_full_configuration(monkeypatch):
+    for name in ('render.yaml', 'app.py', 'ai_layer.py'):
+        assert '@gmail.com' not in open(name, encoding='utf-8').read()
+    assert 'key: ALERT_EMAIL\n        sync: false' in open('render.yaml', encoding='utf-8').read().replace('\r\n', '\n')
+    monkeypatch.setattr(app, 'ALERT_EMAIL', '')
+    with pytest.raises(RuntimeError):
+        app._send_owner_alert('s', 't')
+
+def _join_background_threads():
+    import threading
+    for thread in threading.enumerate():
+        if thread.daemon and thread is not threading.current_thread():
+            thread.join(timeout=2)
+
+
+@pytest.mark.parametrize('code, mails', [(432, 1), (433, 1), (429, 0), (401, 0), (500, 0)])
+def test_v10118_only_a_reached_search_limit_warns_the_owner(monkeypatch, code, mails):
+    import io
+    from urllib.error import HTTPError
+    sent = []
+    monkeypatch.setattr(app, 'TAVILY_API_KEY', 'test-key')
+    monkeypatch.setattr(app, '_send_owner_alert', lambda subject, text: sent.append((subject, text)))
+    monkeypatch.setitem(app._SEARCH_ALERT_STATE, 'last_sent', 0.0)
+    monkeypatch.setitem(app._SEARCH_ALERT_STATE, 'last_seen', 0.0)
+    monkeypatch.setattr(app.time, 'sleep', lambda seconds: None)
+    calls = []
+
+    def refuse(req, timeout=0):
+        calls.append(1)
+        raise HTTPError('https://api.tavily.com/search', code, 'refused', {}, io.BytesIO(b'{"detail":"limit"}'))
+    monkeypatch.setattr(app, 'urlopen', refuse)
+    for _ in range(3):
+        with pytest.raises(ValueError, match=f'HTTP Error {code}'):
+            app.tavily_search('Acme sustainability')
+    _join_background_threads()
+    assert len(sent) == mails
+    if mails:
+        assert 'Tavily' in sent[0][0] and 'app.tavily.com' in sent[0][1] and 'Acme' not in sent[0][1]
+        assert app._SEARCH_ALERT_STATE['last_seen'] > 0
+    else:
+        assert app._SEARCH_ALERT_STATE['last_seen'] == 0.0
+
+
+def test_v10118_the_two_alerts_have_their_own_daily_limit(monkeypatch):
+    sent = []
+    monkeypatch.setattr(app, '_send_owner_alert', lambda subject, text: sent.append(subject))
+    for state in (app._OWNER_ALERT_STATE, app._SEARCH_ALERT_STATE):
+        monkeypatch.setitem(state, 'last_sent', 0.0)
+    assert app._notify_credit_problem() is True and app._notify_search_limit('Tavily') is True
+    assert app._notify_credit_problem() is False and app._notify_search_limit('Tavily') is False
+    _join_background_threads()
+    assert len(sent) == 2 and any('AI credit' in x for x in sent) and any('Tavily' in x for x in sent)
 
