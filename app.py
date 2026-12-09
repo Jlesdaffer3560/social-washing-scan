@@ -103,8 +103,8 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_18_credit_alert"
-APP_RELEASE_LABEL="v101.18"
+APP_VERSION="hostable_v101_19_timings_and_control_set"
+APP_RELEASE_LABEL="v101.19"
 APP_RELEASE_DATE="2026-12-05"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
@@ -193,8 +193,24 @@ def _progress_end():
             if _PROGRESS.get(entry['id']) is entry:
                 del _PROGRESS[entry['id']]
 
+# v101.19: how long each phase of a website scan takes (identify, crawl, wording, searches, AI, score), so that "slow" can be traced to a phase.
+# Only phase names and seconds: no company data. They go into the result as "timings" and into one log line per scan.
+_PHASE_LOCAL=threading.local()
+
+def _phase_mark(name):
+    marks=getattr(_PHASE_LOCAL,'marks',None)
+    if marks is not None and (not marks or marks[-1][0]!=name):
+        marks.append((name,time.time()))
+
+def _phase_timings(marks,end):
+    phases={}
+    for (name,start),following in zip(marks,[m[1] for m in marks[1:]]+[end]):
+        phases[name]=round(phases.get(name,0.0)+max(0.0,following-start),1)
+    return {'seconds':round(end-marks[0][1],1) if marks else 0.0,'phases':phases}
+
 def _progress_step(name):
     """The scan starts the step `name`. A step that is not part of this scan, or lies behind, is ignored."""
+    _phase_mark(name)
     entry=getattr(_PROGRESS_LOCAL,'entry',None)
     if not entry or name not in entry['steps']:
         return
@@ -8214,9 +8230,15 @@ def analyse_url(raw, company_number='', chosen_url='', scan_options=None):
     _V99_PREF.value=_v99_clean_options(scan_options)          # v99.0: market and customers, for this scan (this thread) only
     _V1015_FACTOR.value=1
     _V1015_FACTOR.no_collapse=True
+    _PHASE_LOCAL.marks=[('resolve',time.time())]
     try:
-        return analyse_url_v27(raw, company_number, chosen_url)
+        result=analyse_url_v27(raw, company_number, chosen_url)
+        if isinstance(result,dict):
+            result['timings']=_phase_timings(_PHASE_LOCAL.marks,time.time())
+            print('[perf] scan '+f"{result['timings']['seconds']}s "+' '.join(f'{k} {v}s' for k,v in result['timings']['phases'].items()),flush=True)
+        return result
     finally:
+        _PHASE_LOCAL.marks=None
         _V99_PREF.value=None
         _V1015_FACTOR.value=1
         _V1015_FACTOR.no_collapse=False

@@ -1,0 +1,12 @@
+[
+  {"key": "lidl", "name": "Lidl", "url": "https://www.lidl.be"},
+  {"key": "colruyt", "name": "Colruyt", "url": "https://www.colruyt.be"},
+  {"key": "delhaize", "name": "Delhaize", "url": "https://www.delhaize.be"},
+  {"key": "bpost", "name": "bpost", "url": "https://www.bpost.be"},
+  {"key": "proximus", "name": "Proximus", "url": "https://www.proximus.be"},
+  {"key": "hm", "name": "H&M", "url": "https://www2.hm.com/nl_be"},
+  {"key": "zalando", "name": "Zalando", "url": "https://www.zalando.be"},
+  {"key": "shell", "name": "Shell", "url": "https://www.shell.com"},
+  {"key": "klm", "name": "KLM", "url": "https://www.klm.be"},
+  {"key": "ikea", "name": "IKEA", "url": "https://www.ikea.com/be/nl/"}
+]

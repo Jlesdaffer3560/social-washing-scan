@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_18_credit_alert'
+    assert app.APP_VERSION == 'hostable_v101_19_timings_and_control_set'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -12227,14 +12227,14 @@ def test_v10117_the_full_report_ends_with_the_sources_reviewed():
     import io, pypdf
     import report_pdf as rp
     data = _pdf_test_data([_pdf_finding(1, 'Generic environmental claim', 'High', 'Our products are good for the planet and the climate.', 70, source='page1')])
-    data['version'] = 'hostable_v101_18_credit_alert'
+    data['version'] = 'hostable_v101_19_timings_and_control_set'
     data['ai_used'] = False
     data['scan_inventory'] = {'website_pages': [{'url': f'https://www.acme.example/page{i}', 'source_type': 'Website page', 'analysis_status': 'Retrieved and analysed'} for i in range(12)],
                               'documents': [], 'failed_fetches': [{'url': 'https://www.acme.example/missing', 'http_status': 404}],
                               'skipped_duplicate': [{'url': 'https://www.acme.example/copy', 'reason': 'same page'}], 'domains': ['acme.example'],
                               'summary': {'website_pages_reviewed': 12, 'domains_reviewed': 1}}
     text = ' '.join(' '.join(pg.extract_text().split()) for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data))).pages)
-    assert 'Sources reviewed' in text and 'Scan version v101.18' in text and 'AI reader not used' in text
+    assert 'Sources reviewed' in text and 'Scan version v101.19' in text and 'AI reader not used' in text
     assert 'Could not be retrieved (HTTP 404)' in text and 'Left out: the same page was already read' in text
     assert 'listed in the appendix at the end of this report' in text
     assert 'Sources reviewed' not in ' '.join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data, 'summary'))).pages)
@@ -12358,4 +12358,64 @@ def test_v10118_the_two_alerts_have_their_own_daily_limit(monkeypatch):
     assert app._notify_credit_problem() is False and app._notify_search_limit('Tavily') is False
     _join_background_threads()
     assert len(sent) == 2 and any('AI credit' in x for x in sent) and any('Tavily' in x for x in sent)
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# v101.19: time per phase of a scan, and the control set
+# ---------------------------------------------------------------------------------------------------------------------------
+def test_v10119_the_seconds_of_each_phase_add_up_to_the_scan():
+    marks = [('resolve', 100.0), ('crawl', 102.0), ('claims', 112.0), ('social', 113.5), ('claims', 118.0), ('score', 120.0)]
+    timings = app._phase_timings(marks, 123.0)
+    assert timings['seconds'] == 23.0
+    assert timings['phases'] == {'resolve': 2.0, 'crawl': 10.0, 'claims': 3.5, 'social': 4.5, 'score': 3.0}
+    assert sum(timings['phases'].values()) == pytest.approx(23.0, abs=0.2)
+
+
+def test_v10119_a_website_scan_reports_its_phases_without_company_data(monkeypatch, capsys):
+    def fake_scan(raw, number, chosen):
+        for step in ('crawl', 'claims', 'social', 'score'):
+            app._progress_step(step)
+        return {'company': {'company': 'Secret Co'}}
+    monkeypatch.setattr(app, 'analyse_url_v27', fake_scan)
+    result = app.analyse_url('secret.example')
+    assert list(result['timings']['phases']) == ['resolve', 'crawl', 'claims', 'social', 'score']
+    out = capsys.readouterr().out
+    assert '[perf] scan ' in out and 'crawl ' in out and 'Secret' not in out and 'secret.example' not in out
+    assert getattr(app._PHASE_LOCAL, 'marks', None) is None           # nothing is kept for the next scan of this thread
+
+
+def test_v10119_a_scan_that_fails_does_not_leave_phase_marks_behind(monkeypatch):
+    def broken(raw, number, chosen):
+        app._progress_step('crawl')
+        raise ValueError('no site')
+    monkeypatch.setattr(app, 'analyse_url_v27', broken)
+    with pytest.raises(ValueError):
+        app.analyse_url('x.example')
+    assert getattr(app._PHASE_LOCAL, 'marks', None) is None
+
+
+def test_v10119_the_control_set_reports_only_real_differences():
+    import regression_check as rc
+    base = {'scores': {'global_score': 75, 'green_score': 70, 'social_score': 40}, 'risk': 'Very high', 'confidence': 'Medium',
+            'findings': ['green|Generic environmental claim|abc|we are green'], 'to_verify': [], 'seconds': 20.0}
+    same = json.loads(json.dumps(base))
+    assert rc.compare({'a': base}, {'a': same}) == []
+    moved = json.loads(json.dumps(base))
+    moved['scores']['social_score'] = 55
+    moved['scores']['green_score'] = 72                                # a small move is not reported
+    moved['findings'] = ['green|Climate-neutrality or offsetting claim|def|climate neutral']
+    moved['to_verify'] = ['social|Human-rights claim|ghi|we respect rights']
+    moved['seconds'] = 80.0
+    lines = rc.compare({'a': base}, {'a': moved})
+    text = '\n'.join(lines)
+    assert 'social_score 40 -> 55' in text and 'green_score' not in text
+    assert 'findings - gone: we are green' in text and 'findings - new: climate neutral' in text and 'to_verify - new: we respect rights' in text
+    assert 'much slower' in text
+    assert rc.compare({'a': base}, {'a': {'error': 'ValueError: x', 'seconds': 1}}) == ['a: now fails: ValueError: x']
+
+
+def test_v10119_the_control_set_lists_companies_with_a_site_and_nothing_secret():
+    companies = json.load(open('regression/companies.json', encoding='utf-8'))
+    assert len(companies) >= 8 and len({c['key'] for c in companies}) == len(companies)
+    assert all(c['url'].startswith('https://') and c['name'] for c in companies)
+    assert 'regression/runs/' in open('.gitignore', encoding='utf-8').read()
 
