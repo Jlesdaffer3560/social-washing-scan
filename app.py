@@ -103,8 +103,8 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_16_intro_text"
-APP_RELEASE_LABEL="v101.16"
+APP_VERSION="hostable_v101_17_review_fixes_3"
+APP_RELEASE_LABEL="v101.17"
 APP_RELEASE_DATE="2026-12-05"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
@@ -5066,6 +5066,9 @@ def enrich_green_finding(f, trigger=''):
     f['rewrite_lang']=_rewrite_lang(analysis_text)
     f['rewrite_example']=rewrite_examples.example(f['rewrite_key'],'',f['rewrite_subject'],f['rewrite_lang'])
     f['rewrite_note']=rewrite_examples.note(f['rewrite_key'],_rw_trigger,f.get('type',''),'en')     # v101.5: the explanation is always English; only the wording follows the claim's language
+    if f['rewrite_key']=='recycl' and _v1022_recycled_content_only(analysis_text):                  # v101.17
+        f['rewrite_example']=_v1022_without_recyclability(f['rewrite_example'])
+        f['rewrite_note']=_V1022_RECYCLED_NOTE
     if f.get('type')=='Specific environmental action or result' and not f.get('blacklisted_practice_indicator'):     # v101.3
         f['rewrite_note']=' '.join(s for s in re.split(r"(?<=[.!?])\s+",str(f.get('rewrite_note') or ''))
                                    if not re.search(r"bijlage I|annexe? I\b|punt 4a|point 4a|verboden|\bbanned\b|interdit",s,re.I))
@@ -5311,6 +5314,18 @@ def _v93_apply_empco_blacklist_floor(green_score, overall_score, green_findings,
     floor_value=round(base*_v93_audience_factor(audience)) if audience is not None else base
     return max(green_score, floor_value), max(overall_score, floor_value), True
 
+def _v1022_apply_social_label_floor(social_score, overall_score, social_findings, audience=None):
+    """v101.17: a self-made label about social characteristics is on the fixed Annex I list (point 2a) just like a self-made green label, so it
+    floors the social score and the overall score in the same way. Material of the parent/group company is not consumer advertising and never does."""
+    flagged=[f for f in social_findings or [] if f.get('blacklisted_practice_indicator') and not f.get('from_group_document')]
+    if not flagged:
+        return social_score, overall_score, False
+    floor_value=round(EMPCO_FLOOR_FULL*_v93_audience_factor(audience)) if audience is not None else EMPCO_FLOOR_FULL
+    return max(social_score, floor_value), max(overall_score, floor_value), True
+
+_V1022_SOCIAL_FLOOR_TEXT=(' Automatically raised to at least the {band} band because a retained claim presents a self-made label about social characteristics, which '
+                          'matches a fixed practice on the EU list (UCPD Annex I, point 2a). This is a wording-pattern match, not a confirmed legal violation.')
+
 def _why_score_global_text(overall, green_score, social_score, empco_blacklist_floor, document_scan=False):
     """External code review, confirmed in a sample report: green=75, social=44, overall=75 --
     a normal weighted blend of 75 and 44 would land around 62, not 75. The overall score had
@@ -5361,7 +5376,13 @@ def build_green_claim_inventory(findings):
 
 def green_evidence_checklist(f):
     t=(f.get('type','')+' '+f.get('issue','')).lower()
+    ty=str(f.get('type','')).lower()               # v101.17: the kind of claim decides, not a word in the explanation ("certification")
     base=['scope of the claim','specific environmental benefit and the figures behind it','reporting period','methodology','limitations and exclusions','verification or certification basis']
+    if 'label' in ty or 'certification' in ty: return base+['certification scheme owner','criteria','audit basis','validity period']
+    if 'circular' in ty or 'recycl' in ty or 'durab' in ty:
+        if _v1022_recycled_content_only(str(f.get('full_claim_text') or f.get('claim') or '')):
+            return base+['product part covered','percentage of recycled content','supplier proof of the recycled content','testing standard']
+        return base+['product part covered','percentage content','local recycling/repair conditions','testing standard']
     if 'future' in t: return base+['measurable, time-bound targets and a baseline','a detailed and realistic implementation plan, publicly available','the resources set aside for the plan',
                                    'regular checks by an independent expert, with the findings available to consumers (UCPD Article 6(2)(d))']
     if 'climate' in t or 'carbon' in t or 'offset' in t: return base+['emission scopes','baseline','actual reductions vs offsets','residual emissions','transition-plan milestones']
@@ -6190,6 +6211,9 @@ def _analyse_uploaded_document_impl(filename, text, company_name_hint='', compan
     green_conclusion=green_washing_conclusion(green_score,green_fs,green_splits.get('substantiation_risk',50),green_splits.get('external_context_risk',0),audience)
     social_conclusion=washing_conclusion(social_score,social_fs,social_splits.get('substantiation_risk',50),social_splits.get('external_context_risk',0))
     green_score,overall,empco_blacklist_floor=_v93_apply_empco_blacklist_floor(green_score,overall,green_fs,audience)
+    social_score,overall,_social_label_floor=_v1022_apply_social_label_floor(social_score,overall,social_fs,audience)
+    if _social_label_floor:
+        social_conclusion=str(social_conclusion)+_V1022_SOCIAL_FLOOR_TEXT.format(band=level(social_score).lower())
     if empco_blacklist_floor:
         # v93.52: this always said "Automatic Very high", regardless of what the floor
         # actually raised the score to -- since v93.51 scaled the floor down by audience
@@ -6203,7 +6227,7 @@ def _analyse_uploaded_document_impl(filename, text, company_name_hint='', compan
     # 'green_findings'/'social_findings' keys below get a display-only top-12 selection.
     green_findings_display=green_fs[:12]; social_findings_display=social_fs[:12]
     methodology=('This scan reads only the document you uploaded. It does not use website content or other sources. It highlights environmental and social claims that may be too vague or lack proof, and gives one risk score for green claims and one for social claims.\n\n'
-        'The assessment is mainly based on EU rules: EmpCo (Directive (EU) 2024/825) and the Forced Labour Regulation. The latter applies from 14 December 2027.\n\n'
+        'The assessment is mainly based on EmpCo (Directive (EU) 2024/825), the EU rules for messages to consumers, with the EU Forced Labour Regulation (applies from 14 December 2027) as context for forced-labour risks.\n\n'
         'The methodology document below explains what we read, what we flag and what the scores mean.')
     summary=(f"The scan reviewed the uploaded document for {comp['company']} and identified a {level(overall).lower()} "
              f"overall sustainability-claim risk ({overall}/100). Green-claim risk is {green_score}/100; "
@@ -7425,9 +7449,10 @@ _V1021_PEOPLE_RE=re.compile(r"\b(?:workers|employees|staff|werknemers|medewerker
 _V1021_WHETHER_RE=re.compile(r"\b(?:whether|check(?:s|ing)? if|nagaan of|na of|controleren of|onderzoeken of|v[\u00e9e]rifi\w+ si)\b",re.I)
 
 def _v1021_states_a_result(plain):
-    if _V1021_WHETHER_RE.search(plain):
-        return False
-    return bool(_V1021_PEOPLE_RE.search(plain) or (_V1021_WAGE_RE.search(plain) and _V1021_PAID_RE.search(plain)))
+    # v101.17: only the clause with "whether" is a check; a result stated in another clause of the same passage still counts
+    clauses=[c for c in re.split(r"[;:,]|\b(?:while|whereas|but|terwijl|maar|alors que|tandis que|mais)\b",plain,flags=re.I) if c.strip() and not _V1021_WHETHER_RE.search(c)]
+    rest=' . '.join(clauses)
+    return bool(_V1021_PEOPLE_RE.search(rest) or (_V1021_WAGE_RE.search(rest) and _V1021_PAID_RE.search(rest)))
 
 def _v1017_process_description(text):
     """Says what we do, step by step, and promises no result: no figure, no absolute word, no statement of what workers get."""
@@ -7953,6 +7978,9 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     social_conclusion=washing_conclusion(social_score,social_fs,social_splits.get('substantiation_risk',50),social_splits.get('external_context_risk',0))
     green_conclusion=green_washing_conclusion(green_score,green_fs,green_splits.get('substantiation_risk',50),green_splits.get('external_context_risk',0),audience)
     green_score,overall,empco_blacklist_floor=_v93_apply_empco_blacklist_floor(green_score,overall,green_fs,audience)
+    social_score,overall,_social_label_floor=_v1022_apply_social_label_floor(social_score,overall,social_fs,audience)
+    if _social_label_floor:
+        social_conclusion=str(social_conclusion)+_V1022_SOCIAL_FLOOR_TEXT.format(band=level(social_score).lower())
     if empco_blacklist_floor:
         # v93.52: this always said "Automatic Very high", regardless of what the floor
         # actually raised the score to -- since v93.51 scaled the floor down by audience
@@ -7995,7 +8023,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     _inv_summary=scan_inventory.get('summary',{}) if isinstance(scan_inventory,dict) else {}
     analysed_page_count=max(0,_inv_summary.get('reviewed_total',len(pages))-_inv_summary.get('retrieved_not_analysed',0))
     methodology=('The scan reads what a company says in public about the environment and people. It highlights claims that may be too vague, lack proof or conflict with information from other sources, and gives one risk score for green claims and one for social claims.\n\n'
-        'The assessment is mainly based on EU rules: EmpCo (Directive (EU) 2024/825) for messages to consumers, and the Forced Labour Regulation for claims about products and supply chains. The latter applies from 14 December 2027.\n\n'
+        'The assessment is mainly based on EmpCo (Directive (EU) 2024/825), the EU rules for messages to consumers. The EU Forced Labour Regulation bans products made with forced labour from 14 December 2027. It is not a rule on claims, but it adds context for forced-labour risks in products and supply chains.\n\n'
         'The methodology document below explains what we read, what we flag and what the scores mean.')
     _no_green=(not green_fs) or is_placeholder_finding(green_fs[0].get('type',''))
     _no_social=(not social_fs) or is_placeholder_finding(social_fs[0].get('type',''))
@@ -8938,6 +8966,16 @@ def _rate_limit_refund(client,bucket):
         events=_RATE_EVENTS.get((client,bucket))
         if events:
             events.pop()
+
+def _reserve_report_mail(report_id,email):
+    """v101.17: one place for the two e-mail limits. A mail that is refused must not use up the other limit either: before, five refused mails to one
+    address used up the limit of the report, and the same report could then not be sent to anyone else."""
+    if not _rate_limit_allowed(report_id,'report_one',5):
+        return False
+    if not _rate_limit_allowed(email.lower(),'report_to',5):
+        _rate_limit_refund(report_id,'report_one')
+        return False
+    return True
 
 def send_report_pdf_email(to_email,pdf_bytes,company_name,stamp):
     """Email the generated company-report PDF as an attachment via Brevo's transactional-email API.
@@ -11466,7 +11504,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload,err=self._resolve_report_payload(data)
                 if err is not None: return err
                 _report_id=hashlib.sha256(str(data.get('report_token') or data.get('_report_token') or payload.get('_report_signature') or '').encode('utf-8')).hexdigest()
-                if not (_rate_limit_allowed(_report_id,'report_one',5) and _rate_limit_allowed(email.lower(),'report_to',5)):
+                if not _reserve_report_mail(_report_id,email):
                     return self._json({'error':'This report or address has reached the limit for emails. Try again later, or download the PDF.'},429)
                 def give_back():                       # v101.13: only mails that may have left count for the report and the address
                     _rate_limit_refund(_report_id,'report_one'); _rate_limit_refund(email.lower(),'report_to')
@@ -13280,6 +13318,52 @@ def _v1013_rights_explanation(text):
     listed=missing[0] if len(missing)==1 else ', '.join(missing[:-1])+' and '+missing[-1]
     return 'Human-rights or labour-rights wording is a high-sensitivity claim: this passage does not show '+listed+'. Back up what it does mention with scope and results.'
 
+# v101.17: external review of v101.16.
+# 1. A self-made label about SOCIAL characteristics is a "sustainability label" too (Directive 2024/825: a mark about environmental or social
+#    characteristics), so UCPD Annex I point 2a applies to it unless it rests on a certification scheme or a public authority.
+_V1022_SOCIAL_LABEL_RE=re.compile(
+    r"\b(?:our|own|ons|onze|eigen|notre|nos|propre)\b[^.;:!?]{0,40}?\b(?:label|badge|seal|keurmerk|kwaliteitsmerk|trust ?mark)\b"
+    r"|\b(?:label|badge|seal|keurmerk|kwaliteitsmerk)\b[^.;:!?]{0,50}?\b(?:guarantees?|ensures?|shows?|proves?|certif\w*|garandeert|garanderen|waarborgt|toont|bewijst|garantit|prouve)\b",
+    re.I)
+
+def _v1022_self_declared_social_label(text):
+    t=str(text or '')
+    return bool(_V1022_SOCIAL_LABEL_RE.search(t)) and not _names_recognized_certification_scheme(t,_RECOGNIZED_SOCIAL_CERTIFICATION_SCHEMES)
+
+def _v1022_social_label_signal():
+    date_note=(' (EmpCo wording-pattern match, Directive (EU) 2024/825 applicable since 27 September 2026)' if _empco_applicable_now()
+               else ' (EmpCo readiness indicator, Directive (EU) 2024/825 applies from 27 September 2026)')
+    return ('Potential EmpCo blacklisted-practice indicator (Annex I point 2a): the wording presents a label about social characteristics. A sustainability label '
+            'covers environmental AND social characteristics, so a self-made label of this kind is automatically unfair unless it rests on a qualifying '
+            'certification scheme or is established by a public authority.'+date_note)
+
+_V1022_LABEL_NOTE=(' A self-made label about social characteristics is on the EU list of unfair practices unless it rests on a certification scheme or a '
+                   'public authority: use a recognised scheme, or do not show the label.')
+
+# 2. A claim about recycled CONTENT is not a claim that the product can be recycled: the example does not add one, and the proof list does not ask for it.
+_V1022_RECYCLED_CONTENT_RE=re.compile(r"\brecycled\b|\bgerecycleerd\w*|\brecycl\u00e9\w*",re.I)
+_V1022_RECYCLABLE_RE=re.compile(r"recyclable|recycleerbaar|recycl\w*bles?\b|can be recycled|kan worden gerecycleerd|kunnen worden gerecycleerd|"
+                                r"peu(?:t|vent) \u00eatre recycl|te recycleren|\u00e0 recycler",re.I)
+_V1022_RECYCLABILITY_SENTENCE_RE=re.compile(r"can be (?:recycled|returned|reused)|recyclable|recyclables|recycleerbaar|kan(?:nen)? (?:worden )?(?:gerecycleerd|teruggebracht)|"
+                                            r"worden gerecycleerd|peu(?:t|vent) \u00eatre (?:recycl|retourn)|sont recyclables|est recyclable|via la collecte|resold or recycled",re.I)
+
+def _v1022_recycled_content_only(text):
+    t=str(text or '')
+    return bool(_V1022_RECYCLED_CONTENT_RE.search(t)) and not _V1022_RECYCLABLE_RE.search(t)
+
+def _v1022_without_recyclability(example):
+    s=str(example or '')
+    parts=re.split(r'(?<=[.!?])\s+(?=[A-Z\u00c0-\u00de{"])',s.strip().strip('"'))
+    if len(parts)<2:
+        return s
+    kept=[parts[0]]+[p for p in parts[1:] if not _V1022_RECYCLABILITY_SENTENCE_RE.search(p)]
+    if len(kept)==len(parts):
+        return s
+    return ('"' if s.lstrip().startswith('"') else '')+' '.join(kept)+('"' if s.rstrip().endswith('"') else '')
+
+_V1022_RECYCLED_NOTE=("A recycled-content claim must say how much, of what, and checked against which standard (EmpCo Annex I points 4a and 4b; UCPD Article 6). "
+                      "Say nothing about recyclability unless you also claim it and hold the proof for that. Use it only if you hold the supplier's proof of recycled content.")
+
 def enrich_social_finding(f, trigger=''):
     analysis_text=_v93_analysis_text(f)
     f['regulatory_signal']=social_blacklisted_indicator(f.get('type',''), trigger, analysis_text)
@@ -13290,6 +13374,10 @@ def enrich_social_finding(f, trigger=''):
     # (unlike the specific environmental practices in points 2a/4a/4b/4c/10a) -- they are always
     # assessed case-by-case under general UCPD rules, so this is explicitly False here.
     f['blacklisted_practice_indicator']=False
+    _social_label=_v1022_self_declared_social_label(analysis_text)           # v101.17: Annex I point 2a covers a label about social characteristics too
+    if _social_label:
+        f['blacklisted_practice_indicator']=True
+        f['regulatory_signal']=_v1022_social_label_signal()
     # v93.36: mirrors the green-claim risk downgrade above for a named certification scheme.
     # Reported live on Delhaize: a human-rights claim naming Fairtrade-certified bananas in the
     # same sentence still displayed as "High" risk, identically to a claim with no named
@@ -13312,6 +13400,8 @@ def enrich_social_finding(f, trigger=''):
     f['rewrite_lang']=_rewrite_lang(analysis_text)
     f['rewrite_example']=rewrite_examples.example(f['rewrite_key'],'','',f['rewrite_lang'])
     f['rewrite_note']=rewrite_examples.note(f['rewrite_key'],_rw_trigger,f.get('type',''),'en')     # v101.5: the explanation is always English; only the wording follows the claim's language
+    if _social_label:
+        f['rewrite_note']=str(f.get('rewrite_note') or '')+_V1022_LABEL_NOTE
     f['pre_publication_decision']='Do not publish/reuse without legal/compliance and evidence review.' if f.get('risk')=='High' and not is_placeholder_finding(f.get('type','')) else 'Can normally proceed only after standard evidence and wording review.'
     return f
 

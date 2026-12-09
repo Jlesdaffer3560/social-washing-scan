@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_16_intro_text'
+    assert app.APP_VERSION == 'hostable_v101_17_review_fixes_3'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -12052,7 +12052,9 @@ def test_v10112_an_email_needs_the_access_code_and_a_report_is_not_sent_endlessl
     source = open('app.py', encoding='utf-8').read()
     route = source[source.index("if self.path=='/api/report/email':"):]
     route = route[:route.index('send_report_pdf_email(')]
-    assert '_access_gate(client,data)' in route and "'report_one'" in route and "'report_to'" in route
+    assert '_access_gate(client,data)' in route and '_reserve_report_mail(' in route
+    helper = source[source.index('def _reserve_report_mail('):]
+    assert "'report_one'" in helper[:700] and "'report_to'" in helper[:700]
     assert 'access_code:getAccessCode(),detail:' in open('frontend.html', encoding='utf-8').read()
 
 
@@ -12142,3 +12144,108 @@ def test_v10113_nothing_is_sent_after_the_time_limit(monkeypatch):
     monkeypatch.setattr(ai_layer.SPEND, 'settle', lambda held, spent: settled.append((held, spent)))
     monkeypatch.setattr(ai_layer, '_read_batch', lambda *a: pytest.fail('sent'))
     assert ai_layer._read_in_slot(0, None, 'm', 'c', [], 1.5)[0] == [] and settled == [(1.5, 0.0)]
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# v101.17: external review of v101.16
+# ---------------------------------------------------------------------------------------------------------------------------
+def _v10117_social(text):
+    found = [f for f in app.detect_claims(text) if f.get('matched_phrase')]
+    assert found, text
+    return app.enrich_social_finding(dict(found[0]), found[0].get('matched_phrase', ''))
+
+
+@pytest.mark.parametrize('text', [
+    'Our own Fair Work label guarantees fair wages for everyone who makes our products.',
+    'Look for our Fair Work label: it guarantees decent working conditions for all workers in our supply chain.',
+    'Ons eigen Fair Work-label garandeert eerlijke lonen voor iedereen die onze producten maakt.',
+])
+def test_v10117_a_self_made_label_about_social_characteristics_is_on_the_annex_i_list(text):
+    f = _v10117_social(text)
+    assert f['blacklisted_practice_indicator'] is True and f['legal_basis_category'] == 'prohibited'
+    assert 'point 2a' in f['regulatory_signal'] and 'self-made label' in f['rewrite_note']
+
+
+@pytest.mark.parametrize('text', [
+    'Our Fairtrade label guarantees fair wages for the farmers who grow our cocoa.',
+    'We pay a living wage to all employees.',
+    'Our company respects human rights across its supply chain.',
+])
+def test_v10117_other_social_claims_stay_case_by_case(text):
+    f = _v10117_social(text)
+    assert f['blacklisted_practice_indicator'] is False and f['legal_basis_category'] == 'problematic'
+
+
+def test_v10117_a_social_label_raises_the_social_and_overall_score_but_a_group_document_does_not():
+    flagged = [{'blacklisted_practice_indicator': True}]
+    assert app._v1022_apply_social_label_floor(30, 40, flagged) == (75, 75, True)
+    assert app._v1022_apply_social_label_floor(80, 70, flagged) == (80, 75, True)
+    assert app._v1022_apply_social_label_floor(30, 40, [{'blacklisted_practice_indicator': True, 'from_group_document': True}]) == (30, 40, False)
+    assert app._v1022_apply_social_label_floor(30, 40, [{'blacklisted_practice_indicator': False}]) == (30, 40, False)
+
+
+@pytest.mark.parametrize('text, expected', [
+    ('We monitor whether our suppliers pay a living wage, while our company pays a living wage.', ''),
+    ('We check whether our suppliers pay a living wage; our workers receive a living wage.', ''),
+    ('Wij controleren of onze leveranciers een leefbaar loon betalen, terwijl onze werknemers een leefbaar loon ontvangen.', ''),
+    ('We monitor whether our suppliers pay a living wage.', 'verify'),
+])
+def test_v10117_only_the_whether_clause_is_a_check(text, expected):
+    item = {'type': 'Human-rights / labour-rights claim', 'claim': text, 'full_claim_text': text, 'matched_phrase': 'living wage'}
+    assert app._v1015_reason_to_leave(item, {'language': 'en' if text.startswith('We') else 'nl', 'country': 'be'})[0] == expected
+
+
+def test_v10117_a_recycled_content_claim_gets_no_recyclability_promise():
+    for text in ('Our bags are made of 40% recycled plastic.', 'Onze zakken bestaan uit 40% gerecycleerd plastic.', 'Nos sacs contiennent 40 % de plastique recyclé.'):
+        found = [f for f in app.detect_green_claims(text) if f.get('matched_phrase')]
+        f = app.enrich_green_finding(dict(found[0]), found[0].get('matched_phrase', ''))
+        assert f['rewrite_key'] == 'recycl'
+        assert not re.search(r'can be recycled|recycleerbaar|worden gerecycleerd|recyclables?|via la collecte', f['rewrite_example']), f['rewrite_example']
+        assert 'Say nothing about recyclability' in f['rewrite_note']
+        checklist = app.green_evidence_checklist(f)
+        assert 'supplier proof of the recycled content' in checklist and 'certification scheme owner' not in checklist
+    assert app._v1022_without_recyclability('"A is recycled. A can be recycled in Belgium."') == '"A is recycled."'
+    assert app._v1022_recycled_content_only('Our bags are 100% recyclable and made of recycled plastic.') is False
+
+
+def test_v10117_the_proof_list_follows_the_kind_of_claim_not_a_word_in_the_explanation():
+    f = {'type': 'Recycled / recyclable material claim', 'issue': 'No certification or verification basis is shown.', 'claim': 'We use recycled paper.'}
+    assert 'certification scheme owner' not in app.green_evidence_checklist(f)
+    assert 'certification scheme owner' in app.green_evidence_checklist({'type': 'Sustainability label / certification claim', 'issue': ''})
+
+
+def test_v10117_a_refused_mail_does_not_use_up_the_limit_of_the_report():
+    import uuid
+    report, address = uuid.uuid4().hex, uuid.uuid4().hex + '@example.com'
+    others = [uuid.uuid4().hex for _ in range(5)]
+    assert all(app._reserve_report_mail(r, address) for r in others)            # the address is now at its limit
+    assert not any(app._reserve_report_mail(report, address) for _ in range(5)) # five refusals
+    for _ in range(5):                                                          # the report can still be sent to other people
+        assert app._reserve_report_mail(report, uuid.uuid4().hex + '@example.com')
+
+
+def test_v10117_the_full_report_ends_with_the_sources_reviewed():
+    import io, pypdf
+    import report_pdf as rp
+    data = _pdf_test_data([_pdf_finding(1, 'Generic environmental claim', 'High', 'Our products are good for the planet and the climate.', 70, source='page1')])
+    data['version'] = 'hostable_v101_17_review_fixes_3'
+    data['ai_used'] = False
+    data['scan_inventory'] = {'website_pages': [{'url': f'https://www.acme.example/page{i}', 'source_type': 'Website page', 'analysis_status': 'Retrieved and analysed'} for i in range(12)],
+                              'documents': [], 'failed_fetches': [{'url': 'https://www.acme.example/missing', 'http_status': 404}],
+                              'skipped_duplicate': [{'url': 'https://www.acme.example/copy', 'reason': 'same page'}], 'domains': ['acme.example'],
+                              'summary': {'website_pages_reviewed': 12, 'domains_reviewed': 1}}
+    text = ' '.join(' '.join(pg.extract_text().split()) for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data))).pages)
+    assert 'Sources reviewed' in text and 'Scan version v101.17' in text and 'AI reader not used' in text
+    assert 'Could not be retrieved (HTTP 404)' in text and 'Left out: the same page was already read' in text
+    assert 'listed in the appendix at the end of this report' in text
+    assert 'Sources reviewed' not in ' '.join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data, 'summary'))).pages)
+
+
+def test_v10117_the_texts_are_consistent_with_the_law_and_the_code():
+    import io, pypdf
+    html = open('frontend.html', encoding='utf-8').read()
+    assert 'Once EmpCo applies' not in html and 'for claims about forced labour, sourcing and traceability' not in html
+    source = open('app.py', encoding='utf-8').read()
+    assert 'for claims about products and supply chains' not in source and 'It is not a rule on claims' in source
+    text = ' '.join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(__import__('methodology_pdf').build_methodology_pdf())).pages)
+    assert 'low starting score' in ' '.join(text.split())
+

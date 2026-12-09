@@ -225,7 +225,8 @@ def page_labels_and_scores():
              bullets(['The <b>Global</b> score mainly follows the higher of the Green and Social scores.',
                       'Material for <b>consumers</b> weighs most; material for investors or internal use scores lower.',
                       'A few claims alone do not reach the top band, unless they match the EU list or outside reports support them.',
-                      'A match with the EU list in consumer material normally puts the Green and Global scores at <b>75 or higher</b>.',
+                      'A match with the EU list in consumer material normally puts the Global score, and the Green or Social score it belongs to, at <b>75 or higher</b>.',
+                      'If no material claim is found, a low starting score applies. It means that no problem claim was found in what was read; it does not mean the company’s practices were checked.',
                       'If about 40% or more of the pages could not be read and no claim was found, you see <b>Inconclusive</b> instead of a score.']),
              gap(5), section_title('The law behind it'),
              lines([('EmpCo', 'Directive (EU) 2024/825, which amends the Unfair Commercial Practices Directive (UCPD). The main framework for '

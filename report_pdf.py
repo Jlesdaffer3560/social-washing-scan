@@ -23,6 +23,7 @@ expected, not a bug.
 """
 from __future__ import annotations
 
+import datetime
 import io
 import re
 from collections import Counter
@@ -2065,7 +2066,7 @@ def assessment_basis(data):
     return _two_columns(left, right, .42)
 
 
-def coverage_sources_methodology(data, limit=5):
+def coverage_sources_methodology(data, limit=5, appendix=False):
     pages, documents, summary = scan_inventory_items(data)
     combined = pages + documents
     shown = combined[:max(1, limit)]
@@ -2092,7 +2093,8 @@ def coverage_sources_methodology(data, limit=5):
         else:                                                  # "retrieved" says nothing new here
             lines.append("• " + t(re.sub(r"\s+-\s+Retriev.*$", "", inventory_source_label(item))))
     if len(combined) > len(shown):
-        lines.append(f"• + {len(combined) - len(shown)} additional reviewed source(s) listed in the online scan")
+        where = "listed in the appendix at the end of this report" if appendix else "listed in the online scan"
+        lines.append(f"• + {len(combined) - len(shown)} additional reviewed source(s) {where}")
     left = [Paragraph("REVIEWED PAGES AND DOCUMENTS", RS["label"]), Paragraph(esc(count_line), RS["body_ink"]),
             Paragraph("<br/>".join(lines) if lines else "Source list not available.", RS["small"])]
     confidence = clean_text(metadata(data)["confidence"])
@@ -2207,11 +2209,66 @@ def _about_flow(data, with_external, external_limit, source_limit):
     if scope is not None:
         flow += [Spacer(1, 4 * mm), scope]
     flow += [Spacer(1, 4 * mm), entity_context_bar(data),
-             KeepTogether([section_title("What we looked at"), coverage_sources_methodology(data, min(source_limit, 5))]),
+             KeepTogether([section_title("What we looked at"), coverage_sources_methodology(data, min(source_limit, 5), appendix=True)]),
              KeepTogether([section_title("Scope and legal frame"), assessment_basis(data)]),
              KeepTogether([section_title("How scores and findings are determined"),
                            Paragraph(esc(_SCORE_WEIGHTING_METHODOLOGY_NOTE), RS["small"]), Spacer(1, 2 * mm),
                            Paragraph(esc(_FINDING_SELECTION_METHODOLOGY_NOTE), RS["small"])])]
+    return flow
+
+
+_APPENDIX_MAX_ROWS = 150
+
+
+def _scan_details_line(data):
+    """v101.17: version, date and whether the AI reader was used: what a reader needs to place the sample behind the scores."""
+    parts = []
+    match = re.search(r"v(\d+)_(\d+)", str(data.get("version") or ""))
+    if match:
+        parts.append(f"scan version v{match.group(1)}.{match.group(2)}")
+    stamp = clean_text(data.get("analysis_date") or "")
+    if stamp:
+        try:
+            moment = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            stamp = f"{moment.day} {moment.strftime('%B %Y')}"
+        except ValueError:
+            pass
+        parts.append(f"analysed {stamp}")
+    if "ai_used" in data:
+        parts.append("AI reader used" if data.get("ai_used") else "AI reader not used (fixed rules only)")
+    return " · ".join(parts)
+
+
+def _sources_appendix_flow(data, max_rows=_APPENDIX_MAX_ROWS):
+    """v101.17: the full report lists every page and document the scan read, and those it left out or could not retrieve, so that a forwarded
+    PDF still shows the sample behind the scores (before, it showed five and referred to the online scan for the rest)."""
+    pages, documents, _summary = scan_inventory_items(data)
+    inventory = data.get("scan_inventory") or {}
+    rows = [(item, clean_text(item.get("analysis_status") or "") or "Reviewed") for item in pages + documents]
+    for key, label in (("skipped_outdated", "Left out: outdated"), ("skipped_other_entity", "Left out: about another company"),
+                       ("skipped_duplicate", "Left out: the same page was already read"), ("failed_fetches", "Could not be retrieved")):
+        for item in inventory.get(key) or []:
+            if isinstance(item, dict):
+                code = clean_text(item.get("http_status") or "")
+                rows.append((item, label + (f" (HTTP {code})" if code and key == "failed_fetches" else "")))
+    if not rows:
+        return []
+    intro = "Every page and document this scan read, and the ones it left out or could not retrieve. Use the list to check the sample behind the scores."
+    details = _scan_details_line(data)
+    flow = page_heading("Appendix", "Sources reviewed", intro)
+    if details:
+        flow += [Paragraph(esc(details[:1].upper() + details[1:]), RS["small"]), Spacer(1, 3 * mm)]
+    body = [[Paragraph("SOURCE", RS["label"]), Paragraph("STATUS", RS["label"])]]
+    for item, status in rows[:max_rows]:
+        url = _web_address(item.get("url") or item.get("canonical_final_url"))
+        source = Paragraph(web_link(url, R_W * .7 - 14, RS["small"]), RS["small"]) if url else Paragraph(t(inventory_source_label(item)), RS["small"])
+        body.append([source, Paragraph(t(status), RS["small"])])
+    table = Table(body, colWidths=[R_W * .7, R_W * .3], repeatRows=1)
+    table.setStyle(TableStyle([("LINEBELOW", (0, 0), (-1, -1), .5, LINE), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                               ("LEFTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
+    flow.append(table)
+    if len(rows) > max_rows:
+        flow += [Spacer(1, 3 * mm), Paragraph(f"+ {len(rows) - max_rows} more source(s) are not listed here.", RS["small"])]
     return flow
 
 
@@ -2303,6 +2360,9 @@ def _build_once(data, external_limit=6, excerpt_chars=320, source_limit=8, total
 
     flow.append(PageBreak())
     flow += _about_flow(data, with_external=not signals, external_limit=external_limit, source_limit=source_limit)
+    appendix = _sources_appendix_flow(data)
+    if appendix:
+        flow += [PageBreak()] + appendix
     doc.build(flow, onFirstPage=draw_footer, onLaterPages=draw_footer)
     return buffer.getvalue()
 
