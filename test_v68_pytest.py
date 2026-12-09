@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_19_timings_and_control_set'
+    assert app.APP_VERSION == 'hostable_v101_20_unreadable_sites'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -12227,14 +12227,14 @@ def test_v10117_the_full_report_ends_with_the_sources_reviewed():
     import io, pypdf
     import report_pdf as rp
     data = _pdf_test_data([_pdf_finding(1, 'Generic environmental claim', 'High', 'Our products are good for the planet and the climate.', 70, source='page1')])
-    data['version'] = 'hostable_v101_19_timings_and_control_set'
+    data['version'] = 'hostable_v101_20_unreadable_sites'
     data['ai_used'] = False
     data['scan_inventory'] = {'website_pages': [{'url': f'https://www.acme.example/page{i}', 'source_type': 'Website page', 'analysis_status': 'Retrieved and analysed'} for i in range(12)],
                               'documents': [], 'failed_fetches': [{'url': 'https://www.acme.example/missing', 'http_status': 404}],
                               'skipped_duplicate': [{'url': 'https://www.acme.example/copy', 'reason': 'same page'}], 'domains': ['acme.example'],
                               'summary': {'website_pages_reviewed': 12, 'domains_reviewed': 1}}
     text = ' '.join(' '.join(pg.extract_text().split()) for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data))).pages)
-    assert 'Sources reviewed' in text and 'Scan version v101.19' in text and 'AI reader not used' in text
+    assert 'Sources reviewed' in text and 'Scan version v101.20' in text and 'AI reader not used' in text
     assert 'Could not be retrieved (HTTP 404)' in text and 'Left out: the same page was already read' in text
     assert 'listed in the appendix at the end of this report' in text
     assert 'Sources reviewed' not in ' '.join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data, 'summary'))).pages)
@@ -12418,4 +12418,188 @@ def test_v10119_the_control_set_lists_companies_with_a_site_and_nothing_secret()
     assert len(companies) >= 8 and len({c['key'] for c in companies}) == len(companies)
     assert all(c['url'].startswith('https://') and c['name'] for c in companies)
     assert 'regression/runs/' in open('.gitignore', encoding='utf-8').read()
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# v101.20: sites that hold the connection, block reading or load their text with JavaScript
+# ---------------------------------------------------------------------------------------------------------------------------
+class _FakeResponse:
+    def __init__(self, payload):
+        self._payload = json.dumps(payload).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self, *args):
+        return self._payload
+
+
+_REAL_IS_PRIVATE = app.is_private
+_LONG_TEXT = 'Our sustainability programme explains how we reduce emissions in our own operations and in the supply chain. ' * 3
+
+
+@pytest.fixture
+def fresh_hosts(monkeypatch):
+    monkeypatch.setattr(app, '_HOST_STATE', {})
+    monkeypatch.setattr(app, 'ENABLE_READER_FALLBACK', True)
+    monkeypatch.setattr(app, 'TAVILY_API_KEY', 'test-key')
+    monkeypatch.setattr(app, 'is_private', lambda host: False)          # the example hosts of these tests do not resolve
+    monkeypatch.delenv('TAVILY_EXTRACT_FALLBACK', raising=False)
+
+
+def test_v10120_a_site_that_does_not_answer_is_read_through_the_reader_after_two_timeouts(monkeypatch, fresh_hosts):
+    direct, reader = [], []
+
+    def stalled(url, **kwargs):
+        direct.append(url)
+        raise TimeoutError('The read operation timed out')
+
+    def read(url, timeout=9):
+        reader.append(url)
+        return _LONG_TEXT
+    monkeypatch.setattr(app, '_open_public_url', stalled)
+    monkeypatch.setattr(app, 'fetch_reader_text', read)
+    for n in range(5):
+        text, kind, method, *_ = app.fetch_page_content(f'https://slow.example/page{n}', timeout=8)
+        assert text == _LONG_TEXT and method == 'reader_fallback'
+    assert len(direct) == 2 and len(reader) == 5                         # pages 3, 4 and 5 did not wait for the direct route
+
+
+def test_v10120_a_site_that_says_no_is_not_treated_as_one_that_stalls(monkeypatch, fresh_hosts):
+    import io
+    from urllib.error import HTTPError
+    direct = []
+
+    def refuse(url, **kwargs):
+        direct.append(url)
+        raise HTTPError(url, 403, 'Forbidden', {}, io.BytesIO(b''))
+    monkeypatch.setattr(app, '_open_public_url', refuse)
+    monkeypatch.setattr(app, 'fetch_reader_text', lambda url, timeout=9: _LONG_TEXT)
+    for n in range(4):
+        app.fetch_page_content(f'https://blocking.example/page{n}', timeout=8)
+    assert len(direct) == 4
+
+
+def test_v10120_a_block_page_from_the_reader_goes_on_to_tavily_extract(monkeypatch, fresh_hosts):
+    import io
+    from urllib.error import HTTPError
+    seen = []
+
+    def refuse(url, **kwargs):
+        raise HTTPError(url, 403, 'Forbidden', {}, io.BytesIO(b''))
+
+    def extract(req, timeout=0):
+        seen.append((req.full_url, json.loads(req.data), req.headers))
+        return _FakeResponse({'results': [{'url': 'https://shell.example/x', 'raw_content': _LONG_TEXT}], 'failed_results': []})
+    monkeypatch.setattr(app, '_open_public_url', refuse)
+    monkeypatch.setattr(app, 'fetch_reader_text', lambda url, timeout=9: "Access Denied You don't have permission to access this page on this server.")
+    monkeypatch.setattr(app, 'urlopen', extract)
+    text, kind, method, *_ = app.fetch_page_content('https://shell.example/sustainability', timeout=8)
+    assert text == _LONG_TEXT.strip() and method == 'reader_fallback'
+    url, body, headers = seen[0]
+    assert url == 'https://api.tavily.com/extract' and body['urls'] == ['https://shell.example/sustainability'] and body['extract_depth'] == 'basic'
+    assert headers['Authorization'] == 'Bearer test-key'
+
+
+@pytest.mark.parametrize('answer', [
+    {'results': [], 'failed_results': [{'url': 'u', 'error': 'Failed to retrieve content'}]},
+    {'results': [{'url': 'u', 'raw_content': 'Too short.'}]},
+    {'results': [{'url': 'u', 'raw_content': 'Access Denied. You do not have permission to access this page.'}]},
+])
+def test_v10120_tavily_extract_without_usable_text_is_an_error(monkeypatch, fresh_hosts, answer):
+    monkeypatch.setattr(app, 'urlopen', lambda req, timeout=0: _FakeResponse(answer))
+    with pytest.raises(ValueError):
+        app.fetch_tavily_extract('https://example.com/page')
+
+
+def test_v10120_tavily_extract_refuses_private_addresses_and_runs_only_when_enabled(monkeypatch, fresh_hosts):
+    calls = []
+    monkeypatch.setattr(app, 'is_private', _REAL_IS_PRIVATE)
+    monkeypatch.setattr(app, 'urlopen', lambda req, timeout=0: calls.append(req) or _FakeResponse({'results': []}))
+    with pytest.raises(ValueError):
+        app.fetch_tavily_extract('http://127.0.0.1/admin')
+    with pytest.raises(ValueError):
+        app.fetch_tavily_extract('ftp://example.com/file')
+    assert calls == []
+    assert app._tavily_extract_enabled() is True
+    monkeypatch.setenv('TAVILY_EXTRACT_FALLBACK', 'off')
+    assert app._tavily_extract_enabled() is False
+    monkeypatch.delenv('TAVILY_EXTRACT_FALLBACK')
+    monkeypatch.setattr(app, 'TAVILY_API_KEY', '')
+    assert app._tavily_extract_enabled() is False
+
+
+def test_v10120_tavily_extract_is_capped_per_site_and_stops_after_repeated_failures(monkeypatch, fresh_hosts):
+    calls = []
+    monkeypatch.setattr(app, 'ENABLE_READER_FALLBACK', False)
+    monkeypatch.setattr(app, 'urlopen', lambda req, timeout=0: calls.append(1) or _FakeResponse({'results': []}))
+    for n in range(10):
+        with pytest.raises(Exception):
+            app.fetch_fallback_text(f'https://hard.example/p{n}', 9)
+    assert len(calls) == 3                                               # three failures in a row: the route is dropped for this site
+    monkeypatch.setattr(app, '_HOST_STATE', {})
+    good = []
+    monkeypatch.setattr(app, 'urlopen', lambda req, timeout=0: good.append(1) or _FakeResponse({'results': [{'raw_content': _LONG_TEXT}]}))
+    for n in range(12):
+        try:
+            app.fetch_fallback_text(f'https://ok.example/p{n}', 9)
+        except Exception:
+            pass
+    assert len(good) == 8                                                # at most eight pages per site per ten minutes
+
+
+def test_v10120_a_search_limit_reached_during_extract_warns_the_owner(monkeypatch, fresh_hosts):
+    import io
+    from urllib.error import HTTPError
+    warned = []
+    monkeypatch.setattr(app, '_notify_search_limit', lambda provider='Tavily': warned.append(provider))
+
+    def limit(req, timeout=0):
+        raise HTTPError(req.full_url, 432, 'limit', {}, io.BytesIO(b'{}'))
+    monkeypatch.setattr(app, 'urlopen', limit)
+    with pytest.raises(ValueError, match='432'):
+        app.fetch_tavily_extract('https://example.com/page')
+    assert warned == ['Tavily']
+
+
+def test_v10120_the_reader_is_skipped_after_two_failures_for_the_same_site(monkeypatch, fresh_hosts):
+    reader = []
+
+    def slow_reader(url, timeout=9):
+        reader.append(url)
+        raise TimeoutError('The read operation timed out')
+    monkeypatch.setattr(app, 'fetch_reader_text', slow_reader)
+    monkeypatch.setattr(app, 'TAVILY_API_KEY', '')
+    for n in range(5):
+        with pytest.raises(Exception):
+            app.fetch_fallback_text(f'https://zalando.example/p{n}', 9)
+    assert len(reader) == 2
+
+
+@pytest.mark.parametrize('log, expected', [
+    ([{'ok': False, 'http_status': 403, 'error': 'the website returned HTTP 403'}] * 3 + [{'ok': True}], 'The site blocks automatic reading.'),
+    ([{'ok': False, 'http_status': None, 'error': 'Direct HTML retrieval returned a thin page shell.'}] * 4, 'The site loads its text with JavaScript, which the scan cannot run.'),
+    ([{'ok': False, 'http_status': None, 'error': 'The read operation timed out'}, {'ok': False, 'error': 'Fetch exceeded the remaining crawl time budget and was abandoned.'}], 'The site answered too slowly.'),
+    ([{'ok': True, 'method': 'reader_fallback'}] * 4 + [{'ok': True, 'method': 'direct'}], 'Most pages could only be read in a reduced form, through a text-extraction service.'),
+    ([{'ok': False, 'http_status': 500, 'error': 'server error'}], ''),
+    ([], ''),
+])
+def test_v10120_the_cause_of_an_unreadable_site_is_named(log, expected):
+    assert app._v1020_failure_cause(log) == expected
+
+
+def test_v10120_the_report_and_the_screen_name_the_cause_of_an_inconclusive_scan():
+    import io, pypdf
+    import report_pdf as rp
+    data = _pdf_test_data([])
+    data.update({'result_inconclusive': True, 'inconclusive_cause': 'The site blocks automatic reading.'})
+    text = ' '.join(' '.join(pg.extract_text().split()) for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data))).pages)
+    assert 'This scan is inconclusive' in text and 'The site blocks automatic reading.' in text
+    assert 'd.inconclusive_cause' in open('frontend.html', encoding='utf-8').read()
+
+def test_v10120_the_health_check_shows_whether_tavily_extract_is_on():
+    source = open('app.py', encoding='utf-8').read()
+    assert "'tavily_extract_enabled':_tavily_extract_enabled()" in source
 

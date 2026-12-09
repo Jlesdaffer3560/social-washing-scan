@@ -1584,7 +1584,9 @@ def summary_box(data, clusters):
         details.append(f"A further {unclear} passage(s) are not clear enough to rate: see “To verify”. They are not in the score.")
     if inconclusive and not clusters:
         lead = "This scan is inconclusive."
-        details = ["Too little of the website could be read, and no claim was found in the part that could. Please run the scan again or upload the relevant documents."]
+        cause = clean_text(data.get("inconclusive_cause") or "")
+        details = ["Too little of the website could be read, and no claim was found in the part that could." + (f" {cause}" if cause else "")
+                   + " Please run the scan again or upload the relevant documents."]
     stack = [Paragraph(esc(lead), RS["lead"]), Spacer(1, 2.4 * mm), Paragraph(t(" ".join(details)), RS["body"])]
     fallback = clean_text(data.get("fallback_note") or "")
     if fallback:

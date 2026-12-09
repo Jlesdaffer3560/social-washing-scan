@@ -744,7 +744,7 @@ function renderScores(d){
     <div class="num">${inc?'&mdash;':esc(s[1])}${inc?'':'<span class="small">/100</span>'}</div>
     <div class="risk ${inc?'not-assessed':riskClass(s[2])}">${inc?'Inconclusive':esc(s[2]||'')}</div>
     ${inc?'':`<div class="score-bar"><div class="score-bar-fill" style="width:${s[1]}%"></div></div>`}
-    <div class="score-interp">${inc?'Too little of the site could be read to rate it. See the note on data reliability.':scoreInterp(s[1])}</div>
+    <div class="score-interp">${inc?'Too little of the site could be read to rate it.'+(d.inconclusive_cause?' '+esc(d.inconclusive_cause):'')+' See the note on data reliability.':scoreInterp(s[1])}</div>
     <div class="small" style="margin-top:4px">${s[3]==='global'?'Combined green + social':s[3]==='green-score'?'Environmental / EmpCo lens':'Social / forced-labour lens'}</div>
   </div>`).join('');
   // v57p: entity/sector/external-signal context is deliberately rendered as a separate,

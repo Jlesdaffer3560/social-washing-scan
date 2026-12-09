@@ -103,8 +103,8 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_19_timings_and_control_set"
-APP_RELEASE_LABEL="v101.19"
+APP_VERSION="hostable_v101_20_unreadable_sites"
+APP_RELEASE_LABEL="v101.20"
 APP_RELEASE_DATE="2026-12-05"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
@@ -1275,6 +1275,111 @@ def fetch_reader_text(url,timeout=9):
 
 
 
+# v101.20: pages that cannot be read directly. A site that does not answer (it holds the connection) or that blocks reading is noted per
+# host for ten minutes: after two failures the scan stops waiting for that route and goes to the next one. Order: direct, Reader, Tavily Extract.
+_HOST_STATE={}
+_HOST_STATE_LOCK=threading.Lock()
+_HOST_STATE_TTL_SECONDS=600
+_HOST_LIMITS={'direct_stall':2,'reader_fail':2,'extract_fail':3,'extract_calls':8}
+
+def _host_blocked(host,key):
+    with _HOST_STATE_LOCK:
+        entry=_HOST_STATE.get(host)
+        return bool(entry) and time.time()-entry['at']<_HOST_STATE_TTL_SECONDS and entry['n'].get(key,0)>=_HOST_LIMITS[key]
+
+def _host_note(host,key):
+    now=time.time()
+    with _HOST_STATE_LOCK:
+        entry=_HOST_STATE.get(host)
+        if not entry or now-entry['at']>=_HOST_STATE_TTL_SECONDS:
+            if len(_HOST_STATE)>=500:
+                for old in sorted(_HOST_STATE,key=lambda h:_HOST_STATE[h]['at'])[:100]:
+                    del _HOST_STATE[old]
+            entry=_HOST_STATE[host]={'at':now,'n':{}}
+        entry['n'][key]=entry['n'].get(key,0)+1
+
+def _host_reset(host,key):
+    with _HOST_STATE_LOCK:
+        entry=_HOST_STATE.get(host)
+        if entry:
+            entry['n'].pop(key,None)
+
+def _is_stall(err):
+    """True when a request got no answer in time (the site holds the connection), as opposed to an answer that says no."""
+    if isinstance(err,(TimeoutError,socket.timeout)):
+        return True
+    if isinstance(err,URLError) and isinstance(getattr(err,'reason',None),(TimeoutError,socket.timeout)):
+        return True
+    return 'timed out' in str(err).lower()
+
+_BLOCK_PAGE_RE=re.compile(r"access denied|you don.t have permission to access|request blocked|attention required|just a moment|verify you are (?:a )?human|"
+                          r"checking your browser|enable javascript and cookies|are you a robot|pardon our interruption|403 forbidden",re.I)
+
+def _looks_like_block_page(text):
+    """A short page that is the site's own refusal ("Access Denied", a robot check) and not its content."""
+    t=(text or '').strip()
+    return len(t)<1200 and bool(_BLOCK_PAGE_RE.search(t[:600]))
+
+def _tavily_extract_enabled():
+    return bool(TAVILY_API_KEY) and os.environ.get("TAVILY_EXTRACT_FALLBACK","1").strip().lower() not in {"0","false","no","off"}
+
+def fetch_tavily_extract(url,timeout=10):
+    """Text of a public page through Tavily Extract (their own reader, which often gets past what blocks ours). One credit buys five pages.
+    Raises ValueError when nothing usable comes back. Only used after the direct fetch and Reader failed; at most 8 pages per site per ten minutes."""
+    p=urlparse(url)
+    if p.scheme not in ('http','https') or not p.hostname:
+        raise ValueError('Invalid URL.')
+    if is_private(p.hostname):
+        raise ValueError(_blocked_host_message(p.hostname))
+    host=p.hostname.lower()
+    _host_note(host,'extract_calls')
+    payload={'urls':[url],'extract_depth':'basic','format':'text','timeout':float(max(3,min(20,timeout)))}
+    req=Request('https://api.tavily.com/extract',data=json.dumps(payload).encode(),method='POST',
+                headers={'Content-Type':'application/json','Authorization':'Bearer '+TAVILY_API_KEY})
+    try:
+        with urlopen(req,timeout=max(4,timeout+2)) as r:
+            data=json.loads(r.read().decode('utf-8',errors='ignore'))
+    except HTTPError as e:
+        if e.code in (432,433):
+            _notify_search_limit('Tavily')
+        raise ValueError(f'Tavily Extract returned HTTP {e.code}.') from e
+    items=[i for i in (data.get('results') or []) if isinstance(i,dict)]
+    raw=str((items[0] if items else {}).get('raw_content') or '')
+    text='\n'.join(' '.join(line.split()) for line in raw.splitlines() if line.strip())
+    if _looks_like_block_page(text):
+        raise ValueError('Tavily Extract returned a block page.')
+    if len(text)<120:
+        raise ValueError('Tavily Extract returned insufficient usable text.')
+    return text[:180000]
+
+def fetch_fallback_text(url,budget):
+    """Text of a page the direct fetch could not give: Reader first, then Tavily Extract. A route that keeps failing for this site is skipped."""
+    host=(urlparse(url).hostname or '').lower()
+    end=time.time()+budget
+    last=None
+    if ENABLE_READER_FALLBACK and not _host_blocked(host,'reader_fail'):
+        try:
+            text=fetch_reader_text(url,timeout=max(3,min(10,budget*(0.6 if _tavily_extract_enabled() else 1))))
+            if _looks_like_block_page(text):
+                raise ValueError('Reader returned a block page.')
+            _host_reset(host,'reader_fail')
+            return text
+        except Exception as e:
+            if _is_stall(e) or isinstance(e,HTTPError) or 'block page' in str(e):
+                _host_note(host,'reader_fail')
+            last=e
+    left=end-time.time()
+    if _tavily_extract_enabled() and left>1 and not _host_blocked(host,'extract_fail') and not _host_blocked(host,'extract_calls'):
+        try:
+            text=fetch_tavily_extract(url,timeout=max(4,min(12,left)))
+            _host_reset(host,'extract_fail')
+            return text
+        except Exception as e:
+            _host_note(host,'extract_fail')
+            last=e
+    raise last or ValueError('No fallback is available for this page.')
+
+
 def replace_tld_with_be(url):
     """If a .com domain cannot be reached, try the same host with .be."""
     parsed=urlparse(url)
@@ -1506,8 +1611,14 @@ def fetch_page_content(url,timeout=7):
     direct_error=None
     direct_short_links=[]
     direct_short_base=url
+    host=(urlparse(url).hostname or '').lower()
+    skipped_direct=False
     try:
+        if _host_blocked(host,'direct_stall'):
+            skipped_direct=True
+            raise TimeoutError('Direct retrieval was skipped: this site did not answer earlier requests in time.')
         data,ctype,final_url=_open_public_url(url,timeout=timeout,max_bytes=5000000,deadline=deadline)
+        _host_reset(host,'direct_stall')
         if 'pdf' in ctype or url.lower().split('?')[0].endswith('.pdf'):
             page_rows=[]
             text=extract_pdf_text_best_effort(data,pages_out=page_rows)
@@ -1531,16 +1642,18 @@ def fetch_page_content(url,timeout=7):
     except Exception as e:
         direct_error=e
         direct_short=''
+        if not skipped_direct and _is_stall(e):
+            _host_note(host,'direct_stall')
     remaining_for_reader=deadline-time.time()
     # A 404/410 means the page does not exist. The Reader fallback would return the site's own "page not found" screen as
     # if it were content (dandoy.be: 7 guessed paths such as /sustainability came back as "fallback pages" with 414 characters
     # of error-page text and were counted as reviewed). 401/403 still go to the fallback: those may be a scanner block.
     page_missing=isinstance(direct_error,HTTPError) and direct_error.code in (404,410)
-    if ENABLE_READER_FALLBACK and not page_missing and remaining_for_reader>1.5 and not url.lower().split('?')[0].endswith(('.xml','.txt')):
+    if (ENABLE_READER_FALLBACK or _tavily_extract_enabled()) and not page_missing and remaining_for_reader>1.5 and not url.lower().split('?')[0].endswith(('.xml','.txt')):
         try:
-            # Reader returns extracted text only, with no reliable redirect information of its
+            # Reader / Tavily Extract return extracted text only, with no reliable redirect information of their
             # own -- the best available "final URL" here is the requested url itself.
-            return fetch_reader_text(url,timeout=max(3,min(10,remaining_for_reader))), 'reader', 'reader_fallback', [], url, url
+            return fetch_fallback_text(url,max(3,min(10,remaining_for_reader))), 'reader', 'reader_fallback', [], url, url
         except Exception:
             pass
     if 'direct_short' in locals() and len(direct_short)>=120:
@@ -2089,17 +2202,19 @@ def crawl(url,max_extra_pages=None,deadline=None,log=None,candidate_source='prim
         # were the same site. homepage_link_base (which DOES fold in <base href>, correctly,
         # for resolving this page's own relative links) stays separate from this.
         homepage_trusted_host_base=homepage_final_url or url
-        if len(text)<THIN_CONTENT_CHARS and ENABLE_READER_FALLBACK and remaining()>4:
+        if len(text)<THIN_CONTENT_CHARS and (ENABLE_READER_FALLBACK or _tavily_extract_enabled()) and remaining()>4:
             try:
-                reader_text=fetch_reader_text(url,timeout=min(9,remaining()))
+                reader_text=fetch_fallback_text(url,min(9,remaining()))
                 if len(reader_text)>len(text):
                     text=reader_text; homepage_method='reader_fallback'
             except Exception:
                 homepage_method='direct_thin'
     except Exception as direct_error:
-        if ENABLE_READER_FALLBACK and remaining()>3:
+        if _is_stall(direct_error):
+            _host_note((urlparse(url).hostname or '').lower(),'direct_stall')
+        if (ENABLE_READER_FALLBACK or _tavily_extract_enabled()) and remaining()>3:
             try:
-                text=fetch_reader_text(url,timeout=min(9,remaining())); homepage_method='reader_fallback'
+                text=fetch_fallback_text(url,min(9,remaining())); homepage_method='reader_fallback'
             except Exception:
                 _log_fetch_failure(log,url,direct_error,source='homepage')
                 raise direct_error
@@ -6917,6 +7032,35 @@ def _v99_scope_notes(pages, unsupported, pref, doubtful=0, green_findings=None, 
         notes.append(f'{doubtful} passage(s) may not be claims about the company itself: they are listed to verify and are not in the score.')
     return notes
 
+def _v1020_failure_cause(crawl_log):
+    """One plain sentence on why most pages of a site could not be read (blocked, loaded by JavaScript, or too slow); '' when unclear."""
+    blocked = script = slow = fallback = attempted = 0
+    for entry in crawl_log or []:
+        if not isinstance(entry, dict):
+            continue
+        attempted += 1
+        if entry.get('ok'):
+            fallback += entry.get('method') == 'reader_fallback'
+            continue
+        error = str(entry.get('error') or '').lower()
+        if entry.get('http_status') in (401, 403, 429) or 'bot-detection' in error or 'block page' in error:
+            blocked += 1
+        elif 'thin page shell' in error or 'insufficient usable text' in error:
+            script += 1
+        elif 'timed out' in error or 'abandoned' in error or 'time budget' in error:
+            slow += 1
+    top = max(blocked, script, slow)
+    if not top:
+        if attempted and fallback / attempted >= 0.4:
+            return 'Most pages could only be read in a reduced form, through a text-extraction service.'
+        return ''
+    if blocked == top:
+        return 'The site blocks automatic reading.'
+    if script == top:
+        return 'The site loads its text with JavaScript, which the scan cannot run.'
+    return 'The site answered too slowly.'
+
+
 def _v99_not_rated(result, reason):
     """No score text anywhere when the result is inconclusive."""
     name=(result.get('company') or {}).get('company') or 'this company'
@@ -8098,11 +8242,15 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     if reliability_warning:
         screening_conclusion=f'⚠ Low confidence ({crawl_pages_failed}/{crawl_pages_attempted} pages failed) | '+screening_conclusion
     inconclusive_reason=''
+    inconclusive_cause=''
     if language_inconclusive:
         inconclusive_reason=f"most pages are in a language the scan does not assess ({', '.join(sorted(set(unsupported.values())))}), and no claim was found in the rest."
         screening_conclusion=f'Inconclusive: {inconclusive_reason} | '+screening_conclusion
     elif result_inconclusive:
         inconclusive_reason=f'too little of the site could be read ({crawl_pages_failed}/{crawl_pages_attempted} pages failed) and no claim was found.'
+        inconclusive_cause=_v1020_failure_cause(crawl_log)
+        if inconclusive_cause:
+            inconclusive_reason+=' '+inconclusive_cause
         screening_conclusion=f'Inconclusive: too little of the site could be read ({crawl_pages_failed}/{crawl_pages_attempted} pages failed) and no claim was found | '+screening_conclusion
     entity_context_indicator=build_entity_context_indicator(sec, ctx, green_targeted, social_targeted, external_verification_status)
     # v93.31: green_fs/social_fs are the FULL analysis lists (scoring, red flags, the action
@@ -8118,7 +8266,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
         'screening_conclusion':screening_conclusion,
         'empco_blacklist_floor_applied':empco_blacklist_floor,
         'data_reliability_warning':reliability_warning,
-        'result_inconclusive':result_inconclusive,
+        'result_inconclusive':result_inconclusive,'inconclusive_cause':inconclusive_cause,
         'crawl_diagnostics':{'pages_attempted':crawl_pages_attempted,'pages_failed':crawl_pages_failed,'pages_thin':crawl_pages_thin,'pages_retrieved_via_fallback':len([e for e in crawl_log if e.get('ok') and e.get('method')=='reader_fallback']),'detail':crawl_log},
         'methodology':methodology,'company':comp,'sector':sec,'context':ctx,'document_audience':audience,
         'findings':all_claims,'green_findings':green_findings_display,'social_findings':social_findings_display,
@@ -11259,7 +11407,7 @@ class Handler(BaseHTTPRequestHandler):
                                'external_search_configured':components['external_search'],
                                'report_pdf_available':report_pdf_ok,'methodology_pdf_available':methodology_pdf_ok,
                                'report_token_enabled':True,'report_signing_key_configured':_REPORT_SIGNING_KEY_CONFIGURED,
-                               'owner_alert_configured':bool(ALERT_EMAIL and BREVO_API_KEY and BREVO_SENDER_EMAIL),'ai_credit_empty_seen':bool(_OWNER_ALERT_STATE['last_seen']),'search_limit_seen':bool(_SEARCH_ALERT_STATE['last_seen']),
+                               'owner_alert_configured':bool(ALERT_EMAIL and BREVO_API_KEY and BREVO_SENDER_EMAIL),'ai_credit_empty_seen':bool(_OWNER_ALERT_STATE['last_seen']),'search_limit_seen':bool(_SEARCH_ALERT_STATE['last_seen']),'tavily_extract_enabled':_tavily_extract_enabled(),
                                'email_delivery_configured':bool(BREVO_API_KEY and BREVO_SENDER_EMAIL),'email_sender_set':bool(BREVO_SENDER_EMAIL),
                                # v91.3: surfaces the EFFECTIVE crawl-coverage config this running
                                # process actually resolved (env var if set and within its clamp,
