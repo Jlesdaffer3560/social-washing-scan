@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_23_access_codes'
+    assert app.APP_VERSION == 'hostable_v101_24_report_block'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -12227,14 +12227,14 @@ def test_v10117_the_full_report_ends_with_the_sources_reviewed():
     import io, pypdf
     import report_pdf as rp
     data = _pdf_test_data([_pdf_finding(1, 'Generic environmental claim', 'High', 'Our products are good for the planet and the climate.', 70, source='page1')])
-    data['version'] = 'hostable_v101_23_access_codes'
+    data['version'] = 'hostable_v101_24_report_block'
     data['ai_used'] = False
     data['scan_inventory'] = {'website_pages': [{'url': f'https://www.acme.example/page{i}', 'source_type': 'Website page', 'analysis_status': 'Retrieved and analysed'} for i in range(12)],
                               'documents': [], 'failed_fetches': [{'url': 'https://www.acme.example/missing', 'http_status': 404}],
                               'skipped_duplicate': [{'url': 'https://www.acme.example/copy', 'reason': 'same page'}], 'domains': ['acme.example'],
                               'summary': {'website_pages_reviewed': 12, 'domains_reviewed': 1}}
     text = ' '.join(' '.join(pg.extract_text().split()) for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data))).pages)
-    assert 'Sources reviewed' in text and 'Scan version v101.23' in text and 'AI reader not used' in text
+    assert 'Sources reviewed' in text and 'Scan version v101.24' in text and 'AI reader not used' in text
     assert 'Could not be retrieved (HTTP 404)' in text and 'Left out: the same page was already read' in text
     assert 'listed in the appendix at the end of this report' in text
     assert 'Sources reviewed' not in ' '.join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data, 'summary'))).pages)
@@ -12603,3 +12603,113 @@ def test_v10120_the_health_check_shows_whether_tavily_extract_is_on():
     source = open('app.py', encoding='utf-8').read()
     assert "'tavily_extract_enabled':_tavily_extract_enabled()" in source
 
+
+
+# ---- v101.24: reports (and policy documents) apart from the website and other documents ----
+def test_v10124_reports_in_english_dutch_and_french_are_recognised():
+    for url in ('https://www.acme.be/files/Jaarverslag-2024.pdf', 'https://www.acme.be/docs/duurzaamheidsverslag_2023.pdf',
+                'https://www.acme.be/docs/rapport-d%27activit%C3%A9-2023.pdf', 'https://www.acme.be/media/rapport-de-durabilite.pdf',
+                'https://www.acme.com/investors/annual-report-2024.pdf', 'https://www.acme.com/esg/Sustainability-Report-2023.pdf'):
+        assert app.looks_like_report_document(url), url
+        assert app.document_type_from_url(url) == 'Investor report', url
+    # the words alone on a shop or product page do not make a report
+    assert not app.looks_like_report_document('https://www.acme.com/shop/product', 'Read our sustainability report')
+    assert not app.looks_like_report_document('https://www.acme.com/sustainability', 'Our approach')
+    # a PDF with the report words at the very top is a report, whatever its file name
+    assert app.looks_like_report_document('https://www.acme.be/media/doc123.pdf', 'Duurzaamheidsverslag 2024\nInhoud')
+    assert not app.looks_like_report_document('https://www.acme.be/media/doc123.pdf', 'Productfolder tuinmeubelen.' + ' ' * 600 + 'Zie ook ons duurzaamheidsverslag.')
+
+
+def test_v10124_a_long_report_that_mentions_products_all_the_time_is_shown_as_a_report_without_changing_the_audience_of_the_scan():
+    text = 'products customers service brand offer shop store ' * 40
+    url = 'https://www.acme.be/files/rapport-annuel-2024.pdf'
+    # the audience of the scan feeds the score and stays as it was: the word count still calls this consumer material
+    assert app.classify_page_audience(url, text)['group'] == 'client_facing'
+    claims = [{'claim_text': 'Nous sommes neutres en carbone.', 'audience_group': 'client_facing', 'source_url': url},
+              {'claim_text': 'Our shop is green.', 'audience_group': 'client_facing', 'source_url': 'https://www.acme.be/shop'}]
+    app._v1024_mark_source_groups(claims, {url})
+    assert [c['source_group'] for c in claims] == ['report', 'main']
+
+
+def test_v10124_claims_are_marked_main_or_report_and_a_twin_on_the_website_is_shown_once():
+    claims = [
+        {'claim_text': 'Our packaging is 100% sustainable.', 'source_url': 'https://acme.be/packaging', 'source_label': 'Home'},
+        {'claim_text': 'Our packaging is 100% sustainable.', 'source_url': 'https://acme.be/ar.pdf', 'source_label': 'Annual report 2024'},
+        {'claim_text': 'We aim for net zero by 2040.', 'source_url': 'https://acme.be/ar.pdf', 'source_label': 'Annual report 2024'},
+        {'claim_text': 'Safe workplaces for everyone.', 'source_url': 'https://acme.be/coc.pdf', 'source_label': 'Code of conduct'},
+        {'claim_text': 'No source at all.', 'source_label': 'Home'}]
+    app._v1024_mark_source_groups(claims, {'https://acme.be/ar.pdf', 'https://acme.be/coc.pdf'})
+    assert [c['source_group'] for c in claims] == ['main', 'report', 'report', 'report', 'main']
+    assert claims[1].get('duplicate_of_main') is True and not claims[2].get('duplicate_of_main')
+    assert claims[0]['also_in_report'] == ['Annual report 2024']
+
+
+def test_v10124_only_real_reports_and_policy_pdfs_count_as_reports_not_pages_that_merely_sound_like_investor_material():
+    docs = [{'url': 'https://acme.be/', 'audience_group': 'investor'},                                   # a home page with an "investors" menu
+            {'url': 'https://acme.be/en/sustainability/due-diligence/', 'audience_group': 'internal'},   # a policy page of the website
+            {'url': 'https://acme.be/files/Jaarverslag-2024.pdf', 'audience_group': 'client_facing'},     # a report that reads like consumer text
+            {'url': 'https://acme.be/media/doc77.pdf', 'audience_group': 'client_facing'},                 # a PDF with the report words at the top
+            {'url': 'https://acme.be/files/supplier-code.pdf', 'audience_group': 'internal'},             # a policy document in PDF
+            {'url': 'https://acme.be/files/folder.pdf', 'audience_group': 'client_facing'}]                # a brochure
+    texts = {'https://acme.be/media/doc77.pdf': 'Duurzaamheidsverslag 2024\nInhoud'}
+    assert app._v1024_report_urls(docs, texts) == {'https://acme.be/files/Jaarverslag-2024.pdf', 'https://acme.be/media/doc77.pdf', 'https://acme.be/files/supplier-code.pdf'}
+
+
+def _v10124_data():
+    web = _pdf_finding(1, 'Generic environmental claim', 'High', 'Onze website zegt: alles is milieuvriendelijk bij ons.', 75, source='home')
+    web['audience_group'] = 'client_facing'; web['source_group'] = 'main'
+    rep = _pdf_finding(2, 'Climate-neutrality claim', 'High', 'Het jaarverslag zegt: wij zijn klimaatneutraal door compensatie.', 70, source='annual-report')
+    rep['audience_group'] = 'investor'; rep['source_group'] = 'report'
+    return _pdf_test_data([web, rep])
+
+
+def _v10124_text(data, detail='full'):
+    import io, pypdf
+    import report_pdf as rp
+    return ' '.join(' '.join(pg.extract_text().split()) for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data, detail))).pages)
+
+
+def test_v10124_the_reports_come_after_the_website_in_the_full_report_and_the_summary():
+    data = _v10124_data()
+    for detail in ('full', 'summary'):
+        text = _v10124_text(data, detail)
+        text = text.lower()                              # the headings are set in capitals
+        block = 'annual reports, sustainability reports and policy documents: read with more caution'
+        assert block in text, detail
+        assert text.index('alles is milieuvriendelijk bij ons') < text.index(block) < text.index('wij zijn klimaatneutraal door compensatie'), detail
+        assert 'apply to them less directly' in text, detail
+
+
+def test_v10124_without_reports_nothing_changes_and_results_without_the_field_still_work():
+    data = _v10124_data()
+    data['claim_inventory'] = data['findings'] = data['claim_inventory'][:1]
+    assert 'read with more caution' not in _v10124_text(data).lower()
+    old = _v10124_data()
+    for c in old['claim_inventory']:
+        c.pop('source_group', None)                      # an older saved result has no groups: everything is shown as before
+    assert 'read with more caution' not in _v10124_text(old).lower()
+
+
+def test_v10124_when_every_claim_comes_from_reports_they_lead_and_say_so():
+    data = _v10124_data()
+    data['claim_inventory'] = data['findings'] = data['claim_inventory'][1:]
+    for detail in ('full', 'summary'):
+        text = _v10124_text(data, detail)
+        assert 'All claims in this scan come from reports and policy documents' in text, detail
+        assert 'wij zijn klimaatneutraal door compensatie' in text and 'annual reports, sustainability reports and policy documents: read with more caution' not in text.lower(), detail
+
+
+def test_v10124_a_twin_of_a_website_claim_is_not_listed_again_among_the_reports():
+    data = _v10124_data()
+    twin = dict(data['claim_inventory'][0]); twin.update(source_group='report', audience_group='investor', duplicate_of_main=True, source_label='annual-report')
+    data['claim_inventory'] = data['findings'] = data['claim_inventory'] + [twin]
+    import report_pdf as rp
+    main, report, all_reports = rp.split_clusters(data)
+    assert [rp.claim_title(c['representative']) for c in report] == ['Climate-neutrality claim'] and not all_reports
+
+
+def test_v10124_the_start_page_shows_reports_after_the_other_claims():
+    html = open('frontend.html', encoding='utf-8').read()
+    assert 'function claimSourceGroup' in html and 'function claimsBlock' in html and 'REPORT_BLOCK_NOTE' in html
+    assert html.index("claimsBlock(d,main)") < html.index("claimsBlock(d,reports,true)")
+    assert 'Annual reports, sustainability reports and policy documents: read with more caution' in html

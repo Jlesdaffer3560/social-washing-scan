@@ -762,7 +762,12 @@ def mixed_legal_note(cluster):
             f"{rest} {'is' if rest == 1 else 'are'} judged case by case.")
 
 
-def cluster_claims(data):
+def claim_group(claim):
+    """v101.24: "report" for a claim found in an annual report, sustainability report or policy document; "main" for the website and other documents."""
+    return "report" if str(claim.get("source_group") or "") == "report" else "main"
+
+
+def cluster_claims(data, group="all"):
     rows = list(data.get("claim_inventory") or data.get("findings") or [])
     if not rows:
         rows = list(data.get("green_findings") or []) + list(data.get("social_findings") or [])
@@ -770,6 +775,10 @@ def cluster_claims(data):
     for raw in rows:
         if not isinstance(raw, dict) or not is_material(raw):
             continue
+        if group != "all" and claim_group(raw) != group:
+            continue
+        if group == "report" and raw.get("duplicate_of_main"):
+            continue                               # the same wording stands on the website: it is shown there, with the report as an extra source
         item = dict(raw)
         key = claim_title(item).lower()
         clusters.setdefault(key, {"occurrences": []})["occurrences"].append(item)
@@ -837,6 +846,37 @@ def cluster_claims(data):
         rep["_unique_wording_count"] = len(wordings)
         rep["_unique_source_count"] = len(rep["_occurrence_sources"])
     return out
+
+
+def split_clusters(data):
+    """(main, report, all_reports): the groups of claims of the website and other documents, then those of the reports. When every claim
+    comes from reports, they are the main groups and the second list is empty."""
+    main = cluster_claims(data, "main")
+    report = cluster_claims(data, "report")
+    if not main and report:
+        return report, [], True
+    return main, report, False
+
+
+_REPORT_BLOCK_TITLE = "Annual reports, sustainability reports and policy documents"
+_REPORT_BLOCK_NOTE = ("These documents are written for investors and authorities, often follow reporting standards such as CSRD, and are partly checked by an "
+                      "auditor. The consumer rules (EmpCo) apply to them less directly, so read these results with more caution. They still show which "
+                      "wording could also end up in marketing.")
+
+
+def _all_reports_flow():
+    return [Paragraph("<b>All claims in this scan come from reports and policy documents.</b> " + t(_REPORT_BLOCK_NOTE), RS["small"]), Spacer(1, 3 * mm)]
+
+
+def _report_claims_flow(report_clusters, limit):
+    """The claims of the reports, after those of the website and other documents."""
+    if not report_clusters:
+        return []
+    flow = [section_title(_REPORT_BLOCK_TITLE + ": read with more caution"), Paragraph(t(_REPORT_BLOCK_NOTE), RS["small"]), Spacer(1, 2 * mm),
+            _summary_claims_table(report_clusters, limit)]
+    if len(report_clusters) > limit:
+        flow += [Spacer(1, 2 * mm), Paragraph(f"{len(report_clusters) - limit} more group(s) of claims from reports are in the full list of findings.", RS["tiny"])]
+    return flow
 
 
 def occurrence_count_label(cluster, compact=False):
@@ -1911,8 +1951,10 @@ def full_claim_inventory_table(data, max_rows=60, ref_lookup=None):
             index += 1
             risk = f'<font color="{_hex(risk_color(claim_risk(claim)))}"><b>{t(claim_risk(claim))}</b></font>'
             excerpt = _highlight(claim, 130).replace("Context: ", "", 1)
-            body.append([Paragraph(str(index), RS["td"]), Paragraph(risk, RS["td"]),
-                         [Paragraph(excerpt, RS["td_ink"]), Spacer(1, .6 * mm), Paragraph(source_markup(claim, passage_w), RS["tiny"])]])
+            cell = [Paragraph(excerpt, RS["td_ink"]), Spacer(1, .6 * mm), Paragraph(source_markup(claim, passage_w), RS["tiny"])]
+            if claim_group(claim) == "report":
+                cell.append(Paragraph("Report or policy document: read with more caution", RS["tiny"]))
+            body.append([Paragraph(str(index), RS["td"]), Paragraph(risk, RS["td"]), cell])
     if not body:
         body.append([Paragraph("—", RS["td"]), Paragraph("—", RS["td"]), Paragraph("No material signal", RS["td"])])
     table = _group_table(("#", "RISK", "PASSAGE AND SOURCE"), body, heading_rows, [10 * mm, 19 * mm, R_W - 29 * mm])
@@ -2301,7 +2343,7 @@ def _page_one(data, clusters, cards, warning):
 def _build_once(data, external_limit=6, excerpt_chars=320, source_limit=8, total_pages=None, inventory_limit=300):
     buffer = io.BytesIO()
     doc = _document(data, buffer, total_pages)
-    clusters = cluster_claims(data)
+    clusters, report_clusters, all_reports = split_clusters(data)
     warning = reliability_panel(data)
     if not clusters:
         flow = [_Masthead(data), Spacer(1, 6 * mm), summary_box(data, clusters), section_title("Score overview"), score_row(data),
@@ -2328,6 +2370,8 @@ def _build_once(data, external_limit=6, excerpt_chars=320, source_limit=8, total
 
     flow += page_heading("Findings in detail", "Claims to fix",
                          "For each one: what you say now, why that is a problem, what to say instead and which proof to keep.")
+    if all_reports:
+        flow += _all_reports_flow()
     examples_shown = set()
     legal_seen = {}
     proof_seen = {}
@@ -2341,6 +2385,8 @@ def _build_once(data, external_limit=6, excerpt_chars=320, source_limit=8, total
         examples_shown.add(example)
     if len(clusters) > len(cards):
         flow += [Spacer(1, 4 * mm), Paragraph(f"{len(clusters) - len(cards)} group(s) of lower-priority claims are listed in the full list of findings.", RS["small"])]
+    if report_clusters:
+        flow += [Spacer(1, 8 * mm), CondPageBreak(85 * mm)] + _report_claims_flow(report_clusters, 15)
 
     signals, _ = external_signals(data, external_limit)
     if signals:
@@ -2375,10 +2421,10 @@ _SUMMARY_MAX_CLAIMS = 12
 _SUMMARY_MAX_VERIFY = 8
 
 
-def _summary_claims_table(clusters):
+def _summary_claims_table(clusters, limit=_SUMMARY_MAX_CLAIMS):
     left_w = R_W * .47
     body = []
-    for index, cluster in enumerate(clusters[:_SUMMARY_MAX_CLAIMS], 1):
+    for index, cluster in enumerate(clusters[:limit], 1):
         claim = cluster["representative"]
         risk = claim_risk(claim)
         title = claim_title(claim) + occurrence_count_label(cluster, compact=True)
@@ -2416,7 +2462,7 @@ def _summary_verify_flow(data):
 def _build_summary_once(data, total_pages=None, external_limit=3, source_limit=5):
     buffer = io.BytesIO()
     doc = _document(data, buffer, total_pages)
-    clusters = cluster_claims(data)
+    clusters, report_clusters, all_reports = split_clusters(data)
     warning = reliability_panel(data)
     if not clusters:                          # nothing to summarise beyond the verdict: the full layout is already short
         return _build_once(data, total_pages=total_pages)
@@ -2424,9 +2470,13 @@ def _build_summary_once(data, total_pages=None, external_limit=3, source_limit=5
     flow = _page_one(data, clusters, cards, warning) + [PageBreak()]
     flow += page_heading("Summary", "Claims to fix", "For each kind of claim: the wording on your pages and wording you can use instead. "
                          "The full report adds the reasons, the proof to keep and every passage.")
+    if all_reports:
+        flow += _all_reports_flow()
     flow.append(_summary_claims_table(clusters))
     if len(clusters) > _SUMMARY_MAX_CLAIMS:
         flow += [Spacer(1, 2 * mm), Paragraph(f"{len(clusters) - _SUMMARY_MAX_CLAIMS} more group(s) of claims in the full report.", RS["tiny"])]
+    if report_clusters:
+        flow += [Spacer(1, 6 * mm), CondPageBreak(70 * mm)] + _report_claims_flow(report_clusters, 5)
     flow += [Spacer(1, 6 * mm)] + _summary_verify_flow(data)
     signals, _ = external_signals(data, external_limit)
     if signals:

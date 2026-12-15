@@ -103,8 +103,8 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_23_access_codes"
-APP_RELEASE_LABEL="v101.23"
+APP_VERSION="hostable_v101_24_report_block"
+APP_RELEASE_LABEL="v101.24"
 APP_RELEASE_DATE="2026-12-05"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
@@ -3619,6 +3619,33 @@ EMPCO_LENS=[
 
 
 CONSUMER_TERMS=['shop','buy','product','products','service','services','customers','consumer','pricing','offer','promotion','campaign','brochure','leaflet','folder','advertising','marketing','homepage','store','brand','claims','landing page','commercial']
+# v101.24: annual and sustainability reports are shown apart from the website and other documents (their claims are read with more caution).
+# The report words exist in English, Dutch and French; a report phrase in the file name or at the top of a PDF decides on its own, because a long
+# report mentions products and customers so often that the word count of classify_page_audience() would call it consumer material. This only
+# decides where a claim is shown; the audience of the scan, which feeds the score, is still worked out by classify_page_audience().
+_REPORT_STRONG_PHRASES=('annual report','sustainability report','integrated report','esg report','csr report','impact report','annual review','csrd report',
+    'non-financial statement','sustainability statement','jaarverslag','jaarrapport','duurzaamheidsverslag','duurzaamheidsrapport','maatschappelijk verslag',
+    'mvo verslag','mvo rapport','csr rapport','csr verslag','esg rapport','esg verslag','geintegreerd verslag','geintegreerd jaarverslag','duurzaamheidsverklaring','niet financiele verklaring',
+    'rapport annuel','rapport de durabilite','rapport de developpement durable','rapport rse','rapport integre','rapport extra financier',
+    'declaration de performance extra financiere','rapport d activite','rapport de gestion')
+
+def _strip_accents_lower(value):
+    import unicodedata
+    text=unicodedata.normalize('NFKD',str(value or '').lower())
+    text=''.join(ch for ch in text if not unicodedata.combining(ch))
+    return re.sub(r"[\s_\-+.%/'’]+",' ',text.replace('%20',' '))
+
+def looks_like_report_document(url, text=''):
+    """True for an annual or sustainability report: a report phrase in the address, or a report phrase at the very top of a PDF."""
+    from urllib.parse import unquote
+    path=_strip_accents_lower(unquote(urlparse(url or '').path) if url else '')
+    if any(p in path for p in _REPORT_STRONG_PHRASES):
+        return True
+    if str(url or '').lower().split('?')[0].endswith('.pdf'):
+        head=_strip_accents_lower((text or '')[:500])
+        return any(p in head for p in _REPORT_STRONG_PHRASES)
+    return False
+
 INVESTOR_TERMS=['annual report','sustainability report','integrated report','esg report','investor','shareholder','csrd','esrs','financial report','non-financial statement','taxonomy','management report','remuneration report','annualreview']
 INTERNAL_TERMS=['policy','code of conduct','supplier code','internal','procedure','manual','guideline','governance','standard','due diligence statement','modern slavery statement']
 
@@ -3742,6 +3769,48 @@ def classify_document_audience(url, text, pages=None):
     return {'audience':aud,'empco_relevance':emp,'note':note,'channel_counts':counts,'group':group}
 
 
+# v101.24: which claims come from an annual, sustainability or policy document ("report") and which from the website and other documents ("main").
+# The result shows the two apart, the report claims after the others and with an explanation. A wording that stands both on a page of the
+# website and in a report is shown once, with the page of the website; the report is named as an extra source.
+def _v1024_claim_key(claim):
+    text=str(claim.get('full_claim_text') or claim.get('claim_text') or claim.get('claim') or '').lower()
+    return re.sub(r'\W+',' ',text).strip()[:160]
+
+def _v1024_report_urls(documents, segment_texts):
+    """The addresses among the documents checked that are an annual or sustainability report, or a policy document in PDF form. A normal page of the
+    website is never one, even when its words (investors, governance, policy) make the audience heuristic call it investor or internal material."""
+    out=set()
+    for d in documents or []:
+        url=str(d.get('url') or '')
+        if not url:
+            continue
+        pdf=urlparse(url).path.lower().endswith('.pdf')
+        if looks_like_report_document(url,segment_texts.get(url,'')) or (pdf and str(d.get('audience_group') or '') in ('investor','internal')):
+            out.add(url)
+    return out
+
+def _v1024_mark_source_groups(claims, report_urls=()):
+    for c in claims or []:
+        c['source_group']='report' if str(c.get('source_url') or '') in report_urls else 'main'
+    main_by_key={}
+    for c in claims or []:
+        key=_v1024_claim_key(c)
+        if key and c.get('source_group')=='main':
+            main_by_key.setdefault(key,c)
+    for c in claims or []:
+        if c.get('source_group')!='report':
+            continue
+        twin=main_by_key.get(_v1024_claim_key(c))
+        if twin is not None:
+            c['duplicate_of_main']=True
+            label=str(c.get('source_label') or '').strip()
+            if label:
+                found=twin.setdefault('also_in_report',[])
+                if label not in found:
+                    found.append(label)
+    return claims
+
+
 def page_name_from_url(u):
     try:
         parsed=urlparse(u)
@@ -3756,6 +3825,8 @@ def page_name_from_url(u):
 
 def document_type_from_url(u):
     low=(u or '').lower()
+    if looks_like_report_document(u):
+        return 'Investor report'
     if any(t in low for t in ['annual-report','annual_report','integrated-report','sustainability-report','esg-report','investor','csrd','report']):
         return 'Investor report'
     if any(t in low for t in ['policy','code-of-conduct','supplier-code','procedure','manual','governance','modern-slavery-statement']):
@@ -6338,6 +6409,7 @@ def _analyse_uploaded_document_impl(filename, text, company_name_hint='', compan
     for c in all_claims:
         c.setdefault('source_url', source); c.setdefault('source_label', filename or 'Uploaded document'); c.setdefault('audience_lens', audience.get('audience','Internal document')); c.setdefault('audience_group', audience.get('group','internal'))
         c['source_page']=_v97_find_pages(source,c.get('full_claim_text') or c.get('claim_text'))
+        c['source_group']='main'                 # v101.24: the document the user uploaded is the thing under review, not a report found next to a website
     attach_claim_counts_to_inventory(scan_inventory, all_claims)
     green_conclusion=green_washing_conclusion(green_score,green_fs,green_splits.get('substantiation_risk',50),green_splits.get('external_context_risk',0),audience)
     social_conclusion=washing_conclusion(social_score,social_fs,social_splits.get('substantiation_risk',50),social_splits.get('external_context_risk',0))
@@ -8173,6 +8245,8 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
         c.setdefault('audience_group', 'mixed')
         if audience.get('group')=='b2b':
             c['audience_lens']='Business-to-business (stated by you)'; c['audience_group']='b2b'
+    _seg_text={str(seg.get('url') or ''):seg.get('text','') for seg in page_segments or [] if isinstance(seg,dict)}
+    _v1024_mark_source_groups(all_claims,_v1024_report_urls(documents_checked,_seg_text))
     attach_claim_counts_to_inventory(scan_inventory, all_claims)
     # v93.30: build_confidence() used to reason about coverage purely via len(pages) -- how
     # many pages the crawler successfully FETCHED, regardless of whether their text actually

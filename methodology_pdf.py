@@ -223,11 +223,11 @@ def page_labels_and_scores():
                      ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), pad=(0, 6, 6, 7)))
     flow += [gap(4),
              bullets(['The <b>Global</b> score mainly follows the higher of the Green and Social scores.',
-                      'Material for <b>consumers</b> weighs most; material for investors or internal use scores lower.',
+                      'Material for <b>consumers</b> weighs most; material for investors or internal use scores lower. <b>Reports and policy documents</b> are shown apart: read them with more caution.',
                       'A few claims alone do not reach the top band, unless they match the EU list or outside reports support them.',
                       'A match with the EU list in consumer material normally puts the Global score, and the Green or Social score it belongs to, at <b>75 or higher</b>.',
-                      'If no material claim is found, a low starting score applies. It means that no problem claim was found in what was read; it does not mean the company’s practices were checked.',
-                      'If about 40% or more of the pages could not be read and no claim was found, you see <b>Inconclusive</b> instead of a score.']),
+                      'If no material claim is found, a low starting score applies: no problem claim was found in what was read, which is not a check of the company’s practices.',
+                      'If about 40% or more of the pages could not be read and no claim was found, the result is <b>Inconclusive</b>.']),
              gap(5), section_title('The law behind it'),
              lines([('EmpCo', 'Directive (EU) 2024/825, which amends the Unfair Commercial Practices Directive (UCPD). The main framework for '
                               'green claims; it also applies to misleading social claims. Applies since 27 September 2026.'),
