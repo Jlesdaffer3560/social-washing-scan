@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_24_report_block'
+    assert app.APP_VERSION == 'hostable_v101_25_report_weight'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -12227,14 +12227,14 @@ def test_v10117_the_full_report_ends_with_the_sources_reviewed():
     import io, pypdf
     import report_pdf as rp
     data = _pdf_test_data([_pdf_finding(1, 'Generic environmental claim', 'High', 'Our products are good for the planet and the climate.', 70, source='page1')])
-    data['version'] = 'hostable_v101_24_report_block'
+    data['version'] = 'hostable_v101_25_report_weight'
     data['ai_used'] = False
     data['scan_inventory'] = {'website_pages': [{'url': f'https://www.acme.example/page{i}', 'source_type': 'Website page', 'analysis_status': 'Retrieved and analysed'} for i in range(12)],
                               'documents': [], 'failed_fetches': [{'url': 'https://www.acme.example/missing', 'http_status': 404}],
                               'skipped_duplicate': [{'url': 'https://www.acme.example/copy', 'reason': 'same page'}], 'domains': ['acme.example'],
                               'summary': {'website_pages_reviewed': 12, 'domains_reviewed': 1}}
     text = ' '.join(' '.join(pg.extract_text().split()) for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data))).pages)
-    assert 'Sources reviewed' in text and 'Scan version v101.24' in text and 'AI reader not used' in text
+    assert 'Sources reviewed' in text and 'Scan version v101.25' in text and 'AI reader not used' in text
     assert 'Could not be retrieved (HTTP 404)' in text and 'Left out: the same page was already read' in text
     assert 'listed in the appendix at the end of this report' in text
     assert 'Sources reviewed' not in ' '.join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data, 'summary'))).pages)
@@ -12711,5 +12711,184 @@ def test_v10124_a_twin_of_a_website_claim_is_not_listed_again_among_the_reports(
 def test_v10124_the_start_page_shows_reports_after_the_other_claims():
     html = open('frontend.html', encoding='utf-8').read()
     assert 'function claimSourceGroup' in html and 'function claimsBlock' in html and 'REPORT_BLOCK_NOTE' in html
-    assert html.index("claimsBlock(d,main)") < html.index("claimsBlock(d,reports,true)")
+    assert html.index("claimsBlock(d,main,false,reports.length>0)") < html.index("claimsBlock(d,reports,true)")
     assert 'Annual reports, sustainability reports and policy documents: read with more caution' in html
+
+
+# ---- v101.25: claims that stand only in reports and policy documents count lighter, and cannot set the EmpCo minimum score ----
+def _v10125_finding(i, typ, score, black=False, src='https://a.be/home', claim=None):
+    text = claim or f'unique claim wording {i} about things'
+    return {'type': typ, 'claim': text, 'full_claim_text': text, 'claim_score': score, 'blacklisted_practice_indicator': black,
+            'source_url': src, 'dimension': 'green', 'risk_level': 'High'}
+
+
+_V10125_MIXED = {'audience': 'Mixed channel set', 'group': 'mixed'}
+
+
+def _v10125_green(findings):
+    return app.calc_green_score(findings, {'level': 'Medium'}, {}, 'text', _V10125_MIXED, None)[0]
+
+
+def test_v10125_findings_from_a_report_are_tagged_and_a_twin_of_a_website_claim_is_marked():
+    web = _v10125_finding(1, 'Generic environmental claim', 60)
+    rep = _v10125_finding(2, 'Climate-neutrality claim', 70, True, 'https://a.be/files/Jaarverslag-2024.pdf')
+    twin = _v10125_finding(3, 'Generic environmental claim', 60, False, 'https://a.be/files/Jaarverslag-2024.pdf', claim=web['claim'])
+    docs = [{'url': 'https://a.be/home', 'audience_group': 'client_facing'}, {'url': 'https://a.be/files/Jaarverslag-2024.pdf', 'audience_group': 'client_facing'}]
+    app._v1024_tag_report_findings([web, rep, twin], [], docs, [])
+    assert not web.get('from_report_document') and rep['from_report_document'] and twin['from_report_document']
+    assert not rep.get('duplicate_of_main') and twin['duplicate_of_main'] is True
+
+
+def test_v10125_a_scan_without_reports_scores_exactly_as_before():
+    findings = [_v10125_finding(1, 'Generic environmental claim', 60), _v10125_finding(2, 'Climate-neutrality claim', 70, True, 'https://a.be/x')]
+    before = _v10125_green(findings)
+    app._v1024_tag_report_findings(findings, [], [{'url': 'https://a.be/home', 'audience_group': 'client_facing'}], [])
+    assert not any(f.get('from_report_document') for f in findings) and _v10125_green(findings) == before
+
+
+def test_v10125_a_report_claim_counts_lighter_than_the_same_claim_on_the_website():
+    web = _v10125_finding(1, 'Generic environmental claim', 40)
+    as_web = _v10125_finding(2, 'Climate-neutrality claim', 70, True, 'https://a.be/home2')
+    as_report = dict(as_web, source_url='https://a.be/files/Jaarverslag-2024.pdf', from_report_document=True)
+    assert _v10125_green([web, as_report]) < _v10125_green([web, as_web])
+
+
+def test_v10125_a_twin_of_a_website_claim_adds_nothing_to_the_score():
+    web = _v10125_finding(1, 'Generic environmental claim', 60)
+    twin = dict(_v10125_finding(2, 'Generic environmental claim', 60, False, 'https://a.be/files/Jaarverslag-2024.pdf', claim=web['claim']),
+                from_report_document=True, duplicate_of_main=True)
+    assert _v10125_green([web, twin]) == _v10125_green([web])
+
+
+def test_v10125_an_annex_i_match_only_in_a_report_does_not_set_the_minimum_score():
+    rep = dict(_v10125_finding(2, 'Climate-neutrality claim', 70, True, 'https://a.be/files/Jaarverslag-2024.pdf'), from_report_document=True)
+    assert app._v93_apply_empco_blacklist_floor(10, 10, [rep], _V10125_MIXED) == (10, 10, False)
+    on_site = dict(rep, from_report_document=False)
+    assert app._v93_apply_empco_blacklist_floor(10, 10, [on_site], _V10125_MIXED)[2] is True       # on a page of the website it still does
+    social = dict(rep, dimension='social')
+    assert app._v1022_apply_social_label_floor(10, 10, [social], _V10125_MIXED)[2] is False
+
+
+def test_v10125_the_notes_say_the_claims_count_lighter():
+    assert 'count lighter in the score' in open('frontend.html', encoding='utf-8').read()
+    import report_pdf as rp
+    assert 'count lighter in the score' in rp._REPORT_BLOCK_NOTE
+    assert 'count lighter' in _methodology_text()
+
+
+# ---- v101.25: findings of the ChatGPT review (detection, duplicates, one URL key, AI twins, separate pools, legal counter, texts) ----
+def test_v10125_review_shop_pages_and_brochures_are_not_reports_but_real_titles_are():
+    t = app.looks_like_report_document
+    assert not t('https://a.be/shop/annual-reporting-offer')                              # "annual report" inside "annual reporting"
+    assert not t('https://a.be/shop/annual-report-offer')                                 # an HTML page counts only when a whole address segment is the report name
+    assert not t('https://a.be/folder.pdf', 'Buy now. See our sustainability report.')    # a brochure that refers to the report
+    assert not t('https://a.be/p.pdf', 'Productfolder\nZie ons duurzaamheidsverslag')
+    assert t('https://a.be/non-financial-statement.pdf')                                  # the hyphen of the phrase is normalised too
+    assert t('https://a.be/doc.pdf#p', 'Jaarverslag')                                      # a fragment does not hide the PDF
+    assert t('https://www.ontex.com/sustainability/reports-downloads/sustainability-report-2025/')
+    assert t('https://www.barco.com/sustainability-report')
+
+
+def test_v10125_review_the_same_wording_needs_the_same_signs_figures_and_kind():
+    key = app._v1024_claim_key
+    assert key({'claim_text': 'CO2 -30%'}) != key({'claim_text': 'CO2 +30%'})
+    assert key({'claim_text': 'x' * 160 + ' 5%'}) != key({'claim_text': 'x' * 160 + ' 90%'})
+    assert key({'claim_text': 'Same text', 'claim_type': 'Generic environmental claim'}) != key({'claim_text': 'Same text', 'claim_type': 'Climate-neutrality claim'})
+    assert key({'claim_text': 'Same   TEXT '}) == key({'claim_text': 'same text'})
+    assert key({'claim_text': '  '}) is None
+    claims = [{'claim_text': '', 'source_url': 'https://a.be/p'}, {'claim_text': '', 'source_url': 'https://a.be/ar.pdf'}]
+    app._v1024_mark_source_groups(claims, {'https://a.be/ar.pdf'})
+    assert not claims[1].get('duplicate_of_main')                                           # two empty texts are not twins
+    findings = [dict(_v10125_finding(1, 'Generic environmental claim', 50, src='https://a.be/p'), claim='', full_claim_text=''),
+                dict(_v10125_finding(2, 'Generic environmental claim', 50, src='https://a.be/ar.pdf'), claim='', full_claim_text='')]
+    app._v1024_tag_report_findings(findings, [], [{'url': 'https://a.be/ar.pdf', 'audience_group': 'investor'}], [])
+    assert findings[1]['from_report_document'] and not findings[1]['duplicate_of_main']
+
+
+def test_v10125_review_score_and_screen_name_a_report_by_the_same_address():
+    docs = [{'url': 'https://a.be/annual-report.pdf', 'audience_group': 'client_facing'}]
+    finding = _v10125_finding(1, 'Generic environmental claim', 50, src='https://a.be/annual-report.pdf#page=18')
+    app._v1024_tag_report_findings([finding], [], docs, [])
+    claim = {'claim_text': 'x', 'source_url': 'https://a.be/annual-report.pdf#page=18'}
+    app._v1024_mark_source_groups([claim], app._v1024_report_urls(docs, {}))
+    assert finding['from_report_document'] is True and claim['source_group'] == 'report'
+
+
+def test_v10125_review_an_ai_finding_that_repeats_a_website_claim_is_a_twin_once_the_lists_are_joined():
+    web = _v10125_finding(1, 'Generic environmental claim', 60)
+    ai_report = dict(_v10125_finding(2, 'Generic environmental claim', 60, src='https://a.be/files/Jaarverslag-2024.pdf', claim=web['claim']), from_ai=True)
+    joined = [web, ai_report]
+    docs = [{'url': 'https://a.be/home', 'audience_group': 'client_facing'}, {'url': 'https://a.be/files/Jaarverslag-2024.pdf', 'audience_group': 'client_facing'}]
+    app._v1024_tag_report_findings(joined, [], docs, [])
+    app._v1024_tag_report_findings(joined, [], docs, [])                                    # safe to run twice
+    assert ai_report['duplicate_of_main'] is True and not web.get('from_report_document')
+    assert _v10125_green(joined) == _v10125_green([web])
+
+
+def test_v10125_review_group_documents_and_reports_are_separate_pools():
+    own = _v10125_finding(1, 'Generic environmental claim', 50)
+    group = dict(_v10125_finding(2, 'Recyclable claim', 70), from_group_document='Parent')
+    report = dict(_v10125_finding(3, 'Comparative claim', 80, src='https://a.be/ar.pdf'), from_report_document=True)
+    kept = app._v96_discount_group_findings([own, group, report])
+    assert len(kept) == 3                                                                   # a report does not push the group finding out
+    assert sorted(f['claim_score'] for f in kept) == [42, 48, 50] or sorted(f['claim_score'] for f in kept) == sorted([50, round(70 * .6), round(80 * .6)])
+    twin = dict(report, duplicate_of_main=True)
+    assert len(app._v96_discount_group_findings([own, group, twin])) == 2
+
+
+def test_v10125_review_without_reports_the_scores_are_exactly_those_of_v10124():
+    """Golden values taken from the code of v101.24 on the same findings (consumer, mixed and investor audience; with and without a group document)."""
+    def build(dim, n):
+        rows = [('Generic environmental claim', 62, True), ('Climate-neutrality claim', 70, True), ('Recyclable claim', 40, False),
+                ('Future-performance claim', 35, False), ('Comparative claim', 30, False), ('Label claim', 55, True)][:n]
+        out = [{'type': typ, 'claim': f'claim wording number {i} about our products', 'full_claim_text': f'claim wording number {i} about our products', 'claim_score': score,
+                'blacklisted_practice_indicator': black, 'source_url': f'https://a.be/p{i}', 'dimension': dim, 'risk_level': 'High'} for i, (typ, score, black) in enumerate(rows)]
+        if n >= 2 and dim == 'green':                                  # the group document is among the green findings only
+            out[1]['from_group_document'] = 'Parent'
+        return out
+    golden = {('client_facing', 0): (12, 12), ('client_facing', 1): (56, 56), ('client_facing', 2): (62, 62), ('client_facing', 3): (65, 69), ('client_facing', 6): (73, 75),
+              ('mixed', 0): (10, 10), ('mixed', 1): (52, 52), ('mixed', 2): (57, 60), ('mixed', 3): (58, 62), ('mixed', 6): (66, 67),
+              ('investor', 0): (9, 9), ('investor', 1): (44, 44), ('investor', 2): (47, 50), ('investor', 3): (49, 52), ('investor', 6): (55, 56)}
+    labels = {'client_facing': 'Client-facing / consumer-facing communication', 'mixed': 'Mixed channel set', 'investor': 'Investor reporting'}
+    for (group, n), expected in golden.items():
+        aud = {'audience': labels[group], 'group': group}
+        got = (app.calc_green_score(build('green', n), {'level': 'Medium'}, {}, 't', aud, None)[0],
+               app.calc_score(build('social', n), {'level': 'Medium'}, {}, {}, 't', 'Acme', aud, None)[0])
+        assert got == expected, (group, n, got, expected)
+
+
+def test_v10125_review_missing_or_odd_values_do_not_break_the_marking():
+    assert app._v1024_report_urls([None, {}, {'url': ''}], None) == set()
+    twin_target = {'claim_text': 'Same claim.', 'source_url': 'https://a.be/p', 'also_in_report': None}
+    report = {'claim_text': 'Same claim.', 'source_url': 'https://a.be/ar.pdf', 'source_label': 'Annual report'}
+    app._v1024_mark_source_groups([twin_target, report, None], {'https://a.be/ar.pdf'})
+    assert twin_target['also_in_report'] == ['Annual report']
+
+
+def test_v10125_review_the_legal_counter_is_split_and_the_texts_are_careful():
+    html = open('frontend.html', encoding='utf-8').read()
+    assert 'counted separately, below' in html and 'potentially prohibited (UCPD Annex I) and' in html and 'Also in: ' in html
+    import report_pdf as rp
+    for note in (rp._REPORT_BLOCK_NOTE, html):
+        assert 'ESRS under the CSRD' in note and 'does not guarantee that every claim is correct' in note and 'unless the claims are used to promote products or services' in note
+    assert 'checked by an auditor' in rp._REPORT_BLOCK_NOTE and 'partly checked' not in rp._REPORT_BLOCK_NOTE
+
+
+def test_v10125_review_the_pdf_survives_many_report_groups_long_names_and_names_the_extra_source():
+    import io, pypdf
+    import report_pdf as rp
+    web = _pdf_finding(1, 'Generic environmental claim', 'High', 'Onze website zegt: alles is milieuvriendelijk bij ons.', 75, source='home')
+    web['source_group'] = 'main'; web['also_in_report'] = ['Annual report 2025']
+    reports = []
+    for i in range(16):
+        r = _pdf_finding(10 + i, f'Report claim kind number {i}', 'Medium', f'Het jaarverslag zegt dat onderdeel {i} een grote verbetering kent.', 40, source='annual-report-' + 'x' * 70)
+        r['source_group'] = 'report'
+        reports.append(r)
+    data = _pdf_test_data([web] + reports)
+    data['company']['company'] = 'A Very Long Company Name Holding Group International Europe Belgium NV'
+    for detail in ('full', 'summary'):
+        text = ' '.join(' '.join(pg.extract_text().split()) for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data, detail))).pages)
+        assert 'Also in: Annual report 2025' in text, detail
+    only = _pdf_test_data(reports[:2])
+    page_one = pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(only))).pages[0].extract_text()
+    assert 'come from reports and policy documents' in ' '.join(page_one.split())

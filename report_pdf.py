@@ -474,6 +474,9 @@ def source_markup(claim, width, style=None):
     also = claim.get("source_also_on") or []
     if isinstance(also, (list, tuple)) and also:
         extra += f"<br/>Also on {len(also)} more page{'s' if len(also) != 1 else ''}"
+    in_report = [clean_text(x) for x in (claim.get("also_in_report") or []) if clean_text(x)] if isinstance(claim.get("also_in_report"), list) else []
+    if in_report:
+        extra += f"<br/>Also in: {t('; '.join(in_report[:2]))}"
     return f"Source: {web_link(url, width, style, page)}{extra}"
 
 
@@ -859,9 +862,14 @@ def split_clusters(data):
 
 
 _REPORT_BLOCK_TITLE = "Annual reports, sustainability reports and policy documents"
-_REPORT_BLOCK_NOTE = ("These documents are written for investors and authorities, often follow reporting standards such as CSRD, and are partly checked by an "
-                      "auditor. The consumer rules (EmpCo) apply to them less directly, so read these results with more caution. They still show which "
-                      "wording could also end up in marketing.")
+_REPORT_BLOCK_NOTE = ("These documents are often written for investors, authorities and other stakeholders. Some follow reporting standards (such as the "
+                      "ESRS under the CSRD) or are checked by an auditor, but that does not guarantee that every claim is correct. The consumer rules (EmpCo) "
+                      "apply to them less directly, unless the claims are used to promote products or services. These claims count lighter in the score; "
+                      "the same wording on a consumer page is assessed there at full weight.")
+
+
+def _all_reports_line():
+    return [Paragraph("<b>All claims in this scan come from reports and policy documents:</b> read the result with more caution.", RS["tiny"]), Spacer(1, 2 * mm)]
 
 
 def _all_reports_flow():
@@ -2320,7 +2328,7 @@ def _height(flow):
     return sum(f.wrap(R_W, 10000)[1] + f.getSpaceBefore() + f.getSpaceAfter() for f in flow)
 
 
-def _page_one(data, clusters, cards, warning):
+def _page_one(data, clusters, cards, warning, lead=None):
     """The dashboard. With a long company name, a source note or a data warning there is less room: show fewer rows or shorter
     actions, so that the three actions never move to a second page."""
     room = A4[1] - R_MARGIN_TOP - R_MARGIN_BOTTOM + _FRAME_PAD - 2 * _FRAME_PAD
@@ -2328,6 +2336,8 @@ def _page_one(data, clusters, cards, warning):
         shown = min(len(cards), rows)
         flow = [_Masthead(data), Spacer(1, 6 * mm), summary_box(data, clusters), section_title("Score overview"), score_row(data),
                 Spacer(1, 2.4 * mm), _score_notes(data)]
+        if lead:
+            flow += [Spacer(1, 2 * mm)] + list(lead)
         if warning is not None:
             # on page 1: a coverage limitation can make the conclusion above less certain
             flow += [Spacer(1, 3 * mm), warning]
@@ -2366,7 +2376,7 @@ def _build_once(data, external_limit=6, excerpt_chars=320, source_limit=8, total
         return buffer.getvalue()
 
     cards = detail_clusters(clusters)
-    flow = _page_one(data, clusters, cards, warning) + [PageBreak()]
+    flow = _page_one(data, clusters, cards, warning, _all_reports_line() if all_reports else None) + [PageBreak()]
 
     flow += page_heading("Findings in detail", "Claims to fix",
                          "For each one: what you say now, why that is a problem, what to say instead and which proof to keep.")
@@ -2467,7 +2477,7 @@ def _build_summary_once(data, total_pages=None, external_limit=3, source_limit=5
     if not clusters:                          # nothing to summarise beyond the verdict: the full layout is already short
         return _build_once(data, total_pages=total_pages)
     cards = detail_clusters(clusters)
-    flow = _page_one(data, clusters, cards, warning) + [PageBreak()]
+    flow = _page_one(data, clusters, cards, warning, _all_reports_line() if all_reports else None) + [PageBreak()]
     flow += page_heading("Summary", "Claims to fix", "For each kind of claim: the wording on your pages and wording you can use instead. "
                          "The full report adds the reasons, the proof to keep and every passage.")
     if all_reports:

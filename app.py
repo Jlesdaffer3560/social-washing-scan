@@ -103,9 +103,9 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_24_report_block"
-APP_RELEASE_LABEL="v101.24"
-APP_RELEASE_DATE="2026-12-05"
+APP_VERSION="hostable_v101_25_report_weight"
+APP_RELEASE_LABEL="v101.25"
+APP_RELEASE_DATE="2026-12-15"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
 # 40 pages), so long annual/ESG reports were analysed only in part. Analysis time grows linearly (about 24 s for
@@ -3635,16 +3635,26 @@ def _strip_accents_lower(value):
     text=''.join(ch for ch in text if not unicodedata.combining(ch))
     return re.sub(r"[\s_\-+.%/'’]+",' ',text.replace('%20',' '))
 
+_REPORT_PHRASE_PATTERNS=[re.compile(r'(?<![a-z0-9])'+re.escape(_strip_accents_lower(p))+r'(?![a-z0-9])') for p in _REPORT_STRONG_PHRASES]
+_REPORT_SEGMENT_PATTERNS=[re.compile(r'^'+re.escape(_strip_accents_lower(p))+r'(?: (?:19|20)\d\d(?: \d{2,4})?)?$') for p in _REPORT_STRONG_PHRASES]
+_REFERENCE_VERBS_RE=re.compile(r'\b(see|read|download|view|zie|lees|bekijk|voir|consultez|lire|telecharger)\b',re.I)
+
 def looks_like_report_document(url, text=''):
-    """True for an annual or sustainability report: a report phrase in the address, or a report phrase at the very top of a PDF."""
+    """True for an annual or sustainability report. A PDF: a report phrase (whole words) in its address, or as the title on one of the first lines.
+    An HTML page: only when a whole segment of the address is the report name, with or without a year (/sustainability-report-2025/); a shop page
+    that merely contains the words, or a brochure that refers to the report, is not one."""
     from urllib.parse import unquote
-    path=_strip_accents_lower(unquote(urlparse(url or '').path) if url else '')
-    if any(p in path for p in _REPORT_STRONG_PHRASES):
-        return True
-    if str(url or '').lower().split('?')[0].endswith('.pdf'):
-        head=_strip_accents_lower((text or '')[:500])
-        return any(p in head for p in _REPORT_STRONG_PHRASES)
-    return False
+    try:
+        path=unquote(urlparse(str(url or '')).path or '')
+    except ValueError:
+        return False
+    segments=[_strip_accents_lower(seg) for seg in path.split('/') if seg]
+    if path.lower().endswith('.pdf'):
+        if any(p.search(seg) for seg in segments for p in _REPORT_PHRASE_PATTERNS):
+            return True
+        lines=[ln.strip() for ln in str(text or '')[:500].splitlines() if ln.strip()][:3]
+        return any(len(ln)<=120 and not _REFERENCE_VERBS_RE.search(ln) and any(p.search(_strip_accents_lower(ln)) for p in _REPORT_PHRASE_PATTERNS) for ln in lines)
+    return any(p.match(seg) for seg in segments for p in _REPORT_SEGMENT_PATTERNS)
 
 INVESTOR_TERMS=['annual report','sustainability report','integrated report','esg report','investor','shareholder','csrd','esrs','financial report','non-financial statement','taxonomy','management report','remuneration report','annualreview']
 INTERNAL_TERMS=['policy','code of conduct','supplier code','internal','procedure','manual','guideline','governance','standard','due diligence statement','modern slavery statement']
@@ -3773,41 +3783,62 @@ def classify_document_audience(url, text, pages=None):
 # The result shows the two apart, the report claims after the others and with an explanation. A wording that stands both on a page of the
 # website and in a report is shown once, with the page of the website; the report is named as an extra source.
 def _v1024_claim_key(claim):
-    text=str(claim.get('full_claim_text') or claim.get('claim_text') or claim.get('claim') or '').lower()
-    return re.sub(r'\W+',' ',text).strip()[:160]
+    """The wording of a claim, with its dimension and kind, for finding the same claim twice. Signs, figures and every character of the text
+    count (-30% is not +30%); only case and white space are ignored. None when there is no text."""
+    import unicodedata
+    text=str(claim.get('full_claim_text') or claim.get('claim_text') or claim.get('claim') or '')
+    text=re.sub(r'\s+',' ',unicodedata.normalize('NFKC',text).casefold()).strip()
+    if not text:
+        return None
+    return (str(claim.get('dimension') or claim.get('claim_dimension') or '').strip().casefold(),
+            str(claim.get('claim_type') or claim.get('type') or '').strip().casefold(), text)
 
-def _v1024_report_urls(documents, segment_texts):
-    """The addresses among the documents checked that are an annual or sustainability report, or a policy document in PDF form. A normal page of the
-    website is never one, even when its words (investors, governance, policy) make the audience heuristic call it investor or internal material."""
+def _v1024_source_key(url):
+    url=str(url or '').strip()
+    return _canonical_url(url) if url else ''
+
+def _v1024_report_urls(documents, segment_texts=None):
+    """The addresses (in canonical form) among the documents checked that are an annual or sustainability report, or a policy document in PDF
+    form. A normal page of the website is never one, even when its words (investors, governance, policy) make the audience heuristic call it
+    investor or internal material."""
+    texts={_v1024_source_key(k):v for k,v in (segment_texts or {}).items()}
     out=set()
     for d in documents or []:
+        if not isinstance(d,dict):
+            continue
         url=str(d.get('url') or '')
-        if not url:
+        key=_v1024_source_key(url)
+        if not key:
             continue
         pdf=urlparse(url).path.lower().endswith('.pdf')
-        if looks_like_report_document(url,segment_texts.get(url,'')) or (pdf and str(d.get('audience_group') or '') in ('investor','internal')):
-            out.add(url)
+        if looks_like_report_document(url,texts.get(key,'')) or (pdf and str(d.get('audience_group') or '') in ('investor','internal')):
+            out.add(key)
     return out
 
 def _v1024_mark_source_groups(claims, report_urls=()):
+    report_keys={_v1024_source_key(u) for u in report_urls or () if u}
     for c in claims or []:
-        c['source_group']='report' if str(c.get('source_url') or '') in report_urls else 'main'
+        if isinstance(c,dict):
+            source=_v1024_source_key(c.get('source_url'))
+            c['source_group']='report' if source and source in report_keys else 'main'
     main_by_key={}
     for c in claims or []:
-        key=_v1024_claim_key(c)
+        key=_v1024_claim_key(c) if isinstance(c,dict) else None
         if key and c.get('source_group')=='main':
             main_by_key.setdefault(key,c)
     for c in claims or []:
-        if c.get('source_group')!='report':
+        if not isinstance(c,dict) or c.get('source_group')!='report':
             continue
-        twin=main_by_key.get(_v1024_claim_key(c))
+        key=_v1024_claim_key(c)
+        twin=main_by_key.get(key) if key else None
         if twin is not None:
             c['duplicate_of_main']=True
             label=str(c.get('source_label') or '').strip()
             if label:
-                found=twin.setdefault('also_in_report',[])
-                if label not in found:
-                    found.append(label)
+                if not isinstance(twin.get('also_in_report'),list):
+                    twin['also_in_report']=[]
+                if label not in twin['also_in_report']:
+                    twin['also_in_report'].append(label)
     return claims
 
 
@@ -5508,7 +5539,7 @@ def _v93_apply_empco_blacklist_floor(green_score, overall_score, green_findings,
     # v96.22: a document of the parent/group company is not consumer advertising, so it never triggers the Annex I floor; and ONE
     # Annex I match that is only an ambition ("our ambition is to offer sustainable ... as many ... as possible") floors at 50
     # (High) instead of 75 (Very high). Two or more matches, or a match worded as a present-tense claim, keep the full floor.
-    flagged=_v96_collapse_translations([f for f in green_findings or [] if f.get('blacklisted_practice_indicator') and not f.get('from_group_document')])
+    flagged=_v96_collapse_translations([f for f in green_findings or [] if f.get('blacklisted_practice_indicator') and not f.get('from_group_document') and not f.get('from_report_document')])
     if not flagged:
         return green_score, overall_score, False
     only_aspiration=len(flagged)==1 and _v96_is_aspirational_claim(_v96_finding_text(flagged[0]))
@@ -5519,7 +5550,7 @@ def _v93_apply_empco_blacklist_floor(green_score, overall_score, green_findings,
 def _v1022_apply_social_label_floor(social_score, overall_score, social_findings, audience=None):
     """v101.17: a self-made label about social characteristics is on the fixed Annex I list (point 2a) just like a self-made green label, so it
     floors the social score and the overall score in the same way. Material of the parent/group company is not consumer advertising and never does."""
-    flagged=[f for f in social_findings or [] if f.get('blacklisted_practice_indicator') and not f.get('from_group_document')]
+    flagged=[f for f in social_findings or [] if f.get('blacklisted_practice_indicator') and not f.get('from_group_document') and not f.get('from_report_document')]
     if not flagged:
         return social_score, overall_score, False
     floor_value=round(EMPCO_FLOOR_FULL*_v93_audience_factor(audience)) if audience is not None else EMPCO_FLOOR_FULL
@@ -8035,6 +8066,7 @@ def _v101_merge_ai(job, green_fs, social_fs, customers, page_segments, documents
         social=assign_sources_to_findings(social,page_segments,documents)
         social=[f for f in _v9811_page_filter(social,page_segments) if not is_placeholder_finding(f.get('type',''))]
     _v96_tag_group_document_findings(green,social,crawl_log)
+    _v1024_tag_report_findings(green,social,documents,page_segments)
     def join(rules, extra):
         if not extra:
             return rules
@@ -8151,6 +8183,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     green_fs=_v1014_drop_other_language(green_fs,pref.get('language')) or detect_green_claims('')
     social_fs=_v1014_drop_other_language(social_fs,pref.get('language')) or detect_claims('')
     _v96_tag_group_document_findings(green_fs,social_fs,crawl_log)
+    _v1024_tag_report_findings(green_fs,social_fs,documents_checked,page_segments)
     # Website scans should include external public-source signals. Uploaded internal
     # documents remain separate and do not run external search in analyse_uploaded_document().
     _progress_step('social')
@@ -8163,6 +8196,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
         ai_job.on_progress=lambda done,total: _progress_note('ai',done,total)
         green_fs,social_fs,ai_review,ai_note,ai_doubtful=_v101_merge_ai(ai_job,green_fs,social_fs,pref.get('customers',''),page_segments,documents_checked,crawl_log)
         doubtful+=ai_doubtful
+        _v1024_tag_report_findings(green_fs,social_fs,documents_checked,page_segments)      # v101.25: a twin can stand in the other list
     _progress_step('score')
     green_fs,to_verify=_v101_set_aside(green_fs,ai_review,_V1016_FILTER_CAP)
     to_verify=_v1013_tidy(green_fs,social_fs,to_verify)
@@ -8508,6 +8542,26 @@ def _v96_tag_group_document_findings(*finding_lists_and_log):
 
 GROUP_DOCUMENT_SCORE_WEIGHT=0.6
 
+def _v1024_tag_report_findings(green, social, documents, page_segments):
+    """v101.25: marks the findings whose source is an annual report, a sustainability report or a policy document (see _v1024_report_urls()).
+    They are written for investors and authorities, so the consumer rules reach them less directly: they count lighter in the score, like the
+    documents of a group company (_v96_discount_group_findings()), and cannot set the EmpCo Annex I minimum score. A report finding whose wording
+    also stands on a page of the website is marked as a twin: it counts there and not again here. Safe to run again (it is run once more after the
+    findings of the AI reader have joined the others)."""
+    seg_text={str(seg.get('url') or ''):seg.get('text','') for seg in page_segments or [] if isinstance(seg,dict)}
+    report_keys=_v1024_report_urls(documents,seg_text)
+    if not report_keys:
+        return
+    for lst in (green,social):
+        findings=[f for f in lst or [] if isinstance(f,dict)]
+        in_report=[_v1024_source_key(f.get('source_url')) in report_keys for f in findings]
+        main_keys={_v1024_claim_key(f) for f,r in zip(findings,in_report) if not r}
+        main_keys.discard(None)
+        for f,r in zip(findings,in_report):
+            if r:
+                f['from_report_document']=True
+                f['duplicate_of_main']=_v1024_claim_key(f) in main_keys
+
 _LANG_WORDS={
     'en':{'the','and','of','to','our','we','is','are','with','for','that','this','by','in','as','on','at','from','your','their'},
     'nl':{'de','het','een','en','van','wij','voor','met','onze','ons','zijn','bij','dat','dit','door','naar','ook','om','te','op'},
@@ -8535,21 +8589,26 @@ def _v96_collapse_translations(material):
     return kept
 
 def _v96_discount_group_findings(material):
-    """Findings from a group-level document count lighter: their claim score is multiplied by GROUP_DOCUMENT_SCORE_WEIGHT, they do
-    not count as an EmpCo Annex I (consumer-advertising) match, and only every other one adds to the claim count. Findings from the
-    company's own pages are unchanged."""
+    """Findings from a group-level document, or from an annual report, sustainability report or policy document, count lighter: their claim
+    score is multiplied by GROUP_DOCUMENT_SCORE_WEIGHT, they do not count as an EmpCo Annex I (consumer-advertising) match, and only every other
+    one adds to the claim count. The documents of a group company and the reports are two separate pools (a report does not push a group finding
+    out). A report finding whose wording also stands on the website counts for nothing here (v101.25). Findings from the company's own pages
+    are unchanged."""
+    material=[f for f in material or [] if not (f.get('from_report_document') and f.get('duplicate_of_main'))]
     material=_v96_collapse_translations(material)
-    own=[f for f in material if not f.get('from_group_document')]
-    group=sorted((f for f in material if f.get('from_group_document')),key=lambda f:-(f.get('claim_score',0) or 0))
-    if not group:
+    own=[f for f in material if not (f.get('from_group_document') or f.get('from_report_document'))]
+    pools=[[f for f in material if f.get('from_group_document')],
+           [f for f in material if f.get('from_report_document') and not f.get('from_group_document')]]
+    if not any(pools):
         return material
-    kept=group[:(len(group)+1)//2]
     out=list(own)
-    for f in kept:
-        g=dict(f)
-        g['claim_score']=round((f.get('claim_score',0) or 0)*GROUP_DOCUMENT_SCORE_WEIGHT)
-        g['blacklisted_practice_indicator']=False
-        out.append(g)
+    for pool in pools:
+        pool=sorted(pool,key=lambda f:-(f.get('claim_score',0) or 0))
+        for f in pool[:(len(pool)+1)//2]:
+            g=dict(f)
+            g['claim_score']=round((f.get('claim_score',0) or 0)*GROUP_DOCUMENT_SCORE_WEIGHT)
+            g['blacklisted_practice_indicator']=False
+            out.append(g)
     return out
 
 def _material_findings(findings):
