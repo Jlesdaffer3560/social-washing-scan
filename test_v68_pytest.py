@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_22_access_code'
+    assert app.APP_VERSION == 'hostable_v101_23_access_codes'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -7984,7 +7984,7 @@ def test_client_access_code_expires_after_its_last_valid_day(monkeypatch):
     import datetime as dt
     monkeypatch.setattr(app, 'ACCESS_CODE', 'letmein')
     monkeypatch.delenv('EXTRA_ACCESS_CODES', raising=False)
-    assert app._EXTRA_ACCESS_CODES['Gaasch Packaging']['valid_until'] == '2026-12-31'      # extended to 31 December 2026 on 30 November 2026
+    assert app._EXTRA_ACCESS_CODES['Gaasch Packaging']['valid_until'] == '2027-01-15'      # extended to 15 January 2027 on 15 December 2026
     monkeypatch.setattr(app, '_EXTRA_ACCESS_CODES', {'Acme': {'hash': app._access_code_digest('ACME-1'), 'valid_until': '2026-11-30'}})
     req = {'access_code': 'acme-1'}
     for day, ok in ((dt.date(2026, 10, 29), True), (dt.date(2026, 11, 30), True), (dt.date(2026, 12, 1), False), (dt.date(2027, 3, 1), False)):
@@ -9274,15 +9274,15 @@ def test_v9712_history_panel_lists_every_given_code_with_its_status(monkeypatch)
     summary = {'Gaasch Packaging': {'first_used': '2026-11-03 09:12', 'last_used': '2026-11-04 14:40', 'scans': 2, 'lookups': 4, 'expired_attempts': 0}}
     html = app._v96_access_usage_html(summary, [{'at': '2026-11-04 14:40', 'label': 'Gaasch Packaging', 'action': 'scan', 'target': 'https://gaaschpack.eu', 'ip': '1.2.3.4'}])
     rows = {name: row for name, row in ((n, html.split('<strong>' + n + '</strong>')[1].split('</tr>')[0]) for n in ('Gaasch Packaging', 'Sofie', 'Cristina'))}
-    assert 'Used' in rows['Gaasch Packaging'] and '2026-11-04 14:40' in rows['Gaasch Packaging'] and '2026-12-31' in rows['Gaasch Packaging']
-    for name in ('Sofie', 'Cristina'):                       # not used yet: still visible, with the end date
-        assert 'Not used yet' in rows[name] and '2026-12-10' in rows[name] and 'active' in rows[name]
+    assert 'Used' in rows['Gaasch Packaging'] and '2026-11-04 14:40' in rows['Gaasch Packaging'] and '2027-01-15' in rows['Gaasch Packaging']
+    for name, until in (('Sofie', '2027-01-15'), ('Cristina', '2026-12-10')):   # not used yet: still visible, with the end date
+        assert 'Not used yet' in rows[name] and until in rows[name] and 'active' in rows[name]
     # with no use at all the three codes are still listed
     empty = app._v96_access_usage_html({}, [])
     assert 'Sofie' in empty and 'Cristina' in empty and 'Gaasch Packaging' in empty and 'No use recorded yet' in empty
     # after the end date the status says so
     monkeypatch.setattr(app, '_today_brussels', lambda: dt.date(2026, 12, 11))
-    assert 'expired' in app._v96_access_usage_html({}, []).split('<strong>Sofie</strong>')[1].split('</tr>')[0]
+    assert 'expired' in app._v96_access_usage_html({}, []).split('<strong>Cristina</strong>')[1].split('</tr>')[0]
     assert 'Shared code' not in empty and 'Durably' in empty
 
 
@@ -12227,14 +12227,14 @@ def test_v10117_the_full_report_ends_with_the_sources_reviewed():
     import io, pypdf
     import report_pdf as rp
     data = _pdf_test_data([_pdf_finding(1, 'Generic environmental claim', 'High', 'Our products are good for the planet and the climate.', 70, source='page1')])
-    data['version'] = 'hostable_v101_22_access_code'
+    data['version'] = 'hostable_v101_23_access_codes'
     data['ai_used'] = False
     data['scan_inventory'] = {'website_pages': [{'url': f'https://www.acme.example/page{i}', 'source_type': 'Website page', 'analysis_status': 'Retrieved and analysed'} for i in range(12)],
                               'documents': [], 'failed_fetches': [{'url': 'https://www.acme.example/missing', 'http_status': 404}],
                               'skipped_duplicate': [{'url': 'https://www.acme.example/copy', 'reason': 'same page'}], 'domains': ['acme.example'],
                               'summary': {'website_pages_reviewed': 12, 'domains_reviewed': 1}}
     text = ' '.join(' '.join(pg.extract_text().split()) for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data))).pages)
-    assert 'Sources reviewed' in text and 'Scan version v101.22' in text and 'AI reader not used' in text
+    assert 'Sources reviewed' in text and 'Scan version v101.23' in text and 'AI reader not used' in text
     assert 'Could not be retrieved (HTTP 404)' in text and 'Left out: the same page was already read' in text
     assert 'listed in the appendix at the end of this report' in text
     assert 'Sources reviewed' not in ' '.join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data, 'summary'))).pages)
