@@ -217,13 +217,13 @@ def page_labels_and_scores():
     weights = (('Wording', 0.50, '50%', 'How serious and absolute the claim is'),
                ('Missing evidence', 0.22, '22%', 'No scope, method, date or verification'),
                ('Outside reports', 0.20, '20%', 'Criticism, complaints or enforcement'),
-               ('Sector and audience', 0.08, '8%', 'Consumer-facing or closely watched sectors'))
+               ('Sector and audience', 0.08, '8%', 'Consumer-facing or watched sector; check it'))
     rows = [[p(name, 'item'), _Bar(share, bar), p(percent, 'item'), p(text, 'tiny')] for name, share, percent, text in weights]
     flow.append(_box(rows, [R_W * 0.25, R_W * 0.27, R_W * 0.08, R_W * 0.40], ('LINEBELOW', (0, 0), (-1, -2), 0.6, LINE),
                      ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), pad=(0, 6, 6, 7)))
     flow += [gap(4),
              bullets(['The <b>Global</b> score mainly follows the higher of the Green and Social scores.',
-                      'Material for <b>consumers</b> weighs most; material for investors or internal use scores lower. <b>Reports and policy documents</b> are shown apart and count lighter; alone they do not set the 75 minimum.',
+                      'Material for <b>consumers</b> weighs most; material for investors or internal use scores lower. <b>Reports and policy documents</b> are shown apart and count lighter, never lowering a score.',
                       'A few claims alone do not reach the top band, unless they match the EU list or outside reports support them.',
                       'A match with the EU list in consumer material normally puts the Global score, and the Green or Social score it belongs to, at <b>75 or higher</b>.',
                       'If no material claim is found, a low starting score applies: no problem claim was found in what was read, which is not a check of the company’s practices.',

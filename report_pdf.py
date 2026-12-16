@@ -864,7 +864,7 @@ def split_clusters(data):
 _REPORT_BLOCK_TITLE = "Annual reports, sustainability reports and policy documents"
 _REPORT_BLOCK_NOTE = ("These documents are often written for investors, authorities and other stakeholders. Some follow reporting standards (such as the "
                       "ESRS under the CSRD) or are checked by an auditor, but that does not guarantee that every claim is correct. The consumer rules (EmpCo) "
-                      "apply to them less directly, unless the claims are used to promote products or services. These claims count lighter in the score; "
+                      "apply to them less directly, unless the claims are used to promote products or services. These claims count lighter in the score and never lower it; "
                       "the same wording on a consumer page is assessed there at full weight.")
 
 
@@ -988,14 +988,9 @@ def metadata(data):
         coverage = f"{n_docs} document{'s' if n_docs != 1 else ''} reviewed" if documents_list else "Coverage not available"
     else:
         domains = int(inv_summary.get("domains_reviewed") or 0)
-        n_pages, n_docs = len(pages_list), len(documents_list)
-        if n_pages or n_docs:
-            parts = []
-            if n_pages:
-                parts.append(f"{n_pages} web page{'s' if n_pages != 1 else ''}")
-            if n_docs:
-                parts.append(f"{n_docs} document{'s' if n_docs != 1 else ''}")
-            coverage = f"{' and '.join(parts)} reviewed across {domains} domain{'s' if domains != 1 else ''}"
+        pages_only, docs_only, reports = split_report_sources(pages_list, documents_list)
+        if pages_only or docs_only or reports:
+            coverage = f"{_count_parts(len(pages_only), len(docs_only), len(reports), 'web page')} reviewed across {domains} domain{'s' if domains != 1 else ''}"
         else:
             coverage = "Coverage not available"
         reading = (data.get("ai_review") or {}).get("status")
@@ -1123,6 +1118,23 @@ def scan_inventory_items(data):
     documents=[x for x in fallback if x.get("source_type")!="Website page"]
     domains={urlparse(clean_text(x.get("url"))).netloc.replace("www.","") for x in fallback if urlparse(clean_text(x.get("url"))).netloc}
     return pages,documents,{"website_pages_reviewed":len(pages),"documents_reviewed":len(documents),"domains_reviewed":len(domains),"reviewed_total":len(fallback)}
+
+
+def split_report_sources(pages, documents):
+    """(website pages, other documents, reports and policy documents): the reports are listed apart, after the rest (v101.26)."""
+    reports = [x for x in list(pages) + list(documents) if x.get("report_document")]
+    return [x for x in pages if not x.get("report_document")], [x for x in documents if not x.get("report_document")], reports
+
+
+def _count_parts(n_pages, n_docs, n_reports, page_word):
+    parts = []
+    if n_pages:
+        parts.append(f"{n_pages} {page_word}{'s' if n_pages != 1 else ''}")
+    if n_docs:
+        parts.append(f"{n_docs} document{'s' if n_docs != 1 else ''}")
+    if n_reports:
+        parts.append(f"{n_reports} report{'s' if n_reports != 1 else ''} or policy document{'s' if n_reports != 1 else ''}")
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
 
 
 def inventory_source_label(item, max_chars=72):
@@ -2120,27 +2132,27 @@ def assessment_basis(data):
 
 def coverage_sources_methodology(data, limit=5, appendix=False):
     pages, documents, summary = scan_inventory_items(data)
-    combined = pages + documents
+    pages_only, docs_only, reports = split_report_sources(pages, documents)
+    combined = pages_only + docs_only + reports
     shown = combined[:max(1, limit)]
-    n_pages = _int_or(summary, "website_pages_reviewed", len(pages))
-    n_docs = _int_or(summary, "documents_reviewed", len(documents))
-    n_domains = _int_or(summary, "domains_reviewed", 0)
-    parts = []
-    if n_pages:
-        parts.append(f"{n_pages} website page{'s' if n_pages != 1 else ''}")
-    if n_docs:
-        parts.append(f"{n_docs} document{'s' if n_docs != 1 else ''}")
-    if not parts:
-        count_line = "Coverage not available"
-    elif n_domains:
-        count_line = f"{' and '.join(parts)} reviewed across {n_domains} domain{'s' if n_domains != 1 else ''}"
+    if reports:
+        shown = (pages_only + docs_only)[:max(1, limit - 1)] + reports[:1]          # a report that was read is always in sight
+        n_pages, n_docs = len(pages_only), len(docs_only)
     else:
-        count_line = f"{' and '.join(parts)} reviewed"
+        n_pages = _int_or(summary, "website_pages_reviewed", len(pages))
+        n_docs = _int_or(summary, "documents_reviewed", len(documents))
+    n_domains = _int_or(summary, "domains_reviewed", 0)
+    if not (n_pages or n_docs or reports):
+        count_line = "Coverage not available"
+    else:
+        count_line = _count_parts(n_pages, n_docs, len(reports), "website page") + " reviewed"
+        if n_domains:
+            count_line += f" across {n_domains} domain{'s' if n_domains != 1 else ''}"
     lines = []
     for item in shown:
         url = _web_address(item.get("url"))
         if url:
-            kind = "PAGE" if item.get("source_type") == "Website page" else "DOC"
+            kind = "REPORT" if item.get("report_document") else "PAGE" if item.get("source_type") == "Website page" else "DOC"
             lines.append(f"• {kind} {web_link(url, R_W * .58 - 70, RS['small'])}")
         else:                                                  # "retrieved" says nothing new here
             lines.append("• " + t(re.sub(r"\s+-\s+Retriev.*$", "", inventory_source_label(item))))
@@ -2296,7 +2308,13 @@ def _sources_appendix_flow(data, max_rows=_APPENDIX_MAX_ROWS):
     PDF still shows the sample behind the scores (before, it showed five and referred to the online scan for the rest)."""
     pages, documents, _summary = scan_inventory_items(data)
     inventory = data.get("scan_inventory") or {}
-    rows = [(item, clean_text(item.get("analysis_status") or "") or "Reviewed") for item in pages + documents]
+    pages_only, docs_only, reports = split_report_sources(pages, documents)
+    rows = [(item, clean_text(item.get("analysis_status") or "") or "Reviewed") for item in pages_only + docs_only]
+    if reports:
+        rows.append((None, "Annual reports, sustainability reports and policy documents"))
+        rows += [(item, clean_text(item.get("analysis_status") or "") or "Reviewed") for item in reports]
+    if reports and any(inventory.get(k) for k in ("skipped_outdated", "skipped_other_entity", "skipped_duplicate", "failed_fetches")):
+        rows.append((None, "Left out or not retrieved"))
     for key, label in (("skipped_outdated", "Left out: outdated"), ("skipped_other_entity", "Left out: about another company"),
                        ("skipped_duplicate", "Left out: the same page was already read"), ("failed_fetches", "Could not be retrieved")):
         for item in inventory.get(key) or []:
@@ -2312,6 +2330,9 @@ def _sources_appendix_flow(data, max_rows=_APPENDIX_MAX_ROWS):
         flow += [Paragraph(esc(details[:1].upper() + details[1:]), RS["small"]), Spacer(1, 3 * mm)]
     body = [[Paragraph("SOURCE", RS["label"]), Paragraph("STATUS", RS["label"])]]
     for item, status in rows[:max_rows]:
+        if item is None:                                       # the heading above the reports
+            body.append([Paragraph(f"<b>{t(status)}</b>", RS["small"]), Paragraph("", RS["small"])])
+            continue
         url = _web_address(item.get("url") or item.get("canonical_final_url"))
         source = Paragraph(web_link(url, R_W * .7 - 14, RS["small"]), RS["small"]) if url else Paragraph(t(inventory_source_label(item)), RS["small"])
         body.append([source, Paragraph(t(status), RS["small"])])

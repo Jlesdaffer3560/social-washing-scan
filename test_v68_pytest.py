@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_25_report_weight'
+    assert app.APP_VERSION == 'hostable_v101_26_report_year'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -7514,7 +7514,7 @@ _SECTOR_SAMPLE_LABELS = {
     'general': '', 'finance': 'Banking and financial services (NACE K)', 'energy': 'Energy and utilities (NACE D)',
     'waste': 'Waste management and environmental services (NACE E)', 'construction': 'Infrastructure and construction (NACE F)',
     'transport': 'Transport and logistics (NACE H)', 'retail': 'Food retail and supermarkets (NACE G)',
-    'textile': 'Fast fashion and apparel retail (NACE G)', 'hospitality': 'Accommodation and food service activities (NACE I)',
+    'textile': 'Fashion and apparel retail (NACE G)', 'hospitality': 'Accommodation and food service activities (NACE I)',
     'agri': 'Agriculture, farming and animal production (NACE A)', 'food': 'Food and beverage manufacturing (NACE C)',
     'digital': 'Digital and technology services (NACE J)', 'manufacturing': 'Chemicals manufacturing (NACE C)',
     'services': 'Professional and business services (NACE M)',
@@ -7569,7 +7569,7 @@ def test_fictional_examples_do_not_show_products_that_do_not_exist_in_the_sector
 
 
 def test_every_sector_name_the_app_can_produce_maps_to_a_sensible_profile():
-    expected = {'Fast fashion and apparel retail (NACE G)': 'textile', 'Pharmaceuticals and nutrition manufacturing (NACE C)': 'manufacturing',
+    expected = {'Fashion and apparel retail (NACE G)': 'textile', 'Pharmaceuticals and nutrition manufacturing (NACE C)': 'manufacturing',
                 'Insurance (NACE K)': 'finance', 'Real estate and property management (NACE L)': 'construction',
                 'Automotive (NACE C)': 'manufacturing', 'Discount retail (NACE G)': 'retail', 'Mining and quarrying (NACE B)': 'manufacturing',
                 'Food service and catering (NACE I)': 'hospitality', 'Human health and social work activities (NACE Q)': 'services'}
@@ -7862,7 +7862,7 @@ def test_missing_page_404_is_not_rescued_by_the_reader_fallback(monkeypatch):
     404/410 is final; a 403 may be a scanner block and still goes to the fallback."""
     from urllib.error import HTTPError
     reader_calls = []
-    def fake_open(url, timeout=7, accept='', max_bytes=0, deadline=None):
+    def fake_open(url, timeout=7, accept='', max_bytes=0, deadline=None, pdf_max_bytes=None):
         raise HTTPError(url, fake_open.code, 'x', {}, None)
     def fake_reader(url, timeout=9):
         reader_calls.append(url)
@@ -8456,9 +8456,9 @@ def test_rewrite_for_a_product_claim_keeps_the_subject_and_gets_a_product_exampl
     assert app._claim_subject('Onze nieuwe collectie is duurzaam gemaakt voor het milieu')[0] == 'product'
     assert app.green_ready_to_use_rewrite(g, 'Onze producten zijn duurzaam').startswith('"Onze producten [een concreet feit')
     # the example is a product in the sector, not a company-wide figure
-    ex = app.green_rewrite_example(g, text, 'sustainable', 'Fast fashion and apparel retail (NACE G)')
+    ex = app.green_rewrite_example(g, text, 'sustainable', 'Fashion and apparel retail (NACE G)')
     assert 'Lindhout 501 jeans contain 40% recycled cotton' in ex
-    company = app.green_rewrite_example(g, 'Our company is committed to a sustainable future', 'sustainable', 'Fast fashion and apparel retail (NACE G)')
+    company = app.green_rewrite_example(g, 'Our company is committed to a sustainable future', 'sustainable', 'Fashion and apparel retail (NACE G)')
     assert 'water used to finish' in company
     assert _rx.example('generic', 'Banking', 'product') != _rx.example('generic', 'Banking')
     for label in _SECTOR_SAMPLE_LABELS.values():
@@ -10952,7 +10952,7 @@ def test_v1013_identify_without_ai_uses_the_site_and_shows_a_listed_sector(monke
     info = app.identify_company('www.acme.example')
     assert info['name'] == 'Acme' and info['host'] == 'acme.example' and info['input_is_address'] and info['reachable']
     assert info['what'] == 'Acme sells food in its supermarkets across Belgium.' and info['what_source'] == 'site'
-    assert info['sector'] in info['sectors'] and 'supermarkets' in info['sector']
+    assert info['sector'] == '' and info['sectors']       # v101.26: an unknown company is not guessed from words; the card asks the user
 
 
 def test_v1013_identify_with_ai_and_a_forwarding_address(monkeypatch):
@@ -12227,14 +12227,14 @@ def test_v10117_the_full_report_ends_with_the_sources_reviewed():
     import io, pypdf
     import report_pdf as rp
     data = _pdf_test_data([_pdf_finding(1, 'Generic environmental claim', 'High', 'Our products are good for the planet and the climate.', 70, source='page1')])
-    data['version'] = 'hostable_v101_25_report_weight'
+    data['version'] = 'hostable_v101_26_report_year'
     data['ai_used'] = False
     data['scan_inventory'] = {'website_pages': [{'url': f'https://www.acme.example/page{i}', 'source_type': 'Website page', 'analysis_status': 'Retrieved and analysed'} for i in range(12)],
                               'documents': [], 'failed_fetches': [{'url': 'https://www.acme.example/missing', 'http_status': 404}],
                               'skipped_duplicate': [{'url': 'https://www.acme.example/copy', 'reason': 'same page'}], 'domains': ['acme.example'],
                               'summary': {'website_pages_reviewed': 12, 'domains_reviewed': 1}}
     text = ' '.join(' '.join(pg.extract_text().split()) for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data))).pages)
-    assert 'Sources reviewed' in text and 'Scan version v101.25' in text and 'AI reader not used' in text
+    assert 'Sources reviewed' in text and 'Scan version v101.26' in text and 'AI reader not used' in text
     assert 'Could not be retrieved (HTTP 404)' in text and 'Left out: the same page was already read' in text
     assert 'listed in the appendix at the end of this report' in text
     assert 'Sources reviewed' not in ' '.join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data, 'summary'))).pages)
@@ -12892,3 +12892,278 @@ def test_v10125_review_the_pdf_survives_many_report_groups_long_names_and_names_
     only = _pdf_test_data(reports[:2])
     page_one = pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(only))).pages[0].extract_text()
     assert 'come from reports and policy documents' in ' '.join(page_one.split())
+
+
+# ---- v101.26: the 2025 limit also catches "BJ2015-16", a report over 2024-2025 counts, a compound heading is no claim, and the report says when no current report was read ----
+def test_v10126_book_years_and_two_year_reports_are_read_with_the_last_year():
+    year = app._v93_extract_report_year
+    out = app._v93_document_predates_screening_cutoff
+    old = 'https://a.be/download/Duurzaamheidsverslag%20Lidl%20Belgi%C3%AB%20%26%20Luxemburg%20BJ2015-16_FINAAL%20NL.pdf'
+    assert year(old, '', 'pdf') == 2016 and out(old, '')
+    assert out('https://a.be/LIDL_Duurzaamheidsverslag_2019.pdf', '')
+    assert year('https://a.be/x.pdf', 'Duurzaamheidsverslag 2024-2025', 'pdf') == 2025 and not out('https://a.be/x.pdf', 'Duurzaamheidsverslag 2024-2025')
+    assert year('https://a.be/x.pdf', 'Sustainability report 2024/25', 'pdf') == 2025
+    assert year('https://a.be/x.pdf', 'Duurzaamheidsverslag 2023-2024', 'pdf') == 2024 and out('https://a.be/x.pdf', 'Duurzaamheidsverslag 2023-2024')
+    assert app.DOCUMENT_SCREENING_CUTOFF_YEAR == 2025
+
+
+def test_v10126_a_plan_period_that_still_runs_is_not_an_old_document():
+    assert not app._v93_document_predates_screening_cutoff('https://a.be/sustainability-strategy_2020_2030.pdf', '')
+    assert app._v93_document_predates_screening_cutoff('https://a.be/sustainability-report-2018-2021.pdf', '')
+    assert app._v93_extract_report_year('https://a.be/report-2024-12-31.pdf', '', 'pdf') == 2024
+
+
+def test_v10126_a_heading_with_a_compound_word_is_no_claim():
+    title = app._v1013_is_menu_or_title
+    assert title('Onze 5-stappenaanpak voor human rights due diligence.')
+    assert title('Onze stappenaanpak')
+    assert title('Our 5-step approach to human rights due diligence.')
+    assert not title('Onze 5-stappenaanpak voor human rights due diligence vermindert risico\'s.')
+    assert not title('Met onze aanpak beschermen we de mensenrechten.')
+
+
+def test_v10126_the_scan_says_when_no_current_report_was_read():
+    note = app._v10126_no_current_report_note
+    pages = [{'url': 'https://a.be/duurzaamheid', 'text': 'Welkom op onze pagina.'}]
+    assert 'No annual or sustainability report from 2025 or later was read' in note(pages)[0]
+    assert note(pages + [{'url': 'https://a.be/Jaarverslag-2025.pdf', 'text': 'x'}]) == []
+    assert note(pages + [None]) and note([])
+
+
+# ---- v101.26, Aspiravi: a report of 9 MB was cut off and read as signs; its link stood on a "thank you" page; report pages stood among the website pages ----
+def test_v10126_a_pdf_is_read_whole_up_to_the_limit_and_a_bigger_one_is_not_read_in_part(monkeypatch):
+    seen = {}
+    def fake_open(url, timeout=7, accept='', max_bytes=0, deadline=None, pdf_max_bytes=None):
+        seen['pdf_max'] = pdf_max_bytes
+        return b'%PDF-1.4 (cut off (text) Tj' + b'x' * pdf_max_bytes, 'application/pdf', url
+    monkeypatch.setattr(app, '_open_public_url', fake_open)
+    monkeypatch.setattr(app, 'ENABLE_READER_FALLBACK', False)
+    monkeypatch.setattr(app, '_tavily_extract_enabled', lambda: False)
+    with pytest.raises(ValueError, match='larger than 15 MB'):
+        app.fetch_page_content('https://a.be/report.pdf')
+    assert seen['pdf_max'] == app.PDF_MAX_BYTES == 15_000_000
+
+
+def test_v10126_the_download_limit_is_the_pdf_limit_for_pdfs_only(monkeypatch):
+    class Body:
+        def __init__(self, ctype, size):
+            self.headers = {'content-type': ctype}
+            self.left = size
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def geturl(self): return 'https://a.example/x'
+        def read(self, n):
+            take = min(n, self.left); self.left -= take; return b'a' * take
+    monkeypatch.setattr(app, 'is_private', lambda host: False)
+    for ctype, expected in (('application/pdf', 9_400_000), ('text/html', 5_000_000)):
+        monkeypatch.setattr(app._SAFE_OPENER, 'open', lambda req, timeout=None, c=ctype: Body(c, 9_400_000))
+        data = app._open_public_url('https://a.example/x', max_bytes=5_000_000, pdf_max_bytes=app.PDF_MAX_BYTES)[0]
+        assert len(data) == expected, ctype
+
+
+def test_v10126_the_report_linked_from_a_page_about_it_is_found():
+    links = app._v10126_report_links('https://a.be/bedankt/duurzaamheidsrapport/', ['/files/Aspiravi-Sustainability-report-2025.pdf', '/files/folder.pdf', '/contact'], 'https://a.be/bedankt/')
+    assert links == ['https://a.be/files/Aspiravi-Sustainability-report-2025.pdf']
+    assert app._v10126_report_links('https://a.be/contact', ['/files/sustainability-report-2025.pdf'], 'https://a.be/') == []
+    assert app._v10126_is_download_page('https://a.be/bedankt/duurzaamheidsrapport/') and not app._v10126_is_download_page('https://a.be/duurzaamheidsrapport/')
+    note = app._v10126_no_current_report_note
+    assert note([{'url': 'https://a.be/bedankt/duurzaamheidsrapport/', 'text': 'Bedankt'}])          # the page behind the form is not the report
+
+
+def test_v10126_company_search_reads_the_report_behind_the_page(monkeypatch):
+    page = 'https://a.be/bedankt/duurzaamheidsrapport/'
+    pdf = 'https://a.be/files/Sustainability-report-2025.pdf'
+    def fake_fetch(url, timeout=7):
+        if url == pdf:
+            return 'Duurzaamheidsverslag 2025. Wij zijn een duurzaam bedrijf en werken aan een beter klimaat voor iedereen. ' * 8, 'pdf', 'direct', [], url, url
+        return 'Bedankt voor uw aanvraag. U kunt het duurzaamheidsrapport van Acme hieronder downloaden en lezen. ' * 8, 'html', 'direct', [pdf], url, url
+    monkeypatch.setattr(app, 'fetch_page_content', fake_fetch)
+    monkeypatch.setattr(app, 'external_search_configured', lambda: True)
+    monkeypatch.setattr(app, '_v1014_find_company_sources', lambda name, original, language, read: [page])
+    log = []
+    text, pages, added = app._v1014_add_company_sources('PAGE: https://a.be\nWelkom', ['https://a.be'], 'Acme', 'https://a.be', log)
+    assert pdf in pages and page in pages and added == 2 and 'REPORT (PDF): ' + pdf in text
+
+
+def _v10126_inventory_data():
+    item = lambda url, report, kind='Website page': {'url': url, 'name': url.rsplit('/', 2)[-2] or 'home', 'source_type': kind, 'report_document': report, 'analysis_status': 'Retrieved and analysed'}
+    return {'scan_inventory': {'website_pages': [item('https://a.be/home/', False), item('https://a.be/bedankt/duurzaamheidsrapport/', True), item('https://a.be/about/', False)],
+                               'documents': [item('https://a.be/files/report.pdf', True, 'Document / PDF')], 'summary': {'domains_reviewed': 1}}}
+
+
+def test_v10126_reports_are_listed_apart_after_the_website_pages():
+    built = app.build_scan_inventory(['https://a.be/', 'https://a.be/bedankt/duurzaamheidsrapport/', 'https://a.be/ons-duurzaamheidsrapport-2025-is-online/'], [], [], None)
+    flags = {x['url']: (x['report_document'], x['document_type']) for x in built['website_pages']}
+    assert flags['https://a.be/bedankt/duurzaamheidsrapport/'] == (True, 'Download page of a report')
+    assert flags['https://a.be/'][0] is False and flags['https://a.be/ons-duurzaamheidsrapport-2025-is-online/'][0] is False   # a news page stays a website page
+    news = app.build_scan_inventory(['https://a.be/our-sustainability-report-2025-is-now-online/'], [{'url': 'https://a.be/our-sustainability-report-2025-is-now-online/', 'document_type': 'Investor report'}], [], None)
+    assert news['website_pages'][0]['document_type'] == 'Website page'
+    import report_pdf as rp
+    data = _v10126_inventory_data()
+    pages, docs, reports = rp.split_report_sources(*rp.scan_inventory_items(data)[:2])
+    assert len(pages) == 2 and docs == [] and len(reports) == 2
+    cells = []
+    for flow in rp._sources_appendix_flow(data):
+        for row in getattr(flow, '_cellvalues', []):
+            cells.append(row[0].getPlainText() if hasattr(row[0], 'getPlainText') else '')
+    heading = next(i for i, c in enumerate(cells) if 'Annual reports, sustainability reports and policy documents' in c)
+    assert all('duurzaamheidsrapport' not in c and 'report.pdf' not in c for c in cells[:heading])
+    assert any('report.pdf' in c for c in cells[heading:])
+    html = open('frontend.html', encoding='utf-8').read()
+    assert 'Annual reports, sustainability reports and policy documents (${reports.length})' in html
+    assert 'let pages=allPages.filter(x=>!x.report_document)' in html
+
+
+def test_v10126_a_slow_pdf_does_not_mark_the_site_as_not_answering(monkeypatch):
+    noted = []
+    def slow(url, timeout=7, accept='', max_bytes=0, deadline=None, pdf_max_bytes=None):
+        raise TimeoutError('The page took too long to download.')
+    monkeypatch.setattr(app, '_open_public_url', slow)
+    monkeypatch.setattr(app, '_host_note', lambda host, key: noted.append(key))
+    monkeypatch.setattr(app, '_host_blocked', lambda host, key: False)
+    monkeypatch.setattr(app, 'ENABLE_READER_FALLBACK', False)
+    monkeypatch.setattr(app, '_tavily_extract_enabled', lambda: False)
+    for url in ('https://a.example/report.pdf', 'https://a.example/page'):
+        try:
+            app.fetch_page_content(url)
+        except TimeoutError:
+            pass
+    assert noted == ['direct_stall']                                  # the page, not the file
+
+
+def test_v10126_a_report_in_another_language_is_named_as_such():
+    note = app._v10126_no_current_report_note
+    log = [{'url': 'https://a.be/files/Acme-Sustainability-report-2025.pdf', 'ok': True, 'skipped_language': 'en'}]
+    assert 'not in the language you chose' in note([], log)[0]
+    assert 'No annual or sustainability report' in note([], [{'url': 'https://a.be/en/sustainability', 'skipped_language': 'en'}])[0]
+    assert app.looks_like_report_document('https://a.be/fr/merci/rapport-durabilite/')
+
+
+def test_v10126_claims_from_a_report_can_raise_a_score_but_never_lower_it():
+    web = [_v10125_finding(1, 'Generic environmental claim', 70), _v10125_finding(2, 'Climate-neutrality claim', 66)]
+    weak = [dict(_v10125_finding(10 + i, 'Recyclable claim', 25, src='https://a.be/ar.pdf'), from_report_document=True) for i in range(5)]
+    strong = [dict(_v10125_finding(20 + i, t, 90, src='https://a.be/ar.pdf'), from_report_document=True) for i, t in enumerate(('Comparative claim', 'Future-performance claim', 'Label claim', 'Recyclable claim'))]
+    audience = {'audience': 'Client-facing / consumer-facing communication', 'group': 'client_facing'}
+    def both(fs):
+        return (app.calc_green_score(fs, {'level': 'Medium'}, {}, 't', audience, None)[0], app.calc_score(fs, {'level': 'Medium'}, {}, {}, 't', 'Acme', audience, None)[0])
+    base = both(web)
+    for extra in (weak, strong, weak + strong):
+        got = both(web + extra)
+        assert got[0] >= base[0] and got[1] >= base[1], (base, got)
+    assert both(web + strong)[0] > base[0]                                       # they still count
+    empty = both([])
+    assert all(a >= b for a, b in zip(both(weak), empty))                       # only report claims: not below a scan without claims
+
+
+# ---- v101.26: report names in English, Dutch and French; a PDF title on one long line; left-out sources not under the report heading ----
+_V10126_REPORTS = [
+    # EN
+    'https://a.be/sustainability-report', 'https://a.be/en/annual-report-2025/', 'https://a.be/our-sustainability-report/',
+    'https://a.be/2025-annual-report', 'https://a.be/esg-report.html', 'https://annualreport.a.be/2025/overview', 'https://a.be/en/thank-you/sustainability-report/',
+    'https://a.be/files/AnnualReport2025.pdf', 'https://a.be/files/SustainabilityReport_2025.pdf', 'https://a.be/files/HM-Group-Annual-and-sustainability-report-2025.pdf',
+    'https://a.be/files/Non-financial-report-2025.pdf', 'https://a.be/files/universal-registration-document-2025.pdf',
+    # NL
+    'https://a.be/duurzaamheidsverslag', 'https://a.be/nl/jaarverslag-2025/', 'https://a.be/duurzaamheidsrapport.aspx', 'https://a.be/ons-duurzaamheidsverslag',
+    'https://a.be/bedankt/duurzaamheidsrapport/', 'https://a.be/files/Duurzaamheidsverslag2025.pdf', 'https://a.be/files/Duurzaamheidsjaarverslag_2025.pdf',
+    'https://a.be/files/duurzaamheids-rapport-2025.pdf', 'https://a.be/files/MVO-jaarverslag-2025.pdf', 'https://a.be/files/CSR-rapport.pdf', 'https://a.be/jaarrapport/2025',
+    # FR
+    'https://a.be/rapport-de-durabilite', 'https://a.be/fr/rapport-annuel-2025/', 'https://a.be/fr/merci/rapport-durabilite/', 'https://a.be/rapport-de-d%C3%A9veloppement-durable-2025',
+    'https://a.be/files/RapportAnnuel2025.pdf', 'https://a.be/files/Rapport-developpement-durable-2025.pdf', 'https://a.be/files/Rapport_ESG_2025.pdf',
+    'https://a.be/files/rapport-d-activites-2025.pdf', 'https://a.be/files/Rapport%20RSE%202025.pdf', 'https://a.be/files/document-d-enregistrement-universel-2025.pdf',
+]
+_V10126_NOT_REPORTS = [
+    'https://a.be/shop/annual-reporting-offer', 'https://a.be/duurzaamheid', 'https://a.be/en/sustainability/', 'https://a.be/fr/durabilite/',
+    'https://a.be/ons-duurzaamheidsrapport-2025-is-online/', 'https://a.be/fr/notre-rapport-de-developpement-durable-2025-est-en-ligne/',
+    'https://a.be/en/our-sustainability-report-2025-is-now-online/', 'https://a.be/publicaties/duurzaamheidsverslagen', 'https://a.be/investors/annual-reports',
+    'https://a.be/files/folder.pdf', 'https://reporting.a.be/tool', 'https://a.be/blog/how-to-write-a-sustainability-report',
+]
+# the text of a PDF as the scanner holds it: one line
+_V10126_TITLES = [
+    'ASPIRAVI HOLDING NV SUSTAINABILITYREPORT 2025 Your local partner for 100% renewable energy.',
+    'België & Luxemburg Duurzaamheidsverslag 2021-2022 Goed voor jou Goed voor de planeet',
+    'ACME Rapport de durabilité 2025 Ensemble pour demain',
+    'ACME GROUP 2025 Jaarverslag Inhoud Voorwoord',
+]
+_V10126_NOT_TITLES = [
+    'Buy now. See our sustainability report 2025 for more.',
+    'Meer weten over onze aanpak? Lees ons duurzaamheidsverslag 2025.',
+    'Zomerfolder 2025 met meer in ons duurzaamheidsverslag',
+    'Découvrez nos offres. Consultez notre rapport annuel 2025.',
+    'Productcatalogus voorjaar met alle prijzen en afmetingen van het volledige gamma, ook gebruikt voor het jaarverslag 2025 van de groep',
+]
+
+
+def test_v10126_report_addresses_in_three_languages_are_recognised():
+    assert [u for u in _V10126_REPORTS if not app.looks_like_report_document(u)] == []
+    assert [u for u in _V10126_NOT_REPORTS if app.looks_like_report_document(u)] == []
+
+
+def test_v10126_a_pdf_cover_title_is_recognised_on_one_long_line():
+    u = 'https://a.be/files/doc123.pdf'
+    assert [x for x in _V10126_TITLES if not app.looks_like_report_document(u, x)] == []
+    assert [x for x in _V10126_NOT_TITLES if app.looks_like_report_document(u, x)] == []
+
+
+def test_v10126_left_out_sources_do_not_stand_under_the_report_heading():
+    import report_pdf as rp
+    data = _v10126_inventory_data()
+    data['scan_inventory']['failed_fetches'] = [{'url': 'https://a.be/climate', 'http_status': 404}]
+    cells = []
+    for flow in rp._sources_appendix_flow(data):
+        for row in getattr(flow, '_cellvalues', []):
+            cells.append(row[0].getPlainText() if hasattr(row[0], 'getPlainText') else '')
+    reports = next(i for i, c in enumerate(cells) if 'sustainability reports and policy documents' in c)
+    left = next(i for i, c in enumerate(cells) if 'Left out or not retrieved' in c)
+    assert reports < left < next(i for i, c in enumerate(cells) if 'a.be/climate' in c)
+
+
+def test_v10126_well_known_companies_get_their_checked_sector():
+    levels = app._v1013_sector_levels()
+    assert [s for s in app._V10126_KNOWN_SECTORS if s not in levels] == []
+    keys = [k for v in app._V10126_KNOWN_SECTORS.values() for k in v.split()]
+    assert len(keys) == len(set(keys)) and all(k == app._v64_compact(k) for k in keys)
+    for url, name, want in (('https://www2.hm.com/nl_be', 'H&M', 'Fashion and apparel retail (NACE G)'),
+                            ('https://www.c-and-a.com/be/nl', 'C&A', 'Fashion and apparel retail (NACE G)'),
+                            ('https://www.colruytgroup.com', 'Colruyt', 'Food retail and supermarkets (NACE G)'),
+                            ('https://www.barco.com', 'Barco', 'Industrial manufacturing (NACE C)'),
+                            ('https://www.kbc.be', 'KBC Bank', 'Banking and financial services (NACE K)')):
+        company = app.infer_company(url, 'hotel finance technology', name)
+        sector = app.infer_sector(company, 'hotel hotel hotel', homepage_url=url)
+        app.apply_sector_name(company, sector)
+        assert company['sector'].startswith(want.split(' (')[0]) and '(inferred)' not in company['sector'], (name, company['sector'])
+        assert sector['level'] == levels[want] or name == 'KBC Bank'
+    shell = app.infer_company('https://www.shell.com', '', 'Shell')
+    assert app.sector_environment_score(app.infer_sector(shell, '')) == 60
+    assert app.infer_company('https://acme.example', '', 'Acme')['sector'] == 'Sector not explicitly identified'
+
+
+def test_v10126_words_name_no_sector_on_a_website_and_only_a_clear_one_for_a_long_document():
+    def guess(text, **where):
+        company = {'company': 'Acme', 'sector': 'Sector not explicitly identified', 'sector_risk': ''}
+        return app.infer_sector(company, text, **where)
+    filler = 'Welcome to our pages. ' * 40
+    shop = filler + 'Our supermarket. Every supermarket has grocery shelves.'
+    assert guess(shop, homepage_url='https://acme.example')['name'] == ''
+    assert guess(shop)['name'] == 'Food retail and supermarkets (NACE G)'
+    assert guess(filler + 'Book a hotel with fashion.')['name'] == ''
+    assert guess(filler + 'insurance insurance insurance hotel hotel')['name'] == ''          # not clearly more than the next
+
+
+def test_v10126_a_holding_code_does_not_make_a_company_a_bank():
+    assert app._v93_nace_sector([{'code': '64.200'}, {'code': '47.111'}])[1] == 'Wholesale and retail trade (NACE G)'
+    assert app._v93_nace_sector([{'code': '70.100'}]) is None
+
+
+def test_v10126_the_card_knows_the_sector_even_when_the_home_page_cannot_be_read(monkeypatch):
+    def refuse(*a, **k):
+        raise TimeoutError('timed out')
+    monkeypatch.setattr(app, '_open_public_url', refuse)
+    monkeypatch.setattr(app, 'resolve_scan_input', lambda raw: ('https://www2.hm.com/nl_be', ''))
+    info = app.identify_company('H&M')
+    assert (info['sector'], info['sector_source'], info['reachable']) == ('Fashion and apparel retail (NACE G)', 'checked', False)
+
+
+def test_v10126_the_card_asks_for_a_sector_when_it_is_unknown():
+    page = Path('frontend.html').read_text(encoding='utf-8')
+    assert "Choose the sector" in page and "Please choose the sector first." in page and "'Other or not sure','unsure'" in page
+    assert "confirmed_sector:sector.value==='unsure'?'':sector.value" in page

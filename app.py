@@ -9,6 +9,7 @@ from html import escape as html_escape, unescape as html_unescape
 from pathlib import Path
 import json, os, ssl, socket, ipaddress, datetime, base64, zipfile, re, io, time, gzip, zlib, hmac, hashlib, secrets, threading, unicodedata, csv, difflib, uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as _FuturesTimeoutError
+from concurrent.futures import Future
 import rewrite_examples
 import rewrite_topics
 import ai_layer
@@ -103,9 +104,9 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_25_report_weight"
-APP_RELEASE_LABEL="v101.25"
-APP_RELEASE_DATE="2026-12-15"
+APP_VERSION="hostable_v101_26_report_year"
+APP_RELEASE_LABEL="v101.26"
+APP_RELEASE_DATE="2026-12-16"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
 # 40 pages), so long annual/ESG reports were analysed only in part. Analysis time grows linearly (about 24 s for
@@ -349,11 +350,52 @@ PROFILES={
  "delhaize":("Delhaize","Food retail and supermarkets","High","Food retail can involve franchise labour, supplier pressure, agricultural labour, affordability claims and value-chain human-rights risks."),
  "aldi":("Aldi","Discount food retail","High","Discount food retail has exposure to purchasing practices, agricultural supply chains, migrant or seasonal labour and responsible-sourcing claims."),
  "lidl":("Lidl","Discount food retail","High","Discount food retail has exposure to purchasing practices, agricultural supply chains, migrant or seasonal labour and responsible-sourcing claims."),
- "zara":("Zara / Inditex","Fast fashion and apparel retail","High","Fast fashion supply chains are exposed to labour-rights, subcontracting, wages, audit quality, traceability and worker-voice risks."),
- "inditex":("Inditex / Zara","Fast fashion and apparel retail","High","Fast fashion supply chains are exposed to labour-rights, subcontracting, wages, audit quality, traceability and worker-voice risks."),
+ "zara":("Zara / Inditex","Fashion and apparel retail","High","Fast fashion supply chains are exposed to labour-rights, subcontracting, wages, audit quality, traceability and worker-voice risks."),
+ "inditex":("Inditex / Zara","Fashion and apparel retail","High","Fast fashion supply chains are exposed to labour-rights, subcontracting, wages, audit quality, traceability and worker-voice risks."),
  "fluxys":("Fluxys","Gas infrastructure and energy transport","Medium","Energy infrastructure has exposure to safety, contractor management, local communities, emergency preparedness and responsible procurement."),
  "proximus":("Proximus","Telecommunications and digital services","Medium","Telecom social claims may concern digital inclusion, vulnerable customers, privacy, cybersecurity, supply-chain labour and responsible digitalisation.")
 }
+# v101.26: the sector of well-known companies, checked by hand. Guessing it from words on a website went wrong far too often (H&M as
+# hotels, Colruyt as real estate, Barco as health care). A key is the name as typed or the name in the web address, without spaces and signs.
+_V10126_KNOWN_SECTORS={
+ 'Fashion and apparel retail (NACE G)':'hm hmgroup zara inditex canda primark jbc zeb e5 e5mode esprit bershka pullandbear massimodutti mango shein uniqlo zalando',
+ 'Food retail and supermarkets (NACE G)':'colruyt colruytgroup delhaize aholddelhaize carrefour okay spar albertheijn jumbo intermarche cora bioplanet',
+ 'Discount food retail':'aldi lidl',
+ 'Wholesale and retail trade (NACE G)':'ikea decathlon coolblue mediamarkt vandenborre fnac krefel brico gamma hubo action bol amazon makro sligro metro kruidvat iciparisxl hema dreamland dreambaby maxizoo tomandco auto5 veritas dieteren',
+ 'Food and beverage manufacturing (NACE C)':'abinbev anheuserbusch danone cocacola nestle puratos vandemoortele lotusbakeries spadel alkenmaes duvel duvelmoortgat heineken milcobel agristo ferrero mondelez pepsico godiva neuhaus',
+ 'Transport and logistics (NACE H)':'bpost dhl postnl dpd ups fedex gls nmbs sncb belgiantrain delijn stib mivb stibmivb tec brusselsairlines klm ryanair lufthansa tuifly brusselsairport katoennatie essers hessers maersk cmacgm lineas',
+ 'Telecommunications and digital services':'proximus telenet orange base voo kpn vodafone',
+ 'Banking and financial services (NACE K)':'kbc belfius ing bnpparibas bnpparibasfortis argenta crelan axabank beobank triodos vdk degroofpetercam rabobank abnamro keytrade',
+ 'Insurance (NACE K)':'ageas aginsurance axa ethias allianz baloise pvgroup dkv generali',
+ 'Energy and utilities (NACE D)':'shell totalenergies engie luminus eneco aspiravi elia fluvius octaplus essent vattenfall bp esso exxonmobil q8',
+ 'Gas infrastructure and energy transport':'fluxys',
+ 'Industrial manufacturing (NACE C)':'barco bekaert atlascopco daikin niko vandewiele picanol melexis agfa televic recticel deceuninck reynaers renson philips siemens unilever procterandgamble',
+ 'Metals and materials manufacturing (NACE C)':'umicore aurubis arcelormittal nyrstar aperam etex',
+ 'Chemicals manufacturing (NACE C)':'solvay syensqo basf covestro soudal ineos tessenderlo henkel',
+ 'Pharmaceuticals and nutrition manufacturing (NACE C)':'ucb pfizer janssen gsk sanofi novartis metagenics',
+ 'Automotive (NACE C)':'volvocars audi bmw toyota volkswagen renault stellantis mercedesbenz vandehool',
+ 'Infrastructure and construction (NACE F)':'besix deme demegroup jandenul denys cfe bam willemen vanhout',
+ 'Real estate and property management (NACE L)':'wdp cofinimmo aedifica befimmo',
+ 'Staffing and human resources services (NACE N)':'randstad adecco manpower startpeople sdworx securex acerta liantis',
+ 'Professional and business services (NACE M)':'deloitte kpmg pwc ey mckinsey accenture sweco arcadis antea durably',
+ 'Food service and catering (NACE I)':'sodexo compassgroup mcdonalds quick starbucks burgerking exki panos',
+ 'Accommodation and food service activities (NACE I)':'accor hilton marriott',
+ 'Waste management and environmental services (NACE E)':'suez veolia vanheede renewi indaver',
+ 'Digital and technology services (NACE J)':'microsoft odoo cegeka inetum sap',
+ 'Media and entertainment services (NACE J)':'vrt rtbf dpgmedia mediahuis roularta',
+}
+_V10126_KNOWN_BY_KEY={key:sector for sector,keys in _V10126_KNOWN_SECTORS.items() for key in keys.split()}
+
+def _v10126_known_company(display,url):
+    """The entry for a well-known company (by its name, else by the name in its web address), or None."""
+    host=(urlparse(str(url or '')).hostname or '').lower()
+    for key in (_v64_compact(display),_v64_compact(_v64_root_label(host)) if host else ''):
+        sector=_V10126_KNOWN_BY_KEY.get(key)
+        if sector:
+            return {'company':display,'sector':sector,'sector_risk':_v1013_sector_levels()[sector],'checked_list':True,
+                    'context':'Company identity is anchored to the user input and reviewed official domain; the sector is taken from a checked list of companies.'}
+    return None
+
 SECTOR_RULES=[
  # v86: "platform" was removed -- it is standard SaaS/tech terminology ("our software
  # platform...") and matched essentially any tech company, not just gig-economy delivery
@@ -476,11 +518,11 @@ SECTOR_KEYWORD_NAMES={
  'brewing':'Food and beverage manufacturing (NACE C)','brouwen':'Food and beverage manufacturing (NACE C)','brassage':'Food and beverage manufacturing (NACE C)',
  'beverage':'Food and beverage manufacturing (NACE C)','dranken':'Food and beverage manufacturing (NACE C)','boisson':'Food and beverage manufacturing (NACE C)',
  'confectionery':'Food and beverage manufacturing (NACE C)','banketbakkerij':'Food and beverage manufacturing (NACE C)','confiserie':'Food and beverage manufacturing (NACE C)',
- 'fast fashion':'Fast fashion and apparel retail (NACE G)','apparel':'Fast fashion and apparel retail (NACE G)',
+ 'fast fashion':'Fashion and apparel retail (NACE G)','apparel':'Fashion and apparel retail (NACE G)',
  'textile':'Textile and apparel manufacturing (NACE C)','textiel':'Textile and apparel manufacturing (NACE C)',
  'garment':'Textile and apparel manufacturing (NACE C)','kledingstuk':'Textile and apparel manufacturing (NACE C)','vêtement':'Textile and apparel manufacturing (NACE C)',
- 'fashion':'Fast fashion and apparel retail (NACE G)','clothing':'Fast fashion and apparel retail (NACE G)',
- 'kleding':'Fast fashion and apparel retail (NACE G)','vêtements':'Fast fashion and apparel retail (NACE G)','habillement':'Fast fashion and apparel retail (NACE G)',
+ 'fashion':'Fashion and apparel retail (NACE G)','clothing':'Fashion and apparel retail (NACE G)',
+ 'kleding':'Fashion and apparel retail (NACE G)','vêtements':'Fashion and apparel retail (NACE G)','habillement':'Fashion and apparel retail (NACE G)',
  'discount':'Discount retail (NACE G)',
  'supermarket':'Food retail and supermarkets (NACE G)','supermarkt':'Food retail and supermarkets (NACE G)','supermarché':'Food retail and supermarkets (NACE G)',
  'grocery':'Food retail and supermarkets (NACE G)','kruidenier':'Food retail and supermarkets (NACE G)','épicerie':'Food retail and supermarkets (NACE G)',
@@ -1153,7 +1195,9 @@ def _browser_headers(url, accept='text/html,application/xhtml+xml,application/pd
     }
 
 
-def _open_public_url(url, timeout=7, accept='text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.8', max_bytes=2000000, deadline=None):
+PDF_MAX_BYTES=15_000_000      # v101.26: a report of 9 MB was cut off at 5 MB and "read" as unreadable signs (Aspiravi)
+
+def _open_public_url(url, timeout=7, accept='text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.8', max_bytes=2000000, deadline=None, pdf_max_bytes=None):
     """Open a public URL with browser-like headers and one conservative UA retry.
 
     The retry is useful for sites that reject one generic browser signature but allow
@@ -1187,7 +1231,11 @@ def _open_public_url(url, timeout=7, accept='text/html,application/xhtml+xml,app
                 _body_limit=max(10,attempt_timeout*2)
                 if deadline is not None:
                     _body_limit=max(2,min(_body_limit,deadline-time.time()))      # v98.5: the body never gets more time than the caller has left
-                return _read_capped(r,max_bytes,_body_limit), r.headers.get('content-type','').lower(), r.geturl()
+                _ctype=r.headers.get('content-type','').lower()
+                _limit=max_bytes
+                if pdf_max_bytes and ('pdf' in _ctype or url.lower().split('?')[0].endswith('.pdf')):
+                    _limit=pdf_max_bytes+1                  # one byte more than allowed: then the caller sees that the file is bigger
+                return _read_capped(r,_limit,_body_limit), _ctype, r.geturl()
         except HTTPError as e:
             last_error=e
             # Authentication/permission failures are unlikely to improve through repeated
@@ -1617,9 +1665,11 @@ def fetch_page_content(url,timeout=7):
         if _host_blocked(host,'direct_stall'):
             skipped_direct=True
             raise TimeoutError('Direct retrieval was skipped: this site did not answer earlier requests in time.')
-        data,ctype,final_url=_open_public_url(url,timeout=timeout,max_bytes=5000000,deadline=deadline)
+        data,ctype,final_url=_open_public_url(url,timeout=timeout,max_bytes=5000000,deadline=deadline,pdf_max_bytes=PDF_MAX_BYTES)
         _host_reset(host,'direct_stall')
         if 'pdf' in ctype or url.lower().split('?')[0].endswith('.pdf'):
+            if len(data)>PDF_MAX_BYTES:
+                raise ValueError(f'The PDF is larger than {PDF_MAX_BYTES//1_000_000} MB and was not read.')
             page_rows=[]
             text=extract_pdf_text_best_effort(data,pages_out=page_rows)
             if len(text)>=80:
@@ -1642,7 +1692,7 @@ def fetch_page_content(url,timeout=7):
     except Exception as e:
         direct_error=e
         direct_short=''
-        if not skipped_direct and _is_stall(e):
+        if not skipped_direct and _is_stall(e) and not url.lower().split('?')[0].endswith('.pdf'):   # v101.26: a big file that downloads slowly is no site that does not answer
             _host_note(host,'direct_stall')
     remaining_for_reader=deadline-time.time()
     # A 404/410 means the page does not exist. The Reader fallback would return the site's own "page not found" screen as
@@ -1824,8 +1874,22 @@ THIN_CONTENT_CHARS=400
 # layer), which are independent third-party reporting about the company and are not "the
 # company's own communication going stale" in the same sense.
 DOCUMENT_SCREENING_CUTOFF_YEAR=2025
-_REPORT_YEAR_KEYWORD_RE=re.compile(r'(report|annual|sustainab|csr|esg|impact|jaarverslag|duurzaam|rapport|durabilit)',re.I)
-_REPORT_YEAR_RE=re.compile(r'\b(20\d{2})\b')
+_REPORT_YEAR_KEYWORD_RE=re.compile(r'(report|annual|sustainab|csr|esg|impact|jaarverslag|sverslag|duurzaam|rapport|durabilit)',re.I)
+# a year, also after "BJ"/"FY" (book year) or between underscores, with the second year of a range ("2023-2024", "2015-16") when there is one
+_REPORT_YEAR_RE=re.compile(r'(?:(?<![0-9a-z])|(?<=\bbj)|(?<=\bfy))(20\d{2})(?:\s?[-–/_]\s?(20\d{2}|\d{2})(?![0-9a-z]|[-./]\d))?(?![0-9a-z])')
+
+def _v10126_report_year_of(match):
+    '''The year a match of _REPORT_YEAR_RE stands for: the last one of a report over two years ("2024-2025" is 2025). None for a longer period
+    that still runs ("strategy 2020-2030"): that is the span of a plan, not the date of an old document.'''
+    year=int(match.group(1))
+    second=match.group(2)
+    if second:
+        end=int(second) if len(second)==4 else 2000+int(second)
+        if end==year+1:
+            return end
+        if end>year+1 and len(second)==4 and end>=DOCUMENT_SCREENING_CUTOFF_YEAR:
+            return None
+    return year
 
 def _v93_extract_report_year(url,text,kind=None):
     """Returns an integer year if the URL/filename or the opening portion of the document's
@@ -1839,11 +1903,12 @@ def _v93_extract_report_year(url,text,kind=None):
     # as "outdated" for that reason. For web pages only the heading area counts, and a year introduced by "our / the / read / see /
     # download / view / latest" is a reference, not a date. PDFs (a report's cover page) keep the wider window.
     is_page=(kind=='html')
-    for idx,(haystack,radius) in enumerate(((url or '',40),((text or '')[:(400 if is_page else 2000)],70))):
+    from urllib.parse import unquote
+    for idx,(haystack,radius) in enumerate(((unquote(str(url or '')),40),((text or '')[:(400 if is_page else 2000)],70))):
         low=haystack.lower()
         for m in _REPORT_YEAR_RE.finditer(low):
-            year=int(m.group(1))
-            if 2015<=year<=2035:
+            year=_v10126_report_year_of(m)
+            if year is not None and 2015<=year<=2035:
                 if is_page and idx==1 and re.search(r'\b(?:our|the|read|see|view|download|latest|new|annual)\s+$',low[max(0,m.start()-14):m.start()]):
                     continue
                 window=low[max(0,m.start()-radius):m.end()+radius]
@@ -2633,7 +2698,7 @@ def _v93_nace_sector(nace_activities):
         if code in _NACE_CODE_OVERRIDE:
             return _NACE_CODE_OVERRIDE[code]
         digits=re.sub(r'[^0-9]','',code)
-        if len(digits)<2:
+        if len(digits)<2 or digits.startswith(('642','701')):     # v101.26: holding / head office: the next activity says more
             continue
         division=int(digits[:2])
         if division in _NACE_DIVISION_OVERRIDE:
@@ -2642,6 +2707,24 @@ def _v93_nace_sector(nace_activities):
             if lo<=division<=hi:
                 return (level,name)
     return None
+
+def _v10126_clear_keyword_sector(low_text):
+    """(level, sector name, basis) when the words of a long document point clearly to one sector: its words stand there at least three times and at
+    least twice as often as those of any other sector. A single "hotel" or "technology" on a long page says nothing: then None, and the
+    sector stays open. Saying nothing is better than naming the wrong sector."""
+    scores={}; levels={}; found={}
+    for level,terms,_risks in SECTOR_RULES:
+        for term in terms:
+            name=SECTOR_KEYWORD_NAMES.get(term,'')
+            _sector_term_matches(term,'')                            # builds the cached pattern
+            count=len(_SECTOR_TERM_RE_CACHE[term].findall(low_text))
+            if name and count and term not in found.get(name,[]):
+                scores[name]=scores.get(name,0)+min(count,5); levels.setdefault(name,level); found.setdefault(name,[]).append(term)
+    ranked=sorted(scores.items(),key=lambda item:item[1],reverse=True)
+    if not ranked or ranked[0][1]<3 or (len(ranked)>1 and ranked[0][1]<2*ranked[1][1]):
+        return None
+    name=ranked[0][0]
+    return levels[name],name,"matched terms: "+", ".join(found[name][:5])
 
 def infer_sector(company,text,page_segments=None,homepage_url=None,nace_activities=None):
     # v93.14: sector_name is the real, human-readable industry label derived from whichever
@@ -2654,7 +2737,12 @@ def infer_sector(company,text,page_segments=None,homepage_url=None,nace_activiti
     nace_resolved=_v93_nace_sector(nace_activities) if nace_activities else None
     if company.get("sector_risk"):
         level=company["sector_risk"]
-        basis="sector confirmed by the user" if company.get("sector_confirmed") else "recognised company/sector profile"
+        if company.get("sector_confirmed"):
+            basis="sector confirmed by the user"
+        elif company.get("checked_list"):
+            basis=f"recognised company: {company.get('sector','')}"     # the sector name also sets the environmental sector figure
+        else:
+            basis="recognised company/sector profile"
     elif nace_resolved:
         # v93.58: an official NACEBEL activity code from the KBO/BCE register is authoritative
         # -- skip the keyword guess entirely rather than blend it into free text that can
@@ -2697,7 +2785,15 @@ def infer_sector(company,text,page_segments=None,homepage_url=None,nace_activiti
         lower=_strip_claim_context(_strip_client_industry_clauses(lower))
         lower=_V1013_SOCIAL_MEDIA_RE.sub(' ',lower)       # v101.3: a "social media" link made a supermarket a media company
         level="Medium"; basis="default medium exposure"
-        for lvl,terms,risks in SECTOR_RULES:
+        # v101.26: words on a website name no sector any more (tried on companies outside the checked list: right once, wrong four
+        # times). There the sector comes from the list, the register, or the user. A long document: only a clear result. A sentence
+        # or two that describe the company: as before.
+        long_text=len(lower)>600
+        if long_text and not homepage_url:
+            clear=_v10126_clear_keyword_sector(lower)
+            if clear:
+                level,sector_name,basis=clear
+        for lvl,terms,risks in ([] if (homepage_url or long_text) else SECTOR_RULES):
             # v93.24: was plain substring containment (`t in lower`) -- reproduced two real
             # false positives this way: "We will respond immediately..." matched the "media"
             # sector keyword (substring of "immediately"), classifying an unrelated company as
@@ -3626,8 +3722,11 @@ CONSUMER_TERMS=['shop','buy','product','products','service','services','customer
 _REPORT_STRONG_PHRASES=('annual report','sustainability report','integrated report','esg report','csr report','impact report','annual review','csrd report',
     'non-financial statement','sustainability statement','jaarverslag','jaarrapport','duurzaamheidsverslag','duurzaamheidsrapport','maatschappelijk verslag',
     'mvo verslag','mvo rapport','csr rapport','csr verslag','esg rapport','esg verslag','geintegreerd verslag','geintegreerd jaarverslag','duurzaamheidsverklaring','niet financiele verklaring',
-    'rapport annuel','rapport de durabilite','rapport de developpement durable','rapport rse','rapport integre','rapport extra financier',
-    'declaration de performance extra financiere','rapport d activite','rapport de gestion')
+    'rapport annuel','rapport de durabilite','rapport de developpement durable','rapport durabilite','rapport rse','rapport integre','rapport extra financier',
+    'declaration de performance extra financiere','rapport d activite','rapport de gestion',
+    # v101.26: more names in the three languages
+    'non financial report','universal registration document','duurzaamheidsjaarverslag','duurzaamheidsjaarrapport','duurzaamheids verslag',
+    'duurzaamheids rapport','document d enregistrement universel','rapport developpement durable','rapport esg','rapport csr','rapport d activites')
 
 def _strip_accents_lower(value):
     import unicodedata
@@ -3635,26 +3734,50 @@ def _strip_accents_lower(value):
     text=''.join(ch for ch in text if not unicodedata.combining(ch))
     return re.sub(r"[\s_\-+.%/'’]+",' ',text.replace('%20',' '))
 
-_REPORT_PHRASE_PATTERNS=[re.compile(r'(?<![a-z0-9])'+re.escape(_strip_accents_lower(p))+r'(?![a-z0-9])') for p in _REPORT_STRONG_PHRASES]
-_REPORT_SEGMENT_PATTERNS=[re.compile(r'^'+re.escape(_strip_accents_lower(p))+r'(?: (?:19|20)\d\d(?: \d{2,4})?)?$') for p in _REPORT_STRONG_PHRASES]
-_REFERENCE_VERBS_RE=re.compile(r'\b(see|read|download|view|zie|lees|bekijk|voir|consultez|lire|telecharger)\b',re.I)
+def _report_phrase_regex(phrase):
+    """The words of a report name, written apart or together ("annual report", "AnnualReport", "Rapport_Annuel")."""
+    return r' ?'.join(re.escape(word) for word in _strip_accents_lower(phrase).split())
+
+_REPORT_NAMES='(?:'+'|'.join(_report_phrase_regex(p) for p in _REPORT_STRONG_PHRASES)+')'
+_REPORT_NAME_RE=re.compile(r'(?<![a-z])'+_REPORT_NAMES+r'(?![a-z])')                      # anywhere in the name of a file or on a cover
+_REPORT_SEGMENT_RE=re.compile(r'^(?:(?:our|ons|onze|notre|nos|het|the|de|le) )?(?:(?:19|20)\d\d )?'+_REPORT_NAMES+r'(?: ?(?:19|20)\d\d(?: \d{2,4})?)?$')
+_REFERENCE_VERBS_RE=re.compile(r'\b(see|read|download|view|zie|lees|bekijk|voir|consultez|lire|telecharger|in ons|in onze|in our|dans notre|meer in|more in|plus dans)\b',re.I)
+
+def _report_cover_title(text):
+    """True when a document opens with a report name, as a cover does: near the start, no sentence before it, no "see our ..." and a year next
+    to it (or the name is the very first words). The scan keeps the text of a PDF as one long line, so this does not depend on line breaks."""
+    import unicodedata
+    head=unicodedata.normalize('NFKD',str(text or '')[:600].lower())
+    head=''.join(ch for ch in head if not unicodedata.combining(ch))
+    head=re.sub(r"[\s_\-+/'’]+",' ',head).strip()
+    head=re.sub(r'\b(?:[a-z]\.){2,}',' ',head)                                         # "n.v.", "s.a.", "b.v." end no sentence
+    m=_REPORT_NAME_RE.search(head[:160])
+    if not m or m.start()>100:
+        return False
+    before=head[:m.start()]
+    if re.search(r'[.!?]',before) or _REFERENCE_VERBS_RE.search(before):
+        return False
+    return m.start()<=3 or bool(re.search(r'(?<!\d)20\d\d(?!\d)',head[max(0,m.start()-40):m.end()+40]))
 
 def looks_like_report_document(url, text=''):
-    """True for an annual or sustainability report. A PDF: a report phrase (whole words) in its address, or as the title on one of the first lines.
-    An HTML page: only when a whole segment of the address is the report name, with or without a year (/sustainability-report-2025/); a shop page
-    that merely contains the words, or a brochure that refers to the report, is not one."""
+    """True for an annual or sustainability report, in English, Dutch or French. A PDF: a report name in its address, or as the title on its cover.
+    An HTML page: only when a whole segment of the address is the report name, with or without a year or "our" (/sustainability-report-2025/), or
+    the site of the report has its own host name (annualreport.company.com). A shop page that merely contains the words, a news page about the
+    report, an overview of reports and a brochure that refers to the report are not one."""
     from urllib.parse import unquote
     try:
-        path=unquote(urlparse(str(url or '')).path or '')
+        parsed=urlparse(str(url or ''))
+        path=unquote(parsed.path or '')
+        labels=(parsed.hostname or '').split('.')[:-2]
     except ValueError:
         return False
-    segments=[_strip_accents_lower(seg) for seg in path.split('/') if seg]
+    if any(_REPORT_SEGMENT_RE.match(_strip_accents_lower(label).strip()) for label in labels if label!='www'):
+        return True
     if path.lower().endswith('.pdf'):
-        if any(p.search(seg) for seg in segments for p in _REPORT_PHRASE_PATTERNS):
+        if any(_REPORT_NAME_RE.search(_strip_accents_lower(seg)) for seg in path.split('/') if seg):
             return True
-        lines=[ln.strip() for ln in str(text or '')[:500].splitlines() if ln.strip()][:3]
-        return any(len(ln)<=120 and not _REFERENCE_VERBS_RE.search(ln) and any(p.search(_strip_accents_lower(ln)) for p in _REPORT_PHRASE_PATTERNS) for ln in lines)
-    return any(p.match(seg) for seg in segments for p in _REPORT_SEGMENT_PATTERNS)
+        return _report_cover_title(text)
+    return any(_REPORT_SEGMENT_RE.match(_strip_accents_lower(re.sub(r'\.(?:html?|aspx?|php|jsp)$','',seg,flags=re.I)).strip()) for seg in path.split('/') if seg)
 
 INVESTOR_TERMS=['annual report','sustainability report','integrated report','esg report','investor','shareholder','csrd','esrs','financial report','non-financial statement','taxonomy','management report','remuneration report','annualreview']
 INTERNAL_TERMS=['policy','code of conduct','supplier code','internal','procedure','manual','guideline','governance','standard','due diligence statement','modern slavery statement']
@@ -4020,6 +4143,15 @@ def build_scan_inventory(pages, documents_checked=None, crawl_log=None, full_tex
             'reason':'This link redirects to a page already covered under a different address, so its content was not counted again.',
             'discovery_source':entry.get('source') or 'discovered'})
 
+    # v101.26: reports and policy documents are listed apart, after the website pages and the other documents
+    report_keys=_v1024_report_urls([{'url':x['url'],'audience_group':(docs_by_url.get(canon(x['url'])) or {}).get('audience_group','')} for x in reviewed],
+                                   {seg.get('url'):seg.get('text','') for seg in segments if seg.get('url')})
+    for x in reviewed:
+        x['report_document']=_v1024_source_key(x['url']) in report_keys
+        if x['report_document'] and _v10126_is_download_page(x['url']):
+            x['name']='download page: '+str(x.get('name') or 'report'); x['document_type']='Download page of a report'
+        elif not x['report_document'] and x['source_type']=='Website page' and 'report' in str(x.get('document_type') or '').lower():
+            x['document_type']='Website page'                   # a news page about a report is a page of the website
     page_items=[x for x in reviewed if x.get('source_type')=='Website page']
     document_items=[x for x in reviewed if x.get('source_type')!='Website page']
     domains=sorted({x.get('domain') for x in reviewed if x.get('domain')})
@@ -6205,7 +6337,10 @@ def fetch_document_text(url):
     req=Request(url,headers={'User-Agent':CRAWLER_USER_AGENT,'Accept':'text/html,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain'},method='GET')
     with _SAFE_OPENER.open(req,timeout=10) as r:
         ctype=(r.headers.get('content-type','') or '').lower()
-        data=r.read(2500000)
+        is_pdf='pdf' in ctype or url.lower().endswith('.pdf')
+        data=r.read(PDF_MAX_BYTES+1 if is_pdf else 2500000)
+    if is_pdf and len(data)>PDF_MAX_BYTES:
+        return ''
     try:
         if 'html' in ctype or url.lower().endswith(('.html','.htm','/')):
             return parse_html(data.decode('utf-8',errors='ignore'))[0]
@@ -6773,7 +6908,23 @@ def _v1014_add_company_sources(full_text, pages, name, original_url, crawl_log):
     own=_root_domain((urlparse(original_url).hostname or '').lower())
     seen={hash(re.sub(r'\s+',' ',s.get('text','')).strip()[:4000]) for s in extract_page_segments(full_text,pages)}
     pages=list(pages); added=0
-    for future,url in futures.items():                       # in the order of rank
+    # v101.26: the report itself often stands only as a link on a page about it; such a link is read too
+    ordered=list(futures.items()); known={_canonical_url(u) for u in list(futures.values())+pages}
+    for future,url in list(ordered):
+        if future not in completed or future.exception() is not None:
+            continue
+        found_links=future.result()
+        for link in _v10126_report_links(url,found_links[3],found_links[4]):
+            if _canonical_url(link) in known or not _v1014_company_address(link,original_url) or time.time()>=deadline-3:
+                continue
+            known.add(_canonical_url(link))
+            extra=Future()
+            try:
+                extra.set_result(fetch_page_content(link,max(4,min(15,deadline-time.time()))))
+            except Exception as error:
+                extra.set_exception(error)
+            completed.add(extra); ordered.append((extra,link)); room+=1
+    for future,url in ordered:                               # in the order of rank
         if future not in completed or added>=room:
             continue
         try:
@@ -7822,6 +7973,37 @@ def _v1015_reason_to_leave(item, pref, to_verify_item=False):
 _V1015_LEFT_OUT_LABELS={'other country':"passages of another country's version of the company",'price':'statements about prices','heading or menu':'headings and menu items',
                         'title':'titles of policies','definition':'definitions of terms','method of a third party':'descriptions of the method of a rating organisation','statement about the sector':'remarks about the sector','older report':'passages of reports that are four years old or more','language':'passages in another language','translation':'passages that are a translation of another passage, counted once'}
 
+_DOWNLOAD_PAGE_SEGMENTS={'bedankt','merci','thank-you','thankyou','thanks','dank-u','dank-je'}
+
+def _v10126_is_download_page(url):
+    '''A "thank you" page from which a report is downloaded: it is not the report itself.'''
+    path=urlparse(str(url or '')).path.lower()
+    return not path.endswith('.pdf') and any(seg in _DOWNLOAD_PAGE_SEGMENTS for seg in path.split('/'))
+
+def _v10126_report_links(page_url, links, base):
+    '''The report PDFs a page about a report links to (at most two).'''
+    out=[]
+    if not looks_like_report_document(page_url):
+        return out
+    for link in links or []:
+        full=urljoin(base or page_url,str(link or '')).split('#')[0]
+        if urlparse(full).path.lower().endswith('.pdf') and looks_like_report_document(full) and full not in out:
+            out.append(full)
+        if len(out)==2:
+            break
+    return out
+
+def _v10126_no_current_report_note(page_segments, crawl_log=None):
+    '''v101.26: the reader must know when no annual or sustainability report of the last years stands behind the result.'''
+    if any(looks_like_report_document(seg.get('url'),seg.get('text','')) and not _v10126_is_download_page(seg.get('url'))
+           for seg in page_segments or [] if isinstance(seg,dict)):
+        return []
+    if any(isinstance(e,dict) and e.get('skipped_language') and urlparse(str(e.get('url') or '')).path.lower().endswith('.pdf')
+           and looks_like_report_document(e.get('url')) for e in crawl_log or []):
+        return ['A report was found, but it is not in the language you chose, so it was not checked. Scan again with all languages to include it.']
+    return [f'No annual or sustainability report from {DOCUMENT_SCREENING_CUTOFF_YEAR} or later was read; older reports are left out. '
+            'If there is a recent report as a PDF, you can check it with the internal document scan.']
+
 def _v1015_left_out_note(left):
     left=dict(left or {})
     notes=[]
@@ -8367,7 +8549,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     # report's "Key sustainability claim signals" table get a display-only top-12 selection,
     # already sorted by severity from detect_green_claims()/detect_claims().
     green_findings_display=green_fs[:12]; social_findings_display=social_fs[:12]
-    result={'version':APP_VERSION,'scan_options':dict(pref),'scope_notes':_v99_scope_notes(pages,unsupported,pref,doubtful,green_fs,_v1014_languages_note(pref,page_segments,crawl_log))+_v1014_discovery_note(found_sources)+_v1015_left_out_note(left_out),'source_label':url,'original_url':original_url,'fallback_note':fallback_note,'company_identity_check':company_identity_check,'analysis_date':datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'),
+    result={'version':APP_VERSION,'scan_options':dict(pref),'scope_notes':_v99_scope_notes(pages,unsupported,pref,doubtful,green_fs,_v1014_languages_note(pref,page_segments,crawl_log))+_v1014_discovery_note(found_sources)+_v1015_left_out_note(left_out)+_v10126_no_current_report_note(page_segments,crawl_log),'source_label':url,'original_url':original_url,'fallback_note':fallback_note,'company_identity_check':company_identity_check,'analysis_date':datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds'),
         'overall_score':overall,'overall_risk':level(overall),'global_score':overall,'global_risk':level(overall),
         'green_score':green_score,'green_risk':level(green_score),'green_conclusion':green_conclusion,
         'social_score':social_score,'social_risk':level(social_score),'social_conclusion':social_conclusion,
@@ -8998,7 +9180,26 @@ def _v86_claim_local_text(findings, page_segments, full_text):
     return local_text
 
 
+def _v10126_reports_only_add(calc, findings):
+    '''Claims from reports and policy documents can raise a score or leave it equal, never lower it (they count lighter, so without this their
+    weaker values pulled the average down: H&M went from 51 to 44 once its annual report was read). Returns (the result of calc, True when the
+    score is that of the other claims alone).'''
+    result=calc(findings)
+    others=[f for f in findings or [] if not (isinstance(f,dict) and f.get('from_report_document'))]
+    if len(others)==len(findings or []):
+        return result,False
+    own=calc(others)
+    return (own,True) if own[0]>result[0] else (result,False)
+
+_V10126_REPORTS_NOTE=' The claims from reports and policy documents did not raise this score: it is the score of the other claims.'
+
 def calc_green_score(findings, sector, ext, page_text, audience, page_segments=None):
+    result,own=_v10126_reports_only_add(lambda fs: _calc_green_score(fs,sector,ext,page_text,audience,page_segments),findings)
+    if own:
+        result[1]['score_calculation_note']=str(result[1].get('score_calculation_note') or '')+_V10126_REPORTS_NOTE
+    return result
+
+def _calc_green_score(findings, sector, ext, page_text, audience, page_segments=None):
     material=_v96_discount_group_findings(_material_findings(findings))
     local_text=_v86_claim_local_text(findings, page_segments, page_text)
     substantiation, evidence_notes=green_evidence_signal_score(local_text, findings)
@@ -9017,6 +9218,12 @@ def calc_green_score(findings, sector, ext, page_text, audience, page_segments=N
     return score, comps, external_context
 
 def calc_score(findings,sector,context,external_research=None,page_text="",company_name="",audience=None,page_segments=None):
+    result,own=_v10126_reports_only_add(lambda fs: _calc_score(fs,sector,context,external_research,page_text,company_name,audience,page_segments),findings)
+    if own:
+        result[4]['score_calculation_note']=str(result[4].get('score_calculation_note') or '')+_V10126_REPORTS_NOTE
+    return result
+
+def _calc_score(findings,sector,context,external_research=None,page_text="",company_name="",audience=None,page_segments=None):
     material=_v96_discount_group_findings(_material_findings(findings))
     local_text=_v86_claim_local_text(findings, page_segments, page_text)
     substantiation, evidence_notes=evidence_signal_score(local_text, findings)
@@ -12941,7 +13148,7 @@ _V1013_VERB_RE=re.compile(r"\b(?:is|are|was|were|be|will|can|has|have|we|our com
                           r"|works?|worked|helps?|helped|reduces?|reduced|cuts|saves?|saved|protects?|makes?|made|delivers?|delivered|contributes?|ensures?|pays? off|succeeds?|proves?|proven|leads?"
                           r"|werkt|werken|werkte|helpt|helpen|draagt|dragen|levert|leveren|bespaart|besparen|vermindert|verminderen|verlaagt|verlagen|beschermt|beschermen|maakt|maken|loont|lonen|zorgt|zorgen|bewijst|leidt"
                           r"|fonctionnen?t?|aident?|r[e\u00e9]duit|r[e\u00e9]duisent|contribuen?t?|prot[e\u00e8]gen?t?|permet|permettent|garantit|garantissent|marchen?t?|portent|assurent|diminue|diminuent)\b",re.I)
-_V1013_HEADING_RE=re.compile(r"^(?:onze?|our|notre|nos)\s+(?:[\w-]+\s+)?(?:verantwoordelijkheid|doelstellingen|doelen|aanpak|maatregelen|engagement(?:en)?|ambities?|visie|beleid"
+_V1013_HEADING_RE=re.compile(r"^(?:onze?|our|notre|nos)\s+(?:[\w-]+\s+)?(?:verantwoordelijkheid|doelstellingen|doelen|(?:[\w-]*(?:stappen|stappen-))?aanpak|maatregelen|engagement(?:en)?|ambities?|visie|beleid"
                              r"|responsibility|commitments?|approach|goals|targets|ambitions?|measures|policy|responsabilit[e\u00e9]s?|objectifs|d[e\u00e9]marche|engagements?|mesures)"
                              r"(?P<tail>\s+(?:in|voor|binnen|op|on|for|to|dans|pour|envers|sur)\b[^.:!?\d]{0,60})?\s*\.?$",re.I)
 _V1013_SITE_TITLE_RE=re.compile(r"^[^.!?]{0,110}\s[-\u2013|]\s[\w&'. ]{2,30}\s(?:Belgi[e\u00eb]|Belgium|Belgique|Nederland|France|Luxemb(?:ourg|urg))\s*\.?$")
@@ -15955,7 +16162,10 @@ def identify_company(raw, company_number='', typed_name=''):
     typed_name=_v1013_clean_name(typed_name)
     typed=kbo['name'] if (kbo and kbo.get('name')) else (typed_name if typed_name and not looks_like_domain_or_url(typed_name) else raw)
     out={'url':url,'input_is_address':bool(raw) and looks_like_domain_or_url(raw),'host':(urlparse(url).hostname or '').lower().removeprefix('www.'),'reachable':False,'warning':'',
-         'name':_v65_scan_input_company_hint(typed,url),'what':'','what_source':'','sector':'','sectors':sorted(levels)}
+         'name':_v65_scan_input_company_hint(typed,url),'what':'','what_source':'','sector':'','sector_source':'','sectors':sorted(levels)}
+    listed=infer_company(url,'','' if looks_like_domain_or_url(typed) else typed)      # known even when the home page cannot be read
+    if listed.get('sector_risk'):
+        out['sector']=_v1013_listed_sector(listed['sector'],levels); out['sector_source']='checked' if out['sector'] else ''
     final_url,page=url,None
     try:
         try:
@@ -15986,7 +16196,8 @@ def identify_company(raw, company_number='', typed_name=''):
     if answer and answer.get('clear') and str(answer.get('what_they_do') or '').strip():
         out['what']=re.sub(r'\s+',' ',str(answer['what_they_do'])).strip()[:240]
         out['what_source']='ai'
-        out['sector']=answer.get('sector') if answer.get('sector') in levels else ''
+        if not out['sector']:
+            out['sector']=answer.get('sector') if answer.get('sector') in levels else ''
         said=_v1013_clean_name(answer.get('company_name'))
         # the name as typed stays; for a website address the company's own spelling is better than the domain label
         if said and looks_like_domain_or_url(typed): out['name']=said
@@ -15994,7 +16205,7 @@ def identify_company(raw, company_number='', typed_name=''):
         out['what']=(description or title)[:240]
         out['what_source']='site' if out['what'] else ''
         sector=infer_sector(dict(company,sector=''),text,homepage_url=final_url or url)
-        out['sector']=_v1013_listed_sector(sector['name'],levels) or _v1013_listed_sector(company.get('sector',''),levels)
+        out['sector']=out['sector'] or _v1013_listed_sector(sector['name'],levels) or _v1013_listed_sector(company.get('sector',''),levels)
         if len(text.strip())<200 and not out['warning']:
             out['warning']='The home page shows very little text. Check the address before you run the scan.'
     return out
@@ -16155,6 +16366,9 @@ def infer_company(url,text,company_name_hint=''):
             if _v64_compact(k) and _v64_compact(k)==base:
                 return {'company':p[0],'sector':p[1],'sector_risk':p[2],'context':p[3]}
     if display:
+        known=_v10126_known_company(display,url)
+        if known:
+            return known
         return {'company':display,'sector':'Sector not explicitly identified','sector_risk':'','context':'Company identity is anchored to the user input and reviewed official domain; mentions of other companies do not change the assessed entity.'}
     guessed=_guess_company_from_text(text)
     if guessed:
