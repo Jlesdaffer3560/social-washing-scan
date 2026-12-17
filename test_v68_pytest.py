@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_26_report_year'
+    assert app.APP_VERSION == 'hostable_v101_27_report_read'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -12227,14 +12227,14 @@ def test_v10117_the_full_report_ends_with_the_sources_reviewed():
     import io, pypdf
     import report_pdf as rp
     data = _pdf_test_data([_pdf_finding(1, 'Generic environmental claim', 'High', 'Our products are good for the planet and the climate.', 70, source='page1')])
-    data['version'] = 'hostable_v101_26_report_year'
+    data['version'] = 'hostable_v101_27_report_read'
     data['ai_used'] = False
     data['scan_inventory'] = {'website_pages': [{'url': f'https://www.acme.example/page{i}', 'source_type': 'Website page', 'analysis_status': 'Retrieved and analysed'} for i in range(12)],
                               'documents': [], 'failed_fetches': [{'url': 'https://www.acme.example/missing', 'http_status': 404}],
                               'skipped_duplicate': [{'url': 'https://www.acme.example/copy', 'reason': 'same page'}], 'domains': ['acme.example'],
                               'summary': {'website_pages_reviewed': 12, 'domains_reviewed': 1}}
     text = ' '.join(' '.join(pg.extract_text().split()) for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data))).pages)
-    assert 'Sources reviewed' in text and 'Scan version v101.26' in text and 'AI reader not used' in text
+    assert 'Sources reviewed' in text and 'Scan version v101.27' in text and 'AI reader not used' in text
     assert 'Could not be retrieved (HTTP 404)' in text and 'Left out: the same page was already read' in text
     assert 'listed in the appendix at the end of this report' in text
     assert 'Sources reviewed' not in ' '.join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data, 'summary'))).pages)
@@ -13034,7 +13034,8 @@ def test_v10126_a_slow_pdf_does_not_mark_the_site_as_not_answering(monkeypatch):
 def test_v10126_a_report_in_another_language_is_named_as_such():
     note = app._v10126_no_current_report_note
     log = [{'url': 'https://a.be/files/Acme-Sustainability-report-2025.pdf', 'ok': True, 'skipped_language': 'en'}]
-    assert 'not in the language you chose' in note([], log)[0]
+    said = note([], log)[0]
+    assert 'only exists in English' in said and 'with English as the language' in said and 'No report in the language you chose was scanned' in said
     assert 'No annual or sustainability report' in note([], [{'url': 'https://a.be/en/sustainability', 'skipped_language': 'en'}])[0]
     assert app.looks_like_report_document('https://a.be/fr/merci/rapport-durabilite/')
 
@@ -13167,3 +13168,70 @@ def test_v10126_the_card_asks_for_a_sector_when_it_is_unknown():
     page = Path('frontend.html').read_text(encoding='utf-8')
     assert "Choose the sector" in page and "Please choose the sector first." in page and "'Other or not sure','unsure'" in page
     assert "confirmed_sector:sector.value==='unsure'?'':sector.value" in page
+
+
+def test_v10126_a_report_that_is_slow_to_read_is_still_read(monkeypatch):
+    import time as _time
+    page = 'https://a.be/bedankt/duurzaamheidsrapport/'
+    pdf = 'https://a.be/files/Sustainability-report-2025.pdf'
+    def slow_fetch(url, timeout=7):
+        _time.sleep(1.5)                                   # longer than the discovery time set below
+        if url == pdf:
+            return 'Duurzaamheidsverslag 2025. Wij zijn een duurzaam bedrijf en werken aan een beter klimaat voor iedereen. ' * 8, 'pdf', 'direct', [], url, url
+        return 'Bedankt voor uw aanvraag. U kunt het duurzaamheidsrapport van Acme hieronder downloaden en lezen. ' * 8, 'html', 'direct', [pdf], url, url
+    monkeypatch.setattr(app, 'fetch_page_content', slow_fetch)
+    monkeypatch.setattr(app, 'external_search_configured', lambda: True)
+    monkeypatch.setattr(app, '_v1014_find_company_sources', lambda name, original, language, read: [page, pdf])
+    monkeypatch.setattr(app, '_V1014_DISCOVERY_SECONDS', 4)
+    monkeypatch.setattr(app, '_V10126_REPORT_SECONDS', 10)
+    log = []
+    text, pages, added = app._v1014_add_company_sources('PAGE: https://a.be\nWelkom', ['https://a.be'], 'Acme', 'https://a.be', log)
+    assert pdf in pages and 'REPORT (PDF): ' + pdf in text and not [e for e in log if e.get('ok') is False]
+
+
+def test_v10126_a_report_that_does_not_download_in_time_is_named_in_the_register(monkeypatch):
+    import time as _time
+    pdf = 'https://a.be/files/Sustainability-report-2025.pdf'
+    def very_slow(url, timeout=7):
+        _time.sleep(6)                                     # longer than the discovery time and the report time
+        return 'x' * 500, 'pdf', 'direct', [], url, url
+    monkeypatch.setattr(app, 'fetch_page_content', very_slow)
+    monkeypatch.setattr(app, 'external_search_configured', lambda: True)
+    monkeypatch.setattr(app, '_v1014_find_company_sources', lambda name, original, language, read: [pdf])
+    monkeypatch.setattr(app, '_V1014_DISCOVERY_SECONDS', 4)
+    monkeypatch.setattr(app, '_V10126_REPORT_SECONDS', 1)
+    log = []
+    app._v1014_add_company_sources('PAGE: https://a.be\nWelkom', ['https://a.be'], 'Acme', 'https://a.be', log)
+    assert [e['url'] for e in log if e.get('ok') is False] == [pdf]
+
+
+def test_v10126_the_register_names_a_report_left_out_because_of_its_language():
+    pdf = 'https://a.be/files/Acme-Sustainability-report-2025.pdf'
+    built = app.build_scan_inventory(['https://a.be/'], [], [{'url': pdf, 'ok': True, 'skipped_language': 'en', 'source': 'company_search'}], None)
+    assert built['summary']['skipped_language'] == 1
+    item = built['skipped_language'][0]
+    assert (item['url'], item['language'], item['report_document']) == (pdf, 'English', True)
+    page = open('frontend.html', encoding='utf-8').read()
+    assert 'Left out: other language (' in page and 'includes a report' in page
+    import report_pdf as rp
+    cells = []
+    for flow in rp._sources_appendix_flow({'scan_inventory': dict(built, website_pages=[], documents=[])}):
+        for row in getattr(flow, '_cellvalues', []):
+            cells.append(row[1].getPlainText() if hasattr(row[1], 'getPlainText') else '')
+    assert 'Left out: other language' in cells
+
+
+def test_v10126_a_report_the_crawl_had_no_time_for_is_tried_once_more(monkeypatch):
+    pdf = 'https://a.be/files/Sustainability-report-2025.pdf'
+    gone = 'https://a.be/files/Annual-report-2025.pdf'
+    asked = []
+    def fake_fetch(url, timeout=7):
+        asked.append(url)
+        return 'Duurzaamheidsverslag 2025. Wij zijn een duurzaam bedrijf en werken aan een beter klimaat voor iedereen. ' * 8, 'pdf', 'direct', [], url, url
+    monkeypatch.setattr(app, 'fetch_page_content', fake_fetch)
+    log = [{'url': pdf, 'ok': False, 'http_status': None, 'error': 'Fetch exceeded the remaining crawl time budget and was abandoned.'},
+           {'url': gone, 'ok': False, 'http_status': 404, 'error': 'HTTP 404'},
+           {'url': 'https://a.be/contact', 'ok': False, 'http_status': None, 'error': 'timed out'}]
+    text, pages, added = app._v10126_rescue_reports('PAGE: https://a.be\nWelkom', ['https://a.be'], 'Acme', 'https://a.be', log)
+    assert asked == [pdf] and pdf in pages and added == 1 and 'REPORT (PDF): ' + pdf in text
+    assert [e['url'] for e in log if e.get('ok') is False] == [gone, 'https://a.be/contact']

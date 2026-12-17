@@ -9,7 +9,7 @@ from html import escape as html_escape, unescape as html_unescape
 from pathlib import Path
 import json, os, ssl, socket, ipaddress, datetime, base64, zipfile, re, io, time, gzip, zlib, hmac, hashlib, secrets, threading, unicodedata, csv, difflib, uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as _FuturesTimeoutError
-from concurrent.futures import Future
+from concurrent.futures import Future, wait as _futures_wait
 import rewrite_examples
 import rewrite_topics
 import ai_layer
@@ -104,9 +104,9 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_26_report_year"
-APP_RELEASE_LABEL="v101.26"
-APP_RELEASE_DATE="2026-12-16"
+APP_VERSION="hostable_v101_27_report_read"
+APP_RELEASE_LABEL="v101.27"
+APP_RELEASE_DATE="2026-12-17"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
 # 40 pages), so long annual/ESG reports were analysed only in part. Analysis time grows linearly (about 24 s for
@@ -4128,6 +4128,18 @@ def build_scan_inventory(pages, documents_checked=None, crawl_log=None, full_tex
             'reason':('This document is issued by '+issuer+' and does not name the scanned company, so it was not analysed as the company\'s own communication.') if issuer else 'This document is hosted outside the company\'s own website and does not name the scanned company, so it was not analysed as the company\'s own communication.',
             'discovery_source':entry.get('source') or 'discovered'})
 
+    skipped_language=[]; language_seen=set()
+    for entry in crawl_log:
+        if not isinstance(entry,dict) or not entry.get('skipped_language') or not entry.get('url'): continue
+        key=canon(entry.get('url'))
+        if key in language_seen: continue
+        language_seen.add(key)
+        language=_V99_LANGUAGE_NAMES.get(entry.get('skipped_language'),str(entry.get('skipped_language')))
+        skipped_language.append({'url':entry.get('url'),'name':page_name_from_url(entry.get('url')),'language':language,
+            'report_document':looks_like_report_document(entry.get('url')),
+            'reason':f'Written in {language}, not in the language chosen for this scan, so it was not checked.',
+            'discovery_source':entry.get('source') or 'discovered'})
+
     # v93.89: a page that redirected to the exact same final URL as one already captured under
     # a different starting link (see _log_fetch_skipped_duplicate()) was retrieved successfully
     # but is neither a normal "reviewed" source (it never entered chunks/pages) nor a "failed"
@@ -4166,9 +4178,10 @@ def build_scan_inventory(pages, documents_checked=None, crawl_log=None, full_tex
                        'retrieved_not_analysed':status_counts.get('Retrieved but not analysed due to budget',0),
                        'skipped_outdated':len(skipped_outdated),
                        'skipped_other_entity':len(skipped_other_entity),
+                       'skipped_language':len(skipped_language),
                        'skipped_duplicate':len(skipped_duplicate)},
             'website_pages':page_items,'documents':document_items,'failed_fetches':failed,'domains':domains,
-            'skipped_outdated':skipped_outdated,'skipped_other_entity':skipped_other_entity,'skipped_duplicate':skipped_duplicate,
+            'skipped_outdated':skipped_outdated,'skipped_other_entity':skipped_other_entity,'skipped_language':skipped_language,'skipped_duplicate':skipped_duplicate,
             'note':''}
 
 
@@ -6829,6 +6842,7 @@ def _v1014_languages_note(pref, page_segments, crawl_log):
 # v101.4: once the company is known, the scan also LOOKS for its own pages and reports in the chosen language (through the external
 # search service, when one is configured). Only addresses on the company's own domains are read; the number and the time are limited.
 _V1014_MAX_EXTRA_SOURCES=8
+_V10126_REPORT_SECONDS=45     # a report may take this long to download and read (the user wants it read whole, not fast)
 _V1014_DISCOVERY_SECONDS=25
 _V1014_QUERIES={          # (the sustainability report, what consumers are told)
     'en':('{name} sustainability report pdf','{name} sustainable products packaging climate for customers'),
@@ -6896,13 +6910,44 @@ def _v1014_add_company_sources(full_text, pages, name, original_url, crawl_log):
         return full_text,pages,0
     if not urls or time.time()>=deadline-3:
         return full_text,pages,0
+    return _v10126_read_sources(full_text,pages,name,original_url,crawl_log,urls,deadline,room)
+
+def _v10126_rescue_reports(full_text, pages, name, original_url, crawl_log):
+    """(text, pages, number added): a report PDF of the company that the crawl could not get in its time (a big file on a slow server) is
+    tried once more, with time of its own. A report that does not exist (HTTP 4xx) is not tried again."""
+    read={_canonical_url(u) for u in pages}
+    urls=[]
+    for entry in crawl_log or []:
+        url=entry.get('url') if isinstance(entry,dict) and entry.get('ok') is False else ''
+        status=entry.get('http_status') if url else None
+        if (url and url not in urls and urlparse(url).path.lower().endswith('.pdf') and looks_like_report_document(url)
+                and _canonical_url(url) not in read and not (status and 400<=int(status)<500 and int(status) not in (408,429))
+                and _v1014_company_address(url,original_url)):
+            urls.append(url)
+    if not urls:
+        return full_text,pages,0
+    urls=urls[:3]
+    return _v10126_read_sources(full_text,pages,name,original_url,crawl_log,urls,time.time()+_V10126_REPORT_SECONDS,len(urls))
+
+def _v10126_read_sources(full_text, pages, name, original_url, crawl_log, urls, deadline, room):
     pool=ThreadPoolExecutor(max_workers=3)
-    futures={pool.submit(fetch_page_content,url,max(4,min(15,deadline-time.time()))):url for url in urls}
+    # v101.26: a report is a big file on a slow server: it gets time of its own, besides the discovery time (before, a report that was
+    # still being read when the discovery time ran out was dropped without a word)
+    futures={pool.submit(fetch_page_content,url,_V10126_REPORT_SECONDS if looks_like_report_document(url) else max(4,min(15,deadline-time.time()))):url
+             for url in urls}
     completed=set()
     try:
         for future in as_completed(futures,timeout=max(1,deadline-time.time())): completed.add(future)
     except _FuturesTimeoutError:
         pass
+    try:
+        late=[f for f,u in futures.items() if f not in completed and looks_like_report_document(u)]
+        if late:
+            done,_pending=_futures_wait(late,timeout=_V10126_REPORT_SECONDS)
+            completed|=set(done)
+            for future in late:
+                if future not in completed:
+                    _log_fetch_failure(crawl_log,futures[future],TimeoutError('The report did not download in time'),source='company_search')
     finally:
         pool.shutdown(wait=False)
     own=_root_domain((urlparse(original_url).hostname or '').lower())
@@ -6910,20 +6955,28 @@ def _v1014_add_company_sources(full_text, pages, name, original_url, crawl_log):
     pages=list(pages); added=0
     # v101.26: the report itself often stands only as a link on a page about it; such a link is read too
     ordered=list(futures.items()); known={_canonical_url(u) for u in list(futures.values())+pages}
+    follow={}; link_pool=ThreadPoolExecutor(max_workers=2)
     for future,url in list(ordered):
         if future not in completed or future.exception() is not None:
             continue
         found_links=future.result()
         for link in _v10126_report_links(url,found_links[3],found_links[4]):
-            if _canonical_url(link) in known or not _v1014_company_address(link,original_url) or time.time()>=deadline-3:
+            if _canonical_url(link) in known or not _v1014_company_address(link,original_url) or len(follow)>=4:
                 continue
             known.add(_canonical_url(link))
-            extra=Future()
-            try:
-                extra.set_result(fetch_page_content(link,max(4,min(15,deadline-time.time()))))
-            except Exception as error:
-                extra.set_exception(error)
-            completed.add(extra); ordered.append((extra,link)); room+=1
+            follow[link_pool.submit(fetch_page_content,link,_V10126_REPORT_SECONDS)]=link
+    if follow:                                               # the report has its own time, whatever the discovery used
+        try:
+            done,_pending=_futures_wait(list(follow),timeout=_V10126_REPORT_SECONDS)
+        finally:
+            link_pool.shutdown(wait=False)
+        for future,link in follow.items():
+            if future in done:
+                completed.add(future); ordered.append((future,link)); room+=1
+            else:
+                _log_fetch_failure(crawl_log,link,TimeoutError('The report did not download in time'),source='company_search')
+    else:
+        link_pool.shutdown(wait=False)
     for future,url in ordered:                               # in the order of rank
         if future not in completed or added>=room:
             continue
@@ -6934,6 +6987,8 @@ def _v1014_add_company_sources(full_text, pages, name, original_url, crawl_log):
             continue
         if not _v1014_company_address(final_url or url,original_url) or len(text)<=(80 if kind=='pdf' else 400):
             continue
+        if crawl_log is not None:
+            crawl_log[:]=[e for e in crawl_log if not (e.get('url')==url and e.get('ok') is False)]     # read after all: no longer a failure
         mark=hash(re.sub(r'\s+',' ',text).strip()[:4000])
         if mark in seen:
             continue
@@ -7998,9 +8053,18 @@ def _v10126_no_current_report_note(page_segments, crawl_log=None):
     if any(looks_like_report_document(seg.get('url'),seg.get('text','')) and not _v10126_is_download_page(seg.get('url'))
            for seg in page_segments or [] if isinstance(seg,dict)):
         return []
-    if any(isinstance(e,dict) and e.get('skipped_language') and urlparse(str(e.get('url') or '')).path.lower().endswith('.pdf')
-           and looks_like_report_document(e.get('url')) for e in crawl_log or []):
-        return ['A report was found, but it is not in the language you chose, so it was not checked. Scan again with all languages to include it.']
+    other=[]
+    for e in crawl_log or []:
+        if (isinstance(e,dict) and e.get('skipped_language') and urlparse(str(e.get('url') or '')).path.lower().endswith('.pdf')
+                and looks_like_report_document(e.get('url'))):
+            name=_V99_LANGUAGE_NAMES.get(e.get('skipped_language'),str(e.get('skipped_language')))
+            if name not in other:
+                other.append(name)
+    if other:
+        chosen=_V99_LANGUAGE_NAMES.get(_v99_pref().get('language'),'the language you chose')
+        languages=' and '.join(other)
+        return [f'No report in {chosen} was scanned: the report that was found only exists in {languages}. To have it scanned, run the scan again '
+                f'with {languages} as the language (or with all languages). The scan in {languages} judges the website pages in {languages} too.']
     return [f'No annual or sustainability report from {DOCUMENT_SCREENING_CUTOFF_YEAR} or later was read; older reports are left out. '
             'If there is a recent report as a PDF, you can check it with the internal document scan.']
 
@@ -8329,6 +8393,8 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     elif company_number:
         company_identity_check=_v93_unverified_company_number_note(company_number)
     txt,pages,found_sources=_v1014_add_company_sources(txt,pages,company_name_hint,original_url,crawl_log)   # v101.4
+    txt,pages,rescued=_v10126_rescue_reports(txt,pages,company_name_hint,original_url,crawl_log)      # v101.26: a report the crawl had no time for
+    found_sources+=rescued
     txt,pages=_v1014_apply_language(txt,pages,pref.get('language'),crawl_log)      # v101.4: only the chosen language from here on
     page_segments=extract_page_segments(txt,pages)
     audience=classify_document_audience(url,txt,pages)

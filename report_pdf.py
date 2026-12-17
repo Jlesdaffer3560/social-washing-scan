@@ -2313,9 +2313,10 @@ def _sources_appendix_flow(data, max_rows=_APPENDIX_MAX_ROWS):
     if reports:
         rows.append((None, "Annual reports, sustainability reports and policy documents"))
         rows += [(item, clean_text(item.get("analysis_status") or "") or "Reviewed") for item in reports]
-    if reports and any(inventory.get(k) for k in ("skipped_outdated", "skipped_other_entity", "skipped_duplicate", "failed_fetches")):
+    if reports and any(inventory.get(k) for k in ("skipped_outdated", "skipped_other_entity", "skipped_language", "skipped_duplicate", "failed_fetches")):
         rows.append((None, "Left out or not retrieved"))
     for key, label in (("skipped_outdated", "Left out: outdated"), ("skipped_other_entity", "Left out: about another company"),
+                       ("skipped_language", "Left out: other language"),
                        ("skipped_duplicate", "Left out: the same page was already read"), ("failed_fetches", "Could not be retrieved")):
         for item in inventory.get(key) or []:
             if isinstance(item, dict):
