@@ -9,7 +9,7 @@ from html import escape as html_escape, unescape as html_unescape
 from pathlib import Path
 import json, os, ssl, socket, ipaddress, datetime, base64, zipfile, re, io, time, gzip, zlib, hmac, hashlib, secrets, threading, unicodedata, csv, difflib, uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as _FuturesTimeoutError
-from concurrent.futures import Future, wait as _futures_wait
+from concurrent.futures import wait as _futures_wait
 import rewrite_examples
 import rewrite_topics
 import ai_layer
@@ -104,8 +104,8 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_27_report_read"
-APP_RELEASE_LABEL="v101.27"
+APP_VERSION="hostable_v101_28_review_fixes"
+APP_RELEASE_LABEL="v101.28"
 APP_RELEASE_DATE="2026-12-17"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
@@ -373,7 +373,7 @@ _V10126_KNOWN_SECTORS={
  'Metals and materials manufacturing (NACE C)':'umicore aurubis arcelormittal nyrstar aperam etex',
  'Chemicals manufacturing (NACE C)':'solvay syensqo basf covestro soudal ineos tessenderlo henkel',
  'Pharmaceuticals and nutrition manufacturing (NACE C)':'ucb pfizer janssen gsk sanofi novartis metagenics',
- 'Automotive (NACE C)':'volvocars audi bmw toyota volkswagen renault stellantis mercedesbenz vandehool',
+ 'Automotive (NACE C)':'volvocars audi bmw toyota volkswagen renault stellantis mercedesbenz vanhool',
  'Infrastructure and construction (NACE F)':'besix deme demegroup jandenul denys cfe bam willemen vanhout',
  'Real estate and property management (NACE L)':'wdp cofinimmo aedifica befimmo',
  'Staffing and human resources services (NACE N)':'randstad adecco manpower startpeople sdworx securex acerta liantis',
@@ -389,12 +389,19 @@ _V10126_KNOWN_BY_KEY={key:sector for sector,keys in _V10126_KNOWN_SECTORS.items(
 def _v10126_known_company(display,url):
     """The entry for a well-known company (by its name, else by the name in its web address), or None."""
     host=(urlparse(str(url or '')).hostname or '').lower()
-    for key in (_v64_compact(display),_v64_compact(_v64_root_label(host)) if host else ''):
-        sector=_V10126_KNOWN_BY_KEY.get(key)
-        if sector:
-            return {'company':display,'sector':sector,'sector_risk':_v1013_sector_levels()[sector],'checked_list':True,
-                    'context':'Company identity is anchored to the user input and reviewed official domain; the sector is taken from a checked list of companies.'}
-    return None
+    name_key=_v64_compact(display)
+    label=_v64_compact(_v64_root_label(host)) if host else ''
+    by_name=_V10126_KNOWN_BY_KEY.get(name_key)
+    by_label=_V10126_KNOWN_BY_KEY.get(label) if label else None
+    if by_name and label and not by_label and not (label==name_key or name_key.startswith(label)):
+        return None                       # a known name on a web address of something else ("Orange" on orange-consulting.be): the user chooses
+    if by_name and by_label and by_name!=by_label:
+        return None
+    sector=by_name or by_label
+    if not sector:
+        return None
+    return {'company':display,'sector':sector,'sector_risk':_v1013_sector_levels()[sector],'checked_list':True,
+            'context':'Company identity is anchored to the user input and reviewed official domain; the sector is taken from a checked list of companies.'}
 
 SECTOR_RULES=[
  # v86: "platform" was removed -- it is standard SaaS/tech terminology ("our software
@@ -1905,7 +1912,7 @@ def _v93_extract_report_year(url,text,kind=None):
     is_page=(kind=='html')
     from urllib.parse import unquote
     for idx,(haystack,radius) in enumerate(((unquote(str(url or '')),40),((text or '')[:(400 if is_page else 2000)],70))):
-        low=haystack.lower()
+        low=re.sub(r'(?<=[a-z])(?=20\d{2}(?![0-9a-z]))',' ',haystack.lower())      # v101.26: "verslag2024" and "_FY2024" are "verslag 2024" and "_FY 2024"
         for m in _REPORT_YEAR_RE.finditer(low):
             year=_v10126_report_year_of(m)
             if year is not None and 2015<=year<=2035:
@@ -2732,6 +2739,9 @@ def infer_sector(company,text,page_segments=None,homepage_url=None,nace_activiti
     # (which already has its own real name) or when no rule matched at all (no signal to
     # name a sector from). Callers backfill company['sector'] with this when it's still the
     # generic "Sector not explicitly identified" placeholder.
+    # Order: confirmed by the user, then the hand-checked list (PROFILES and _V10126_KNOWN_SECTORS), then the NACE register (when a KBO number
+    # was given), then nothing: words on a website name no sector. The list comes before the register on purpose: it is checked by hand,
+    # and the register can name a head office or a legal entity instead of what the company does.
     sector_name=''
     nace_verified=False
     nace_resolved=_v93_nace_sector(nace_activities) if nace_activities else None
@@ -3879,10 +3889,13 @@ def extract_page_segments(full_text, pages):
             segments.append({'url':p, 'text':''})
     return segments
 
-def classify_document_audience(url, text, pages=None):
+def classify_document_audience(url, text, pages=None, exclude_reports=False):
     segments=extract_page_segments(text, pages or [url])
     if not segments:
         segments=[{'url':url,'text':text or ''}]
+    if exclude_reports:                      # v101.26: reports are shown apart and must not turn the audience of the website into "mixed" (that lowered every score)
+        websites=[x for x in segments if not looks_like_report_document(x.get('url'),x.get('text',''))]
+        segments=websites or segments
     classifications=[classify_page_audience(x.get('url'), x.get('text','')) for x in segments]
     counts={}
     for c in classifications:
@@ -6151,7 +6164,13 @@ def _v97_find_pages_in_rows(rows, claim_text):
     except Exception:
         return ''
 
+_PDF_PARSE_SLOTS=threading.BoundedSemaphore(2)       # v101.26: big reports are read now (15 MB); not more than two at a time on a small server
+
 def extract_pdf_text_best_effort(data, max_pages=60, return_coverage=False, pages_out=None):
+    with _PDF_PARSE_SLOTS:
+        return _extract_pdf_text_best_effort(data,max_pages,return_coverage,pages_out)
+
+def _extract_pdf_text_best_effort(data, max_pages=60, return_coverage=False, pages_out=None):
     """PDF text extraction. Tries pypdf first, which correctly handles FlateDecode
     (the near-universal PDF compression method) and font encoding/ToUnicode maps -- the
     dominant case for professionally produced corporate PDFs (annual/CSR/ESG reports).
@@ -6919,9 +6938,12 @@ def _v10126_rescue_reports(full_text, pages, name, original_url, crawl_log):
     urls=[]
     for entry in crawl_log or []:
         url=entry.get('url') if isinstance(entry,dict) and entry.get('ok') is False else ''
-        status=entry.get('http_status') if url else None
+        try:
+            status=int(entry.get('http_status')) if url and entry.get('http_status') else None
+        except (TypeError,ValueError):
+            status=None
         if (url and url not in urls and urlparse(url).path.lower().endswith('.pdf') and looks_like_report_document(url)
-                and _canonical_url(url) not in read and not (status and 400<=int(status)<500 and int(status) not in (408,429))
+                and _canonical_url(url) not in read and not (status and 400<=status<500 and status not in (408,429))
                 and _v1014_company_address(url,original_url)):
             urls.append(url)
     if not urls:
@@ -6930,6 +6952,7 @@ def _v10126_rescue_reports(full_text, pages, name, original_url, crawl_log):
     return _v10126_read_sources(full_text,pages,name,original_url,crawl_log,urls,time.time()+_V10126_REPORT_SECONDS,len(urls))
 
 def _v10126_read_sources(full_text, pages, name, original_url, crawl_log, urls, deadline, room):
+    report_deadline=time.time()+_V10126_REPORT_SECONDS          # a report is waited for this long from now, not for the discovery time on top
     pool=ThreadPoolExecutor(max_workers=3)
     # v101.26: a report is a big file on a slow server: it gets time of its own, besides the discovery time (before, a report that was
     # still being read when the discovery time ran out was dropped without a word)
@@ -6943,13 +6966,13 @@ def _v10126_read_sources(full_text, pages, name, original_url, crawl_log, urls, 
     try:
         late=[f for f,u in futures.items() if f not in completed and looks_like_report_document(u)]
         if late:
-            done,_pending=_futures_wait(late,timeout=_V10126_REPORT_SECONDS)
+            done,_pending=_futures_wait(late,timeout=max(1,report_deadline-time.time()))
             completed|=set(done)
             for future in late:
                 if future not in completed:
                     _log_fetch_failure(crawl_log,futures[future],TimeoutError('The report did not download in time'),source='company_search')
     finally:
-        pool.shutdown(wait=False)
+        pool.shutdown(wait=False,cancel_futures=True)
     own=_root_domain((urlparse(original_url).hostname or '').lower())
     seen={hash(re.sub(r'\s+',' ',s.get('text','')).strip()[:4000]) for s in extract_page_segments(full_text,pages)}
     pages=list(pages); added=0
@@ -6960,8 +6983,11 @@ def _v10126_read_sources(full_text, pages, name, original_url, crawl_log, urls, 
         if future not in completed or future.exception() is not None:
             continue
         found_links=future.result()
-        for link in _v10126_report_links(url,found_links[3],found_links[4]):
-            if _canonical_url(link) in known or not _v1014_company_address(link,original_url) or len(follow)>=4:
+        landed=found_links[5] or url
+        if not _v1014_company_address(landed,original_url):         # a page that forwarded to another website: its links are not followed
+            continue
+        for link in _v10126_report_links(landed,found_links[3],found_links[4],original_url):
+            if _canonical_url(link) in known or len(follow)>=4:
                 continue
             known.add(_canonical_url(link))
             follow[link_pool.submit(fetch_page_content,link,_V10126_REPORT_SECONDS)]=link
@@ -6969,7 +6995,7 @@ def _v10126_read_sources(full_text, pages, name, original_url, crawl_log, urls, 
         try:
             done,_pending=_futures_wait(list(follow),timeout=_V10126_REPORT_SECONDS)
         finally:
-            link_pool.shutdown(wait=False)
+            link_pool.shutdown(wait=False,cancel_futures=True)
         for future,link in follow.items():
             if future in done:
                 completed.add(future); ordered.append((future,link)); room+=1
@@ -8035,23 +8061,32 @@ def _v10126_is_download_page(url):
     path=urlparse(str(url or '')).path.lower()
     return not path.endswith('.pdf') and any(seg in _DOWNLOAD_PAGE_SEGMENTS for seg in path.split('/'))
 
-def _v10126_report_links(page_url, links, base):
-    '''The report PDFs a page about a report links to (at most two).'''
-    out=[]
-    if not looks_like_report_document(page_url):
-        return out
+def _v10126_report_links(page_url, links, base, original_url=None):
+    '''The report PDFs a page about a report (or a "thank you" page of a download) links to: the newest first, none from before the cutoff, only
+    on the company's own domains, at most two.'''
+    if not (looks_like_report_document(page_url) or _v10126_is_download_page(page_url)):
+        return []
+    found={}
     for link in links or []:
         full=urljoin(base or page_url,str(link or '')).split('#')[0]
-        if urlparse(full).path.lower().endswith('.pdf') and looks_like_report_document(full) and full not in out:
-            out.append(full)
-        if len(out)==2:
-            break
-    return out
+        if not (urlparse(full).path.lower().endswith('.pdf') and looks_like_report_document(full)) or full in found:
+            continue
+        if original_url and not _v1014_company_address(full,original_url):
+            continue
+        year=_v93_extract_report_year(full,'','pdf')
+        if year is not None and year<DOCUMENT_SCREENING_CUTOFF_YEAR:
+            continue
+        found[full]=year or 0
+    return sorted(found,key=lambda url:-found[url])[:2]
 
 def _v10126_no_current_report_note(page_segments, crawl_log=None):
     '''v101.26: the reader must know when no annual or sustainability report of the last years stands behind the result.'''
-    if any(looks_like_report_document(seg.get('url'),seg.get('text','')) and not _v10126_is_download_page(seg.get('url'))
-           for seg in page_segments or [] if isinstance(seg,dict)):
+    def current(seg):
+        if not looks_like_report_document(seg.get('url'),seg.get('text','')) or _v10126_is_download_page(seg.get('url')):
+            return False
+        year=_v93_extract_report_year(seg.get('url'),seg.get('text',''),'pdf' if str(seg.get('url') or '').lower().split('?')[0].endswith('.pdf') else 'html')
+        return year is None or year>=DOCUMENT_SCREENING_CUTOFF_YEAR
+    if any(current(seg) for seg in page_segments or [] if isinstance(seg,dict)):
         return []
     other=[]
     for e in crawl_log or []:
@@ -8063,8 +8098,11 @@ def _v10126_no_current_report_note(page_segments, crawl_log=None):
     if other:
         chosen=_V99_LANGUAGE_NAMES.get(_v99_pref().get('language'),'the language you chose')
         languages=' and '.join(other)
-        return [f'No report in {chosen} was scanned: the report that was found only exists in {languages}. To have it scanned, run the scan again '
-                f'with {languages} as the language (or with all languages). The scan in {languages} judges the website pages in {languages} too.']
+        if len(other)==1:
+            return [f'No report in {chosen} was scanned: the only report we found is in {languages}. To have it scanned, run the scan again '
+                    f'with {languages} as the language (or with all languages). The scan in {languages} judges the website pages in {languages} too.']
+        return [f'No report in {chosen} was scanned: the only reports we found are in {languages}. To have them scanned, run the scan again '
+                'with one of these languages (or with all languages). A scan in another language judges the website pages in that language too.']
     return [f'No annual or sustainability report from {DOCUMENT_SCREENING_CUTOFF_YEAR} or later was read; older reports are left out. '
             'If there is a recent report as a PDF, you can check it with the internal document scan.']
 
@@ -8397,7 +8435,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     found_sources+=rescued
     txt,pages=_v1014_apply_language(txt,pages,pref.get('language'),crawl_log)      # v101.4: only the chosen language from here on
     page_segments=extract_page_segments(txt,pages)
-    audience=classify_document_audience(url,txt,pages)
+    audience=classify_document_audience(url,txt,pages,exclude_reports=True)
     documents_checked=build_documents_checked(pages,audience,txt)
     scan_inventory=build_scan_inventory(pages,documents_checked,crawl_log,full_text=txt)
     discovered_docs=[]
@@ -9257,7 +9295,7 @@ def _v10126_reports_only_add(calc, findings):
     own=calc(others)
     return (own,True) if own[0]>result[0] else (result,False)
 
-_V10126_REPORTS_NOTE=' The claims from reports and policy documents did not raise this score: it is the score of the other claims.'
+_V10126_REPORTS_NOTE=' The claims from reports and policy documents did not raise this score: the higher result, without them, is kept.'
 
 def calc_green_score(findings, sector, ext, page_text, audience, page_segments=None):
     result,own=_v10126_reports_only_add(lambda fs: _calc_green_score(fs,sector,ext,page_text,audience,page_segments),findings)

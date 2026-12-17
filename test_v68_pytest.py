@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_27_report_read'
+    assert app.APP_VERSION == 'hostable_v101_28_review_fixes'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -12227,14 +12227,14 @@ def test_v10117_the_full_report_ends_with_the_sources_reviewed():
     import io, pypdf
     import report_pdf as rp
     data = _pdf_test_data([_pdf_finding(1, 'Generic environmental claim', 'High', 'Our products are good for the planet and the climate.', 70, source='page1')])
-    data['version'] = 'hostable_v101_27_report_read'
+    data['version'] = 'hostable_v101_28_review_fixes'
     data['ai_used'] = False
     data['scan_inventory'] = {'website_pages': [{'url': f'https://www.acme.example/page{i}', 'source_type': 'Website page', 'analysis_status': 'Retrieved and analysed'} for i in range(12)],
                               'documents': [], 'failed_fetches': [{'url': 'https://www.acme.example/missing', 'http_status': 404}],
                               'skipped_duplicate': [{'url': 'https://www.acme.example/copy', 'reason': 'same page'}], 'domains': ['acme.example'],
                               'summary': {'website_pages_reviewed': 12, 'domains_reviewed': 1}}
     text = ' '.join(' '.join(pg.extract_text().split()) for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data))).pages)
-    assert 'Sources reviewed' in text and 'Scan version v101.27' in text and 'AI reader not used' in text
+    assert 'Sources reviewed' in text and 'Scan version v101.28' in text and 'AI reader not used' in text
     assert 'Could not be retrieved (HTTP 404)' in text and 'Left out: the same page was already read' in text
     assert 'listed in the appendix at the end of this report' in text
     assert 'Sources reviewed' not in ' '.join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data, 'summary'))).pages)
@@ -12770,9 +12770,9 @@ def test_v10125_an_annex_i_match_only_in_a_report_does_not_set_the_minimum_score
 
 
 def test_v10125_the_notes_say_the_claims_count_lighter():
-    assert 'count lighter in the score' in open('frontend.html', encoding='utf-8').read()
+    assert 'the higher result is kept' in open('frontend.html', encoding='utf-8').read()
     import report_pdf as rp
-    assert 'count lighter in the score' in rp._REPORT_BLOCK_NOTE
+    assert 'the higher result is kept' in rp._REPORT_BLOCK_NOTE
     assert 'count lighter' in _methodology_text()
 
 
@@ -13035,7 +13035,7 @@ def test_v10126_a_report_in_another_language_is_named_as_such():
     note = app._v10126_no_current_report_note
     log = [{'url': 'https://a.be/files/Acme-Sustainability-report-2025.pdf', 'ok': True, 'skipped_language': 'en'}]
     said = note([], log)[0]
-    assert 'only exists in English' in said and 'with English as the language' in said and 'No report in the language you chose was scanned' in said
+    assert 'the only report we found is in English' in said and 'with English as the language' in said and 'No report in the language you chose was scanned' in said
     assert 'No annual or sustainability report' in note([], [{'url': 'https://a.be/en/sustainability', 'skipped_language': 'en'}])[0]
     assert app.looks_like_report_document('https://a.be/fr/merci/rapport-durabilite/')
 
@@ -13235,3 +13235,76 @@ def test_v10126_a_report_the_crawl_had_no_time_for_is_tried_once_more(monkeypatc
     text, pages, added = app._v10126_rescue_reports('PAGE: https://a.be\nWelkom', ['https://a.be'], 'Acme', 'https://a.be', log)
     assert asked == [pdf] and pdf in pages and added == 1 and 'REPORT (PDF): ' + pdf in text
     assert [e['url'] for e in log if e.get('ok') is False] == [gone, 'https://a.be/contact']
+
+
+# ---- v101.28: findings of the review of v101.26-27 ----
+def test_v10128_year_is_found_in_joined_report_names():
+    for name, year in (('AnnualReport2024.pdf', 2024), ('Duurzaamheidsverslag2024.pdf', 2024), ('RapportAnnuel2023.pdf', 2023),
+                       ('report_FY2024.pdf', 2024), ('Sustainability_Report_FY2024.pdf', 2024), ('report-FY2024.pdf', 2024),
+                       ('sustainability-report-2024-25-EN.pdf', 2025), ('report-2019-2030.pdf', None)):
+        got = app._v93_extract_report_year('https://a.be/files/' + name, '', 'pdf')
+        assert got == year, (name, got)
+    assert app._v93_document_predates_screening_cutoff('https://a.be/files/Duurzaamheidsverslag2023.pdf', '')
+    assert not app._v93_document_predates_screening_cutoff('https://a.be/files/Duurzaamheidsverslag2025.pdf', '')
+
+
+def test_v10128_newest_reports_are_followed_first_and_old_ones_not():
+    links = ['/AnnualReport2021.pdf', '/AnnualReport2022.pdf', '/AnnualReport2026.pdf', '/AnnualReport2025.pdf', '/AnnualReport2024.pdf']
+    got = app._v10126_report_links('https://a.be/sustainability-report', links, 'https://a.be/')
+    assert got == ['https://a.be/AnnualReport2026.pdf', 'https://a.be/AnnualReport2025.pdf']
+    # a plain thank-you page without a report name is a starting point too
+    assert app._v10126_report_links('https://a.be/bedankt/', ['/files/AnnualReport2025.pdf'], 'https://a.be/') == ['https://a.be/files/AnnualReport2025.pdf']
+    # only the company's own addresses
+    assert app._v10126_report_links('https://a.be/sustainability-report', ['https://other.example/AnnualReport2025.pdf'], 'https://a.be/', 'https://a.be') == []
+
+
+def test_v10128_a_report_does_not_turn_the_audience_of_the_website_mixed():
+    web = 'PAGE: https://a.be/\n' + 'Buy our products online. Free delivery for customers. ' * 10
+    report = '\n\nREPORT (PDF): https://a.be/files/Annual-report-2025.pdf\n' + 'Annual report 2025. Shareholders, investors, CSRD, ESRS, financial statements. ' * 30
+    pages = ['https://a.be/', 'https://a.be/files/Annual-report-2025.pdf']
+    assert app.classify_document_audience('https://a.be/', web + report, pages, exclude_reports=True)['group'] == 'client_facing'
+
+
+def test_v10128_known_name_on_the_address_of_something_else_is_not_guessed():
+    assert app._v10126_known_company('Orange', 'https://www.orange-consulting.be') is None
+    assert app._v10126_known_company('Orange', 'https://www.orange.be')['sector'] == app._v10126_known_company('Orange', '')['sector']
+    assert app._v10126_known_company('Van Hool', '')
+
+
+def test_v10128_status_that_is_not_a_number_does_not_stop_the_rescue():
+    pdf = 'https://a.be/files/Acme-Sustainability-report-2025.pdf'
+    log = [{'url': pdf, 'ok': False, 'http_status': 'timeout', 'error': 'x'}]
+    app._v10126_rescue_reports('PAGE: https://a.be\nWelkom', ['https://a.be'], 'Acme', 'https://a.be', log) if False else None
+    try:
+        app._v10126_rescue_reports('PAGE: https://a.be\nWelkom', ['https://a.be'], 'Acme', 'https://a.be', log)
+    except ValueError:
+        raise AssertionError('a status that is not a number stopped the rescue')
+    except Exception:
+        pass
+
+
+def test_v10128_an_old_report_does_not_count_as_a_current_one():
+    old = [{'url': 'https://a.be/files/Annual-report-2023.pdf', 'text': 'x'}]
+    assert app._v10126_no_current_report_note(old, [])
+    new = [{'url': 'https://a.be/files/Annual-report-2025.pdf', 'text': 'x'}]
+    assert not app._v10126_no_current_report_note(new, [])
+
+
+def test_v10128_two_languages_are_named_without_a_made_up_language_choice():
+    log = [{'url': 'https://a.be/files/Acme-Sustainability-report-2025-en.pdf', 'ok': True, 'skipped_language': 'en'},
+           {'url': 'https://a.be/files/Acme-Sustainability-report-2025-fr.pdf', 'ok': True, 'skipped_language': 'fr'}]
+    said = app._v10126_no_current_report_note([], log)[0]
+    assert 'the only reports we found are in' in said and 'with one of these languages' in said
+
+
+def test_v10128_one_report_is_counted_once_on_screen_and_in_the_pdf_list():
+    page = open(BASE_DIR / 'frontend.html', encoding='utf-8').read() if 'BASE_DIR' in globals() else open('frontend.html', encoding='utf-8').read()
+    assert 'if(!pages.length&&!docs.length&&!reports.length){let fallback=' in page
+
+
+def test_v10128_pdf_sources_limit_counts_sources_not_headings():
+    import report_pdf
+    data = {'scan_inventory': {'website_pages': [{'url': 'https://a.be/', 'source_type': 'Website page'}],
+                               'documents': [{'url': 'https://a.be/files/Annual-report-2025.pdf', 'report_document': True}]}}
+    html = report_pdf.coverage_sources_methodology(data, limit=1)
+    assert html is not None

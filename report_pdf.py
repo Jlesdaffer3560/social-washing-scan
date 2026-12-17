@@ -864,7 +864,7 @@ def split_clusters(data):
 _REPORT_BLOCK_TITLE = "Annual reports, sustainability reports and policy documents"
 _REPORT_BLOCK_NOTE = ("These documents are often written for investors, authorities and other stakeholders. Some follow reporting standards (such as the "
                       "ESRS under the CSRD) or are checked by an auditor, but that does not guarantee that every claim is correct. The consumer rules (EmpCo) "
-                      "apply to them less directly, unless the claims are used to promote products or services. These claims count lighter in the score and never lower it; "
+                      "apply to them less directly, unless the claims are used to promote products or services. These claims count lighter. Each score is also worked out without them, and the higher result is kept; "
                       "the same wording on a consumer page is assessed there at full weight.")
 
 
@@ -2136,7 +2136,7 @@ def coverage_sources_methodology(data, limit=5, appendix=False):
     combined = pages_only + docs_only + reports
     shown = combined[:max(1, limit)]
     if reports:
-        shown = (pages_only + docs_only)[:max(1, limit - 1)] + reports[:1]          # a report that was read is always in sight
+        shown = (pages_only + docs_only)[:max(0, limit - 1)] + reports[:1]          # a report that was read is always in sight
         n_pages, n_docs = len(pages_only), len(docs_only)
     else:
         n_pages = _int_or(summary, "website_pages_reviewed", len(pages))
@@ -2330,7 +2330,14 @@ def _sources_appendix_flow(data, max_rows=_APPENDIX_MAX_ROWS):
     if details:
         flow += [Paragraph(esc(details[:1].upper() + details[1:]), RS["small"]), Spacer(1, 3 * mm)]
     body = [[Paragraph("SOURCE", RS["label"]), Paragraph("STATUS", RS["label"])]]
-    for item, status in rows[:max_rows]:
+    shown_rows, real = [], 0
+    for item, status in rows:                              # the limit counts sources, not the headings between them
+        if item is not None:
+            if real >= max_rows:
+                continue
+            real += 1
+        shown_rows.append((item, status))
+    for item, status in shown_rows:
         if item is None:                                       # the heading above the reports
             body.append([Paragraph(f"<b>{t(status)}</b>", RS["small"]), Paragraph("", RS["small"])])
             continue
@@ -2341,8 +2348,9 @@ def _sources_appendix_flow(data, max_rows=_APPENDIX_MAX_ROWS):
     table.setStyle(TableStyle([("LINEBELOW", (0, 0), (-1, -1), .5, LINE), ("VALIGN", (0, 0), (-1, -1), "TOP"),
                                ("LEFTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
     flow.append(table)
-    if len(rows) > max_rows:
-        flow += [Spacer(1, 3 * mm), Paragraph(f"+ {len(rows) - max_rows} more source(s) are not listed here.", RS["small"])]
+    total = sum(1 for item, _status in rows if item is not None)
+    if total > max_rows:
+        flow += [Spacer(1, 3 * mm), Paragraph(f"+ {total - max_rows} more source(s) are not listed here.", RS["small"])]
     return flow
 
 
