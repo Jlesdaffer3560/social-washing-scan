@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_28_review_fixes'
+    assert app.APP_VERSION == 'hostable_v101_29_to_verify'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -10395,12 +10395,14 @@ def test_v101_ai_claims_do_not_count_their_own_page_as_evidence():
     assert app._v86_claim_local_text([extra], pages, 'everything') == 'we reduce our impact'
 
 
-def test_v101_possible_proof_makes_a_claim_unclear_but_a_link_does_not_save_a_generic_claim():
+def test_v10129_possible_proof_that_is_not_accepted_does_not_take_a_claim_out():
     quote = 'All our shop bags are eco-friendly.'
     linked = _v100_claim(quote, substantiation='refers_elsewhere', substantiation_quote='Read more about our bags')
     assert [i['scored'] for i in _v100_run([linked], quote + ' Read more about our bags')[0]] == [True]
     seen = _v100_claim(quote, substantiation='on_same_page', substantiation_quote='Our bags are made with care')
-    assert [i['scored'] for i in _v100_run([seen], quote + ' Our bags are made with care')[0]] == [False]
+    items = _v100_run([seen], quote + ' Our bags are made with care')[0]
+    assert [i['scored'] for i in items] == [True]
+    assert 'Not accepted as proof' in items[0]['_finding']['why_flagged']          # what stands nearby is told with the claim
     goal = 'We commit to cut our greenhouse gas emissions by 50% by 2033.'
     monitored = _v100_claim(goal, 'Future environmental-performance claim', substantiation='on_same_page', substantiation_quote='Progress is monitored each year')
     assert [i['scored'] for i in _v100_run([monitored], goal + '\n\nProgress is monitored each year')[0]] == [True]
@@ -12227,14 +12229,14 @@ def test_v10117_the_full_report_ends_with_the_sources_reviewed():
     import io, pypdf
     import report_pdf as rp
     data = _pdf_test_data([_pdf_finding(1, 'Generic environmental claim', 'High', 'Our products are good for the planet and the climate.', 70, source='page1')])
-    data['version'] = 'hostable_v101_28_review_fixes'
+    data['version'] = 'hostable_v101_29_to_verify'
     data['ai_used'] = False
     data['scan_inventory'] = {'website_pages': [{'url': f'https://www.acme.example/page{i}', 'source_type': 'Website page', 'analysis_status': 'Retrieved and analysed'} for i in range(12)],
                               'documents': [], 'failed_fetches': [{'url': 'https://www.acme.example/missing', 'http_status': 404}],
                               'skipped_duplicate': [{'url': 'https://www.acme.example/copy', 'reason': 'same page'}], 'domains': ['acme.example'],
                               'summary': {'website_pages_reviewed': 12, 'domains_reviewed': 1}}
     text = ' '.join(' '.join(pg.extract_text().split()) for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data))).pages)
-    assert 'Sources reviewed' in text and 'Scan version v101.28' in text and 'AI reader not used' in text
+    assert 'Sources reviewed' in text and 'Scan version v101.29' in text and 'AI reader not used' in text
     assert 'Could not be retrieved (HTTP 404)' in text and 'Left out: the same page was already read' in text
     assert 'listed in the appendix at the end of this report' in text
     assert 'Sources reviewed' not in ' '.join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data, 'summary'))).pages)
@@ -13308,3 +13310,23 @@ def test_v10128_pdf_sources_limit_counts_sources_not_headings():
                                'documents': [{'url': 'https://a.be/files/Annual-report-2025.pdf', 'report_document': True}]}}
     html = report_pdf.coverage_sources_methodology(data, limit=1)
     assert html is not None
+
+
+# ---- v101.29: "to verify" holds only what is really unclear ----
+def test_v10129_to_verify_is_for_intentions_and_particular_checks():
+    ranking = 'Acme takes third place with a score of 19/20 in the annual ranking of electricity suppliers by Greenpeace.'
+    item = _v100_run([_v100_claim(ranking, 'Sustainability label / certification claim')], ranking)[0][0]
+    assert not item['scored'] and item['substantiation_note'].startswith('Check this before')
+    teaser = 'Op onze duurzaamheidspagina ontdek je hoe we duurzaamheid integreren en kan je het volledige rapport downloaden.'
+    assert not _v100_run([_v100_claim(teaser, category='policy_or_commitment')], teaser)[0]
+    pioneer = 'Als pioniers van de energietransitie kijken we verder dan de productie van groene energie.'
+    assert app._v101_counts(pioneer, 'Generic environmental claim', 'policy_or_commitment', False) == ''
+    assert app._v101_counts('Ons engagement is om de energietransitie te leiden.', 'Generic environmental claim', 'policy_or_commitment',
+                            False).startswith('A general intention')
+
+
+def test_v10129_the_same_passage_on_two_pages_is_listed_once_to_verify():
+    item = lambda url: {'type': 'Sustainability label / certification claim', 'claim': 'A third place in the ranking.', 'source_url': url,
+                        'substantiation_note': 'Check this before you show it to consumers.'}
+    block = app._v1013_tidy([], [], {'total': 2, 'findings': [item('https://a.be/'), item('https://a.be/two')]})
+    assert block['total'] == 1 and len(block['findings']) == 1 and 'Also on 1 more page.' in block['findings'][0]['substantiation_note']

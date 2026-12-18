@@ -2019,8 +2019,8 @@ def to_verify_flow(data):
     if not items:
         return []
     flow = page_heading("Not in the score", "To verify",
-                        "These passages could be claims, but it is not clear enough to rate them: for example a general intention, or "
-                        "possible proof close to the passage. Decide for each one whether you present it to customers as a fact, and "
+                        "These passages are not rated: they are a general intention or policy rather than a stated fact, or something "
+                        "must be checked first, such as a rating from another organisation. Decide for each one whether you present it to customers as a fact, and "
                         "whether you can back it up.")
     groups = {}
     for item in sorted(items, key=lambda i: (clean_text(i.get("type")), not i.get("annex_i"))):

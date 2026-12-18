@@ -104,9 +104,9 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_28_review_fixes"
-APP_RELEASE_LABEL="v101.28"
-APP_RELEASE_DATE="2026-12-17"
+APP_VERSION="hostable_v101_29_to_verify"
+APP_RELEASE_LABEL="v101.29"
+APP_RELEASE_DATE="2026-12-18"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
 # 40 pages), so long annual/ESG reports were analysed only in part. Analysis time grows linearly (about 24 s for
@@ -7420,8 +7420,10 @@ def _v99_not_rated(result, reason):
 #   3. the claim type is confirmed or corrected by the rules' own tests;
 #   4. only claims that lack substantiation stay. The boundary is the page (v97.5): a pointer to another page counts
 #      for social and specific claims, never as the specification of a generic environmental claim;
-#   5. what stays gets the rules' legal assessment. v101.0: a clear claim without possible proof becomes a normal finding and
-#      counts in the score; a policy or intention, or a claim with possible proof nearby, is listed "to verify" without score effect.
+#   5. what stays gets the rules' legal assessment. v101.29: a clear claim without accepted proof becomes a normal finding and counts in
+#      the score, also when figures, names or links stand nearby (that is noted on the finding, as for the rules' own findings). "To verify",
+#      without score effect, holds a general intention or policy, and what needs a check first (a third party's rating, a named validator,
+#      a comparison with a figure but no method, or wording that does not say anything about the environment).
 _V100_MAX_SHOWN=30
 _V100_ALREADY='already reported by the rules'
 _V100_REPEAT='repeats another passage'
@@ -7544,7 +7546,7 @@ def _v100_green_evidence(text, pointer=True):
 
 _V1013_MEASURE_RE=re.compile(r"\b\d[\d.,\s]*\s?(?:m\u00b3|m3|m\u00b2|m2|km|hectares?|ha|ton(?:s|nes?|nen)?|kg|kwh|mwh|gwh|lit(?:er|re)s?|procent|percent|pour ?cent"
                              r"|laadpunten|oplaadpunten|bornes(?: de recharge)?|points de recharge|charging (?:points|stations)|panneaux|zonnepanelen|solar panels)(?!\w)",re.I)
-_V101_RATER_RE=re.compile(r"ecovadis|\bcdp\b|sustainalytics|\bmsci\b|\bb[- ]corp",re.I)
+_V101_RATER_RE=re.compile(r"ecovadis|\bcdp\b|sustainalytics|\bmsci\b|\bb[- ]corp|greenpeace|klassement|\bclassement\b|\branking\b|\branked\b",re.I)
 
 # v101.6: "uitsluitend groene stroom", "all our packaging is ..." name what they are about: they are specific claims in absolute words, so they
 # need proof of what they say; the rule that the meaning must be on the same page is for wording that does not say what it is about
@@ -7607,12 +7609,11 @@ def _v100_substantiation(claim, dimension, typ, page):
         return False,'A figure is given: check what is compared, by which method and with which data, and show that next to the claim.',True
     if own or confirmed:
         return True,'',False
-    # v101.0: possible proof near the claim, seen by only one of the two readers, makes it unclear. A pointer elsewhere never
-    # counts for wording that must be specified on the same page, so it does not make such a claim unclear.
-    # A future environmental goal needs a plan and an outside check (UCPD Article 6(2)(d)): only a sign of those makes it unclear.
-    same_page_only=any(k in t for k in ('generic','climate','absolute','label','certification'))
-    future_goal='future' in t and dimension=='green'
-    uncertain=bool(nearby) or (not future_goal and ai_sees and (ai_status=='on_same_page' or not same_page_only))
+    # v101.29: possible proof nearby no longer takes a claim out of the results. Proof is accepted (the claim is left out) or it is not (the
+    # claim counts); what stands nearby is told with the claim. Before, most claims on a company page ended up "to verify", because such a
+    # page nearly always has some figure, name or link close by. One exception: the plan and the check behind a future environmental goal may
+    # stand elsewhere (UCPD Article 6(2)(d)), so a link or a validation word near such a goal means "check first".
+    uncertain=bool(nearby) and 'future' in t and dimension=='green'
     if ai_sees and len(str(ai_quote or '').split())>=5:            # v101.7: a caption of three words is no proof worth naming
         note+=' Not accepted as proof: "'+(ai_quote if len(ai_quote)<=200 else ai_quote[:200].rsplit(' ',1)[0]+' ...')+'"'
     elif nearby:
@@ -7704,12 +7705,17 @@ def _v100_assess(claim, dimension, typ, note, customers):
 # words that say something about the environment; "genetically modified" or "more than 150 projects" alone do not
 _V101_ENV_RE=re.compile(r"environment|sustainab|responsib|conscious|verantwoord(?!ing)|bewust|responsable|green|eco[- ]|climate|carbon|co\s?[2\u2082]|emission|energy|renewable|recycl|circular|waste|plastic|water|biodivers|nature|planet|pollut"
                         r"|\bgroene?\b|\bgroener|vergroen|emissie|hernieuwba|hulpbron|grondstof|breeam|zonnepane|zonne-?energie|windturbine|elektrisch|elektrific|plantaardig|brandstof|verpakking|voedsel(?:verlies|verspilling)"
+                        r"|energie(?!k)|\u00e9nergie"
                         r"|renouvelable|\u00e9mission|gaspillage|v\u00e9g\u00e9tal|emballage|\u00e9lectrique"
                         r"|deforest|fossil|pesticide|chemical|organic|\bbio|footprint|raw material|electric|plant-based|fauna|habitat|milieu|duurza|klimaat|uitstoot|afval"
                         r"|environnement|durable|\u00e9colog|climat|d\u00e9chet|chimiq|chemisch|gevaarlijke stoffen|substances dangereuses",re.I)
 _V101_LINK_TAIL_RE=re.compile(r":\s*our [\w\- ]{0,40}(?:initiatives|projects|actions|programmes?)\.?\s*$",re.I)
 _V101_END_STATE_RE=re.compile(r"fully[- ](?:electric|renewable|circular)|zero[- ](?:emission|waste|carbon)|net[- ]?zero|\b(?:carbon|climate)[- ]neutral|100\s?%",re.I)
 _V101_EMBEDDED_RE=re.compile(r"(?:sustainability|environment\w*) (?:is|are) (?:embedded|integrated|at the (?:heart|core))",re.I)
+
+_V10129_SELF_PRAISE_RE=re.compile(r"\b(?:pionier\w*|koploper\w*|voorloper\w*|marktleider\w*|pioneer\w*|front[- ]?runners?|pionni\w+)\b",re.I)
+# a teaser for a page or a download is a link text, not a claim
+_V10129_TEASER_RE=re.compile(r"(?:\bontdek (?:je|u) hoe\b|\bdiscover how\b|\bfind out how\b|\bd[\u00e9e]couvrez comment\b)[^!?]{0,220}\b(?:download\w*|t[\u00e9e]l[\u00e9e]charg\w+)",re.I)
 
 _V1013_FOCUS_RE=re.compile(r"\b(?:wij|we) richten ons\b|\brichten (?:we|wij) ons\b|\bwe (?:are )?focus(?:ing|ed)? on\b|\bour focus is\b|\bnous nous concentrons\b|\bnous misons sur\b",re.I)
 
@@ -7721,10 +7727,10 @@ def _v101_counts(quote, typ, category, uncertain):
     if _V1013_FOCUS_RE.search(low) and not re.search(r"\d",low):          # v101.3: "we focus on themes such as ..."
         return 'A general intention or policy rather than a stated fact.'
     stated=(category=='clear_claim' or (typ=='Future environmental-performance claim' and _V101_END_STATE_RE.search(low))
-            or (typ=='Generic environmental claim' and _V101_EMBEDDED_RE.search(low)))   # "we are becoming fully electric", "sustainability is embedded"
+            or (typ=='Generic environmental claim' and (_V101_EMBEDDED_RE.search(low) or _V10129_SELF_PRAISE_RE.search(low))))   # "we are becoming fully electric", "as pioneers ... green energy"
     if not stated:
         return 'A general intention or policy rather than a stated fact.'
-    return 'Possible proof stands close to the passage: check whether it covers this claim.' if uncertain else ''
+    return 'Check this before you show it to consumers.' if uncertain else ''
 
 def _v100_validate(claims, pages, rule_findings, customers=''):
     """Returns (items to show, {reason: number left out})."""
@@ -7742,7 +7748,8 @@ def _v100_validate(claims, pages, rule_findings, customers=''):
         seen.append((quote,page_url))
         dimension,typ=_v100_type(claim)
         key=claim.get('key_words','')
-        if _V100_NOT_PERFORMANCE_RE.search(_normalize_apostrophes(quote.strip())) or not _v100_is_claim_sentence(quote,key,dimension,typ):
+        if (_V100_NOT_PERFORMANCE_RE.search(_normalize_apostrophes(quote.strip())) or _V10129_TEASER_RE.search(_normalize_apostrophes(quote))
+                or not _v100_is_claim_sentence(quote,key,dimension,typ)):
             leave(_V100_NO_CLAIM); continue
         low=quote.lower()
         if (typ=='Comparative environmental claim' and re.search(r"\bprij(?:s|zen)\b|\bprices?\b|\bprix\b",low)
@@ -7757,6 +7764,11 @@ def _v100_validate(claims, pages, rule_findings, customers=''):
         item=_v100_assess(claim,dimension,typ,note,customers)
         why=_v101_counts(quote,typ,item['category'],uncertain)
         item['scored']=not why
+        hint=note[note.find(' Not accepted as proof:'):] if ' Not accepted as proof:' in note else (
+             ' There are figures, names or links nearby: check whether they belong to this claim.' if 'nearby: check' in note else '')
+        if item['scored'] and hint:
+            for field in ('issue','why_flagged'):
+                item['_finding'][field]=(str(item['_finding'].get(field) or '').rstrip()+hint).strip()
         if why:
             item['substantiation_note']=why+' '+item['substantiation_note']
         items.append(item)
@@ -7855,7 +7867,20 @@ def _v1013_tidy(green_fs, social_fs, to_verify):
             if overlap>=0.6 and (not here or not there or here==there):          # v101.6: the same sentence on another page is another place
                 return True
         return False
-    keep=[item for item in to_verify.get('findings') or [] if not repeats(item)]
+    keep=[]; first={}; also={}
+    for item in to_verify.get('findings') or []:
+        if repeats(item):
+            continue
+        same=(item.get('type'),re.sub(r'\W+',' ',str(item.get('claim') or '').lower()).strip())
+        if same[1] and same in first:                       # v101.29: one entry per wording, with the number of other pages
+            if str(item.get('source_url') or '')!=str(first[same].get('source_url') or ''):
+                also.setdefault(same,set()).add(str(item.get('source_url') or ''))
+            continue
+        first[same]=item
+        keep.append(item)
+    for same,others in also.items():
+        note=str(first[same].get('substantiation_note') or '').rstrip()
+        first[same]['substantiation_note']=(note+f' Also on {len(others)} more page{"s" if len(others)!=1 else ""}.').strip()
     dropped=len(to_verify.get('findings') or [])-len(keep)
     for item in keep:                                    # v101.3: the page of a PDF, so the passage can be checked at once
         page=_v97_find_pages(item.get('source_url',''),item.get('claim',''))
