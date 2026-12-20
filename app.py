@@ -13,6 +13,7 @@ from concurrent.futures import wait as _futures_wait
 import rewrite_examples
 import rewrite_topics
 import ai_layer
+import costs
 import claim_marks
 
 def _get_build_company_report_pdf():
@@ -104,9 +105,9 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_29_to_verify"
-APP_RELEASE_LABEL="v101.29"
-APP_RELEASE_DATE="2026-12-18"
+APP_VERSION="hostable_v101_30_report_checks"
+APP_RELEASE_LABEL="v101.30"
+APP_RELEASE_DATE="2026-12-20"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
 # 40 pages), so long annual/ESG reports were analysed only in part. Analysis time grows linearly (about 24 s for
@@ -1325,6 +1326,7 @@ def fetch_reader_text(url,timeout=9):
     text='\n'.join(' '.join(line.split()) for line in text.splitlines() if line.strip())
     if len(text)<120:
         raise ValueError('Reader fallback returned insufficient usable text.')
+    costs.jina_read(raw,bool(JINA_API_KEY))
     return text[:180000]
 
 
@@ -1398,6 +1400,7 @@ def fetch_tavily_extract(url,timeout=10):
         if e.code in (432,433):
             _notify_search_limit('Tavily')
         raise ValueError(f'Tavily Extract returned HTTP {e.code}.') from e
+    costs.tavily_extract()
     items=[i for i in (data.get('results') or []) if isinstance(i,dict)]
     raw=str((items[0] if items else {}).get('raw_content') or '')
     text='\n'.join(' '.join(line.split()) for line in raw.splitlines() if line.strip())
@@ -2411,7 +2414,7 @@ def crawl(url,max_extra_pages=None,deadline=None,log=None,candidate_source='prim
         if slow_site: per_timeout=min(16,max(8,remaining()-1))
         if any(fail_count.get(u) for u,_ in batch): per_timeout=min(max(12,per_timeout),max(4,remaining()-1))
         discovered=[]; batch_timeouts=0; retry_pool=[]
-        executor=ThreadPoolExecutor(max_workers=min(workers,len(batch)))
+        executor=costs.ContextPool(max_workers=min(workers,len(batch)))
         futures={executor.submit(fetch_page_content,u,per_timeout):(u,source) for u,source in batch}
         try:
             # v93.88: at the time of this fix, fetch_page_content's own `timeout` argument only
@@ -3023,19 +3026,7 @@ def problematic_terms_for_finding(claim_text, claim_type=''):
     for t in terms:
         if _v62_term_present(low,t) and t not in out:
             out.append(t)
-    # Add claim-type markers where the excerpt is too short or lacks the exact trigger term.
-    # External UX review: this comment describes the intent, but the code below added the
-    # category-name marker unconditionally, regardless of whether `out` already had genuine
-    # matched wording. Reproduced live: a passage containing "eco-friendly" (a real match)
-    # still got "generic environmental claim" -- the claim TYPE's own name, not anything the
-    # company wrote -- appended to a list a caller then presents as "Specific wording to check:
-    # eco, generic environmental claim.", implying the company's text used that category name as
-    # wording. Only fall back to the category marker when no genuine term was actually found.
-    if not out:
-        ct=(claim_type or '').lower()
-        for marker in ['generic environmental claim','climate-neutrality or offsetting claim','sustainability label / certification claim','future environmental-performance claim','comparative environmental claim','forced-labour product or supply-chain claim','supply-chain or supplier-responsibility claim','broad ethical or responsible-business claim']:
-            if marker.lower() in ct and marker not in out:
-                out.append(marker)
+    # v101.30: no stand-in when nothing matches. The claim type's own name used to be added and was shown as "Words we flagged".
     # Avoid showing bare supplier/suppliers as a problematic term unless the claim type is genuinely about supplier responsibility or forced labour.
     if 'supplier' not in (claim_type or '').lower() and 'forced' not in (claim_type or '').lower():
         out=[x for x in out if x not in ['supplier','suppliers']]
@@ -4174,7 +4165,7 @@ def build_scan_inventory(pages, documents_checked=None, crawl_log=None, full_tex
     for x in reviewed:
         x['report_document']=_v1024_source_key(x['url']) in report_keys
         if x['report_document'] and _v10126_is_download_page(x['url']):
-            x['name']='download page: '+str(x.get('name') or 'report'); x['document_type']='Download page of a report'
+            x['name']='download page: '+str(x.get('name') or 'report'); x['document_type']='Download page of a report'; x['download_page']=True
         elif not x['report_document'] and x['source_type']=='Website page' and 'report' in str(x.get('document_type') or '').lower():
             x['document_type']='Website page'                   # a news page about a report is a page of the website
     page_items=[x for x in reviewed if x.get('source_type')=='Website page']
@@ -6585,6 +6576,7 @@ def _analyse_uploaded_document_impl(filename, text, company_name_hint='', compan
     social_fs=assign_sources_to_findings(social_fs,page_segments,documents_checked)
     social_fs=_v9811_page_filter(social_fs,page_segments)       # v98.11: wrong pages, foreign domains, bot-block pages, language duplicates
     green_fs,to_verify=_v101_set_aside(green_fs,None)
+    social_fs,to_verify=_v10130_social_intentions(social_fs,to_verify)
     to_verify=_v1013_tidy(green_fs,social_fs,to_verify)
     # Separate internal-document scan: no website content and no external public-source search.
     social_ext={'enabled':False,'results':[],'compact_sources':[],'targeted_negative_sources':[],'summary':'External public-source search is not performed for internal-document scans.'}
@@ -6953,7 +6945,7 @@ def _v10126_rescue_reports(full_text, pages, name, original_url, crawl_log):
 
 def _v10126_read_sources(full_text, pages, name, original_url, crawl_log, urls, deadline, room):
     report_deadline=time.time()+_V10126_REPORT_SECONDS          # a report is waited for this long from now, not for the discovery time on top
-    pool=ThreadPoolExecutor(max_workers=3)
+    pool=costs.ContextPool(max_workers=3)
     # v101.26: a report is a big file on a slow server: it gets time of its own, besides the discovery time (before, a report that was
     # still being read when the discovery time ran out was dropped without a word)
     futures={pool.submit(fetch_page_content,url,_V10126_REPORT_SECONDS if looks_like_report_document(url) else max(4,min(15,deadline-time.time()))):url
@@ -6978,7 +6970,7 @@ def _v10126_read_sources(full_text, pages, name, original_url, crawl_log, urls, 
     pages=list(pages); added=0
     # v101.26: the report itself often stands only as a link on a page about it; such a link is read too
     ordered=list(futures.items()); known={_canonical_url(u) for u in list(futures.values())+pages}
-    follow={}; link_pool=ThreadPoolExecutor(max_workers=2)
+    follow={}; link_pool=costs.ContextPool(max_workers=2)
     for future,url in list(ordered):
         if future not in completed or future.exception() is not None:
             continue
@@ -7241,7 +7233,7 @@ def _v99_validate_many(urls, name, budget):
     """Checks the guessed domains side by side: [(guess, hit)] in the order given, within `budget` seconds."""
     if not urls:
         return []
-    pool=ThreadPoolExecutor(max_workers=8)
+    pool=costs.ContextPool(max_workers=8)
     try:
         futures=[(u,pool.submit(_v72_validate_guessed_domain,u,name)) for u in urls]
         end=time.time()+budget
@@ -7498,9 +7490,43 @@ def _v100_type(claim):
         typ='Supply-chain or supplier-responsibility claim'
     if typ=='Sustainability label / certification claim' and not _V101_LABEL_RE.search(quote):
         typ='Future environmental-performance claim' if _V101_TARGET_RE.search(quote) else 'Generic environmental claim'
+    if typ=='Aspirational or future social-performance claim' and not _V10130_AHEAD_RE.search(quote):
+        typ=next((name for pattern,name in _V10130_SOCIAL_TOPICS if pattern.search(quote)),'Broad social-impact claim')
     if typ in ('Generic environmental claim','Specific environmental action or result') and _looks_like_future_environmental_claim(quote):
         typ='Future environmental-performance claim'
     return dimension,typ
+
+# words that look ahead: without one of these, a social passage is not an ambition
+_V10130_AHEAD_RE=re.compile(r"\b(?:will|shall|aim\w*|strive\w*|ambition\w*|target\w*|goal\w*|commit\w*|pledge\w*|working towards?|wish\w*|want\w*|plan(?:s|ning)? to|by 20\d\d"
+                            r"|zullen|zal|willen|wil|streven|streeft|ambitie\w*|doelstelling\w*|doel|engageren|verbinden ons|tegen 20\d\d|werken (?:we |wij )?aan"
+                            r"|voulons|souhaitons|visons|objectif\w*|engageons|d\u2019ici|d'ici)\b",re.I)
+_V10130_SOCIAL_TOPICS=[
+    (re.compile(r"safe|health|accident|injur|veilig|gezondheid|ongeval|s\u00e9curit|sant\u00e9",re.I),'Health, safety or worker-welfare claim'),
+    (re.compile(r"human right|labou?r right|mensenrecht|arbeidsrecht|droits",re.I),'Human-rights or labour-rights claim'),
+    (re.compile(r"supplier|supply chain|value chain|leverancier|keten|fournisseur|cha[i\u00ee]ne",re.I),'Supply-chain or supplier-responsibility claim'),
+    (re.compile(r"diversit|inclusi|equal|gelijk|\u00e9galit",re.I),'Diversity, equality and inclusion claim')]
+
+# 5: "we are committed to ..." about people, with no figure and no hard promise, is an intention: listed to verify, for rule and AI findings alike
+_V10130_INTENTION_RE=re.compile(r"\b(?:zetten (?:we|wij) ons\b[^.!?]{0,30}?\bin\b|(?:we|wij) zetten ons\b[^.!?]{0,30}?\bin\b|(?:we|wij) streven\b|streven (?:we|wij)\b|(?:we|wij) engageren ons"
+                               r"|we are committed to|we(?:'re| are)? striv\w+ to|we strive|we aim to|nous nous engageons|nous nous effor\u00e7ons|nous visons)",re.I)
+_V10130_HARD_RE=re.compile(r"\d|\b(?:no|zero|never|always|all|every|geen|nul|nooit|altijd|alle|elke|iedereen|aucune?|z\u00e9ro|jamais|toujours|tous|toutes|chaque)\b",re.I)
+_V10130_INTENTION_TYPES={'Health, safety or worker-welfare claim','Human-rights or labour-rights claim','Human-rights / labour-rights claim',
+                         'Supply-chain or supplier-responsibility claim','Diversity, equality and inclusion claim','Broad social-impact claim'}
+
+def _v10130_social_intentions(social_fs, to_verify):
+    """(social findings that remain, the to_verify block)."""
+    def intention(f):
+        text=_normalize_apostrophes(str(f.get('full_claim_text') or f.get('claim') or ''))
+        return f.get('type') in _V10130_INTENTION_TYPES and _V10130_INTENTION_RE.search(text) and not _V10130_HARD_RE.search(text)
+    moved=[f for f in social_fs if intention(f)]
+    if not moved:
+        return social_fs,to_verify
+    rest=[f for f in social_fs if not intention(f)] or detect_claims('')
+    items=[{'status':'To verify','dimension':'social','type':f.get('type',''),'category':'policy_or_commitment',
+            'claim':str(f.get('claim') or f.get('full_claim_text') or '')[:620],'annex_i':False,
+            'substantiation_note':'A general intention or policy rather than a stated fact.',
+            'source_url':f.get('source_url',''),'source_label':f.get('source_label') or 'Reviewed material'} for f in moved]
+    return rest,{'total':int(to_verify.get('total') or 0)+len(items),'findings':list(to_verify.get('findings') or [])+items}
 
 _V101_LABEL_RE=re.compile(r"label|certif|medal|rating|rated|score|badge|logo|seal\b|\bmark\b|accredit|keurmerk|gecertificeerd|medaille|b[- ]corp|charter",re.I)
 _V101_TARGET_RE=re.compile(r"\btargets?\b|\bambition|\bdoelstelling|\bobjectif",re.I)
@@ -8510,6 +8536,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
         _v1024_tag_report_findings(green_fs,social_fs,documents_checked,page_segments)      # v101.25: a twin can stand in the other list
     _progress_step('score')
     green_fs,to_verify=_v101_set_aside(green_fs,ai_review,_V1016_FILTER_CAP)
+    social_fs,to_verify=_v10130_social_intentions(social_fs,to_verify)
     to_verify=_v1013_tidy(green_fs,social_fs,to_verify)
     green_fs,social_fs,to_verify,left_out=_v1015_clean(green_fs,social_fs,to_verify,pref)     # v101.5
     if not pref.get('language'):                    # all languages: a passage and its translation are one passage
@@ -10005,6 +10032,8 @@ def _v92_ensure_table(conn):
             except Exception: pass
             return False
 
+costs.configure(_v92_db_connect)
+
 def _v93_record_site_visit(client_ip):
     """Best-effort log of one homepage load, for the unique-visitors-per-day counter shown on
     /history. Never raises and never delays serving the page -- a database hiccup must not
@@ -11310,7 +11339,7 @@ def _v92_render_history_page(rows,total,page,page_size,search,risk='',period='',
                               min_global=None,min_green=None,min_social=None,min_findings=None,top_claims=None,
                               date_from=None,date_to=None,sort='company',distinct_scores=None,
                               distinct_companies=None,distinct_dates=None,min_external=None,visit_stats=None,
-                              companies=None,sectors=None,distinct_sectors=None,access_usage=None):
+                              companies=None,sectors=None,distinct_sectors=None,access_usage=None,costs_html=''):
     # Every value below either comes from the database (company/sector/input_url were
     # themselves derived from a user-supplied scan input, so are NOT trusted) or directly
     # from the request's own query string (the search box's echoed value) -- all of it is
@@ -11611,6 +11640,7 @@ def _v92_render_history_page(rows,total,page,page_size,search,risk='',period='',
 <div class="toolbar"><div><h1>Scan history</h1><p class="small">Every completed scan on this deployment.</p></div>
 <a class="btn secondary" href="/history/logout">Log out</a></div>
 {stats_html}
+{costs_html}
 {_v96_access_usage_html(*(access_usage or ({},[])))}
 {top_claims_html}
 <div class="card">
@@ -11946,7 +11976,7 @@ class Handler(BaseHTTPRequestHandler):
             access_usage=_v96_fetch_access_usage()
             return self._send(_v92_render_history_page(rows,total,page,page_size,search,risk,period,stats,ids,
                 min_global,min_green,min_social,min_findings,top_claims,date_from,date_to,sort,distinct_scores,
-                distinct_companies,distinct_dates,min_external,visit_stats,companies,sectors,distinct_sectors,access_usage))
+                distinct_companies,distinct_dates,min_external,visit_stats,companies,sectors,distinct_sectors,access_usage,costs.section_html()))
         if self.path=='/history/export.csv' or self.path.startswith('/history/export.csv?'):
             if not (DATABASE_URL and HISTORY_ADMIN_PASSWORD):
                 return self._json({'error':'Scan history is not configured for this deployment.'},404)
@@ -11973,6 +12003,13 @@ class Handler(BaseHTTPRequestHandler):
             stamp=datetime.date.today().isoformat()
             return self._send(csv_bytes,'text/csv; charset=utf-8',200,
                 {'Content-Disposition':f'attachment; filename="scan_history_{stamp}.csv"'})
+        if self.path=='/history/costs.csv':
+            if not (DATABASE_URL and HISTORY_ADMIN_PASSWORD):
+                return self._json({'error':'Scan history is not configured for this deployment.'},404)
+            if not _v92_valid_history_cookie(self.headers.get('Cookie')):
+                return self._json({'error':'Not logged in. Open /history in a browser first.'},401)
+            return self._send(costs.export_csv().encode('utf-8-sig'),'text/csv; charset=utf-8',200,
+                {'Content-Disposition':f'attachment; filename="scan_costs_{datetime.date.today().isoformat()}.csv"'})
         if self.path=='/history/logout':
             return self._send(_v92_render_history_login(),status=200,
                 extra_headers={'Set-Cookie':f'{_HISTORY_COOKIE_NAME}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax'+_cookie_secure_flag(self)})
@@ -12132,7 +12169,11 @@ class Handler(BaseHTTPRequestHandler):
                 if _gate is None or _gate[1]!=429: _v96_note_access(data,'lookup',str(data.get('name','') or '')[:200],client)
                 if _gate is not None: return self._json(_gate[0],_gate[1])
                 if not _rate_limit_allowed(client,'resolve',RATE_LIMIT_SCANS*4): return self._json({'error':'Too many look-ups. Try again later.'},429)
-                return self._json(resolve_company_candidates(str(data.get('name','') or '')[:200]))
+                _name=str(data.get('name','') or '')[:200]
+                with costs.meter('lookup',client,_cost_code(data)) as _meter:
+                    _meter.company=_name
+                    _found=resolve_company_candidates(_name)
+                return self._json(_found)
             if self.path=='/api/identify/company':
                 # v101.3: reads one home page for the confirmation card; same access code as a scan, same rate-limit bucket as a look-up.
                 typed=str(data.get('url','') or '')[:300]
@@ -12145,7 +12186,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not _IDENTIFY_SLOTS.acquire(blocking=False):
                     return self._json({'error':'Many companies are being checked at this moment. Try again in a few seconds.'},429)
                 try:
-                    return self._json(identify_company(typed,number,str(data.get('name','') or '')[:200]))
+                    with costs.meter('lookup',client,_cost_code(data)) as _meter:
+                        _meter.company=typed[:200]
+                        _found=identify_company(typed,number,str(data.get('name','') or '')[:200])
+                        _meter.company,_meter.host=str(_found.get('name') or typed)[:200],str(_found.get('host') or '')
+                    return self._json(_found)
                 except ValueError as error:
                     return self._json({'error':str(error)},400)
                 finally:
@@ -12179,7 +12224,12 @@ class Handler(BaseHTTPRequestHandler):
                         options=_v99_clean_options({'country':data.get('market_country'),'language':data.get('market_language'),'customers':data.get('customer_type'),
                                                     'confirmed_name':data.get('confirmed_name'),'confirmed_sector':data.get('confirmed_sector')})
                         extra={'scan_options':options} if options else {}
-                        result=analyse_url(u,company_number,chosen_url,**extra) if chosen_url else analyse_url(u,company_number,**extra)
+                        with costs.meter('scan',client,_cost_code(data)) as _meter:
+                            _meter.scan_type,_meter.company='url',str(u or company_number)[:200]
+                            result=analyse_url(u,company_number,chosen_url,**extra) if chosen_url else analyse_url(u,company_number,**extra)
+                            _meter.company=str((result.get('company') or {}).get('company') or _meter.company)
+                            _meter.host=(urlparse(str(result.get('original_url') or '')).hostname or '').lower().removeprefix('www.')
+                            _meter.state='Ready'
                         _v92_save_scan_history(result,'url',client)
                     else:
                         filename=data.get('filename','uploaded_document'); content=data.get('content_base64','')
@@ -12189,7 +12239,11 @@ class Handler(BaseHTTPRequestHandler):
                         else:
                             if not content: return self._json({'error':'No document content provided'},400)
                             txt,doc_coverage=decode_uploaded_document(filename,content,data.get('mime_type',''))
-                        result=analyse_uploaded_document(filename,txt,data.get('company_name',''),data.get('company_number',''),document_coverage=doc_coverage)
+                        with costs.meter('scan',client,_cost_code(data)) as _meter:
+                            # only the name the user filled in: nothing that comes from the document or its file name
+                            _meter.scan_type,_meter.company='document',str(data.get('company_name','') or '')[:200]
+                            result=analyse_uploaded_document(filename,txt,data.get('company_name',''),data.get('company_number',''),document_coverage=doc_coverage)
+                            _meter.state='Ready'
                         _v92_save_scan_history(result,'document',client,str(data.get('company_name','') or '')[:200])
                     _progress_step('finish')
                     _v1014_mark_words(result)
@@ -15078,7 +15132,7 @@ def _v60_run_queries(queries):
     queries=list(dict.fromkeys(q for q in queries if q))[:EXTERNAL_SIGNAL_MAX_QUERIES]
     def _one(q):
         return q,search_public_sources(q,EXTERNAL_SIGNAL_RESULTS_PER_QUERY)
-    with ThreadPoolExecutor(max_workers=min(EXTERNAL_SIGNAL_WORKERS,len(queries) or 1)) as pool:
+    with costs.ContextPool(max_workers=min(EXTERNAL_SIGNAL_WORKERS,len(queries) or 1)) as pool:
         futures=[pool.submit(_one,q) for q in queries]
         for fut in as_completed(futures):
             q,(res,atts)=fut.result()
@@ -16154,7 +16208,7 @@ def _v96_did_you_mean(original_url,err):
             for v in variants:
                 guesses+=_v72_guess_domain_candidates(v)
             guesses=[g for g in dict.fromkeys(guesses) if _root_domain(urlparse(g).hostname or '')!=asked]
-            pool=ThreadPoolExecutor(max_workers=6)
+            pool=costs.ContextPool(max_workers=6)
             try:
                 futures=[(g,pool.submit(_v96_validate_suggestion,g,_v96_variant_for(g,variants))) for g in guesses]
                 end=time.time()+14
@@ -16275,6 +16329,11 @@ def _v1013_clean_name(value):
     return re.sub(r'\s+',' ',re.sub(r'[\x00-\x1f\x7f<>]',' ',str(value or ''))).strip()[:80]
 
 _IDENTIFY_SLOTS=threading.BoundedSemaphore(4)       # each look-up reads a home page and may ask the AI
+
+def _cost_code(data):
+    """Which access code a paid request ran under (the person's name, never the code itself)."""
+    return (_access_code_label(data) or '') if ACCESS_CODE else ''
+
 
 def identify_company(raw, company_number='', typed_name=''):
     """What the confirmation card shows: name, website, what the company does and its sector. Reads the home page only; nothing is
@@ -17444,6 +17503,7 @@ def tavily_search(q,max_results=5,topic='general',include_domains=None,exclude_d
                 if e.code in (432,433):
                     _notify_search_limit('Tavily')          # v101.18: the plan or pay-as-you-go limit is reached
                 raise ValueError(f'HTTP Error {e.code}: {body or e.reason or "(no error body)"}') from e
+    costs.tavily_search(search_depth)
     return [{'title':i.get('title',''),'url':i.get('url',''),'content':i.get('content',''),
              'score':i.get('score',0),'published_date':i.get('published_date','')} for i in data.get('results',[])]
 
@@ -17469,6 +17529,7 @@ def serper_search(q,max_results=5,include_domains=None,exclude_domains=None):
         try: body=e.read().decode('utf-8',errors='ignore')[:300].strip()
         except Exception: body=''
         raise ValueError(f'HTTP Error {e.code}: {body or e.reason or "(no error body)"}') from e
+    costs.serper_search(max(1,min(max_results,20)))
     out=[]
     for i in data.get('organic',[]):
         out.append({'title':i.get('title',''),'url':i.get('link',''),'content':i.get('snippet',''),
@@ -17562,7 +17623,7 @@ def _search_public_sources_uncached(query,max_results=8,topic='general',include_
             return [],{'provider':provider,'status':'failed','error':str(exc)[:180]}
     providers=['Serper','Tavily','Google Custom Search']
     if EXTERNAL_SEARCH_ALL_PROVIDERS:
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with costs.ContextPool(max_workers=2) as pool:
             futures=[pool.submit(_run,provider) for provider in providers]
             for future in as_completed(futures):
                 results,attempt=future.result(); gathered.extend(results); attempts.append(attempt)
@@ -17664,7 +17725,7 @@ def _v71_run_query_specs(specs,reviewed_pages=None):
         return spec,search_public_sources(query,EXTERNAL_SIGNAL_RESULTS_PER_QUERY,
             topic=spec.get('topic','general'),include_domains=spec.get('include_domains'),exclude_domains=official,
             search_depth=spec.get('search_depth','basic'))
-    with ThreadPoolExecutor(max_workers=min(EXTERNAL_SIGNAL_WORKERS,len(specs) or 1)) as pool:
+    with costs.ContextPool(max_workers=min(EXTERNAL_SIGNAL_WORKERS,len(specs) or 1)) as pool:
         futures=[pool.submit(_one,spec) for spec in specs]
         for future in as_completed(futures):
             spec,(results,provider_attempts)=future.result(); query=spec['query']; run_queries.append(query)

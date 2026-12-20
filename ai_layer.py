@@ -12,7 +12,7 @@ import re
 import threading
 import time
 import unicodedata
-from concurrent.futures import ThreadPoolExecutor
+import costs
 
 KEY_NAME = 'AI_CLAIMS_API_KEY'
 DEFAULT_MODEL = 'claude-opus-5-5'
@@ -267,6 +267,7 @@ def _read_batch(client, chosen_model, company, batch, reserved):
             response = stream.get_final_message()
         used = (response.usage.input_tokens, response.usage.output_tokens)
         spent = (used[0] * PRICES[chosen_model][0] + used[1] * PRICES[chosen_model][1]) / 1e6
+        costs.ai('AI second reader', chosen_model, used[0], used[1], PRICES)
     except Exception as error:
         if getattr(error, 'status_code', None):
             spent = 0.0                  # refused by the service: nothing is billed
@@ -316,6 +317,7 @@ def describe_company(host, title, description, text, sectors, client=None):
                                           messages=[{'role': 'user', 'content': prompt}],
                                           output_config={'effort': 'low', 'format': {'type': 'json_schema', 'schema': schema}})
         spent = (response.usage.input_tokens * PRICES[chosen][0] + response.usage.output_tokens * PRICES[chosen][1]) / 1e6
+        costs.ai('AI company check', chosen, response.usage.input_tokens, response.usage.output_tokens, PRICES)
         if response.stop_reason != 'end_turn':
             return None
         answer = json.loads(next((block.text for block in response.content if block.type == 'text'), ''))
@@ -375,7 +377,7 @@ class Job:
             SPEND.settle(sum(holds), 0.0)
             self.skipped = 'the AI service could not be started'
             return
-        self.pool = ThreadPoolExecutor(max_workers=MAX_WORKERS)
+        self.pool = costs.ContextPool(max_workers=MAX_WORKERS)
         for batch, hold in zip(batches, holds):
             future = self.pool.submit(_read_in_slot, self.deadline, client, self.model, company, batch, hold)
             future.add_done_callback(lambda done, hold=hold: done.cancelled() and SPEND.settle(hold, 0.0))

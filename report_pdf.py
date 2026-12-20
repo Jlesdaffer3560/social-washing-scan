@@ -379,7 +379,7 @@ _SCORE_WEIGHTING_METHODOLOGY_NOTE = (
     "pattern cannot dominate it. The same quoted passage can appear under more than one claim category when it "
     "raises more than one distinct issue — this is not double-counted evidence of a single wording problem.")
 _FINDING_SELECTION_METHODOLOGY_NOTE = (
-    "Similar claims are grouped together. Every group of medium risk or higher is shown in detail with the clearest example found — the most "
+    "Similar claims are grouped together. The groups of medium risk or higher are shown in detail, at most ten, with the clearest example found — the most "
     "serious occurrence, preferring an exact, sourced quote when there's a choice. Every retained finding also appears, with a short excerpt and "
     "its source, in the full list of findings.")
 
@@ -990,7 +990,7 @@ def metadata(data):
         domains = int(inv_summary.get("domains_reviewed") or 0)
         pages_only, docs_only, reports = split_report_sources(pages_list, documents_list)
         if pages_only or docs_only or reports:
-            coverage = f"{_count_parts(len(pages_only), len(docs_only), len(reports), 'web page')} reviewed across {domains} domain{'s' if domains != 1 else ''}"
+            coverage = f"{_count_parts(len(pages_only), len(docs_only), reports, 'web page')} reviewed across {domains} domain{'s' if domains != 1 else ''}"
         else:
             coverage = "Coverage not available"
         reading = (data.get("ai_review") or {}).get("status")
@@ -1126,7 +1126,9 @@ def split_report_sources(pages, documents):
     return [x for x in pages if not x.get("report_document")], [x for x in documents if not x.get("report_document")], reports
 
 
-def _count_parts(n_pages, n_docs, n_reports, page_word):
+def _count_parts(n_pages, n_docs, reports, page_word):
+    n_download = sum(1 for x in reports if x.get("download_page"))
+    n_reports = len(reports) - n_download
     parts = []
     if n_pages:
         parts.append(f"{n_pages} {page_word}{'s' if n_pages != 1 else ''}")
@@ -1134,6 +1136,8 @@ def _count_parts(n_pages, n_docs, n_reports, page_word):
         parts.append(f"{n_docs} document{'s' if n_docs != 1 else ''}")
     if n_reports:
         parts.append(f"{n_reports} report{'s' if n_reports != 1 else ''} or policy document{'s' if n_reports != 1 else ''}")
+    if n_download:
+        parts.append(f"{n_download} download page{'s' if n_download != 1 else ''} of a report")
     return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
 
 
@@ -2145,14 +2149,14 @@ def coverage_sources_methodology(data, limit=5, appendix=False):
     if not (n_pages or n_docs or reports):
         count_line = "Coverage not available"
     else:
-        count_line = _count_parts(n_pages, n_docs, len(reports), "website page") + " reviewed"
+        count_line = _count_parts(n_pages, n_docs, reports, "website page") + " reviewed"
         if n_domains:
             count_line += f" across {n_domains} domain{'s' if n_domains != 1 else ''}"
     lines = []
     for item in shown:
         url = _web_address(item.get("url"))
         if url:
-            kind = "REPORT" if item.get("report_document") else "PAGE" if item.get("source_type") == "Website page" else "DOC"
+            kind = "PAGE" if item.get("download_page") else "REPORT" if item.get("report_document") else "PAGE" if item.get("source_type") == "Website page" else "DOC"
             lines.append(f"• {kind} {web_link(url, R_W * .58 - 70, RS['small'])}")
         else:                                                  # "retrieved" says nothing new here
             lines.append("• " + t(re.sub(r"\s+-\s+Retriev.*$", "", inventory_source_label(item))))

@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_29_to_verify'
+    assert app.APP_VERSION == 'hostable_v101_30_report_checks'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -6620,7 +6620,7 @@ def test_problematic_terms_only_falls_back_to_category_marker_when_no_real_term_
 
     no_real_match = app.problematic_terms_for_finding(
         'Ons concept is uniek en herkenbaar voor klanten.', 'Generic environmental claim')
-    assert no_real_match == ['generic environmental claim'], 'the marker must still cover the case with no genuine term at all'
+    assert no_real_match == [], 'v101.30: the name of the claim type is never shown as wording of the company'
 
 
 def test_uploaded_document_filename_not_mangled_by_url_slug_cleanup():
@@ -12229,14 +12229,14 @@ def test_v10117_the_full_report_ends_with_the_sources_reviewed():
     import io, pypdf
     import report_pdf as rp
     data = _pdf_test_data([_pdf_finding(1, 'Generic environmental claim', 'High', 'Our products are good for the planet and the climate.', 70, source='page1')])
-    data['version'] = 'hostable_v101_29_to_verify'
+    data['version'] = 'hostable_v101_30_report_checks'
     data['ai_used'] = False
     data['scan_inventory'] = {'website_pages': [{'url': f'https://www.acme.example/page{i}', 'source_type': 'Website page', 'analysis_status': 'Retrieved and analysed'} for i in range(12)],
                               'documents': [], 'failed_fetches': [{'url': 'https://www.acme.example/missing', 'http_status': 404}],
                               'skipped_duplicate': [{'url': 'https://www.acme.example/copy', 'reason': 'same page'}], 'domains': ['acme.example'],
                               'summary': {'website_pages_reviewed': 12, 'domains_reviewed': 1}}
     text = ' '.join(' '.join(pg.extract_text().split()) for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data))).pages)
-    assert 'Sources reviewed' in text and 'Scan version v101.29' in text and 'AI reader not used' in text
+    assert 'Sources reviewed' in text and 'Scan version v101.30' in text and 'AI reader not used' in text
     assert 'Could not be retrieved (HTTP 404)' in text and 'Left out: the same page was already read' in text
     assert 'listed in the appendix at the end of this report' in text
     assert 'Sources reviewed' not in ' '.join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data, 'summary'))).pages)
@@ -13330,3 +13330,57 @@ def test_v10129_the_same_passage_on_two_pages_is_listed_once_to_verify():
                         'substantiation_note': 'Check this before you show it to consumers.'}
     block = app._v1013_tidy([], [], {'total': 2, 'findings': [item('https://a.be/'), item('https://a.be/two')]})
     assert block['total'] == 1 and len(block['findings']) == 1 and 'Also on 1 more page.' in block['findings'][0]['substantiation_note']
+
+
+# ---- v101.30: findings in the Aspiravi report of 20 December ----
+def test_v10130_a_result_that_was_reached_is_not_an_ambition():
+    done = 'Nul dagen afwezigheid door ongevallen voor eigen medewerkers op onze windprojectsites.'
+    assert app._v100_type(_v100_claim(done, 'Aspirational or future social-performance claim'))[1] == 'Health, safety or worker-welfare claim'
+    ahead = 'We willen tegen 2030 nul ongevallen op onze sites.'
+    assert app._v100_type(_v100_claim(ahead, 'Aspirational or future social-performance claim'))[1] == 'Aspirational or future social-performance claim'
+
+
+def test_v10130_social_intentions_are_listed_to_verify():
+    finding = lambda text, typ='Health, safety or worker-welfare claim': {'type': typ, 'claim': text, 'source_url': 'https://a.be/'}
+    soft = [finding('Dit erkennend, zetten we ons sterk in voor de gezondheid en veiligheid van onze medewerkers.'),
+            finding('Daarom zetten we ons in voor het creëren van een veilige werkomgeving.')]
+    hard = [finding('We are committed to no accidents on all our sites.'), finding('Nul dagen afwezigheid door ongevallen.'),
+            finding('We strive to be there for people by 2030.', 'Aspirational or future social-performance claim')]
+    rest, block = app._v10130_social_intentions(soft + hard, {'total': 0, 'findings': []})
+    assert [f['claim'] for f in rest] == [f['claim'] for f in hard] and block['total'] == 2
+    assert all(i['substantiation_note'].startswith('A general intention') for i in block['findings'])
+
+
+def test_v10130_a_download_page_is_not_counted_as_a_report():
+    import report_pdf as rp
+    assert rp._count_parts(3, 0, [{'download_page': True}], 'web page') == '3 web pages and 1 download page of a report'
+    assert rp._count_parts(3, 0, [{}], 'web page') == '3 web pages and 1 report or policy document'
+
+
+def test_costs_company_check_is_counted_with_its_scan():
+    import costs
+    row=lambda i,kind,parent=None:{'id':i,'when':'x','month':'2026-12','kind':kind,'scan_type':'url','company':'A','code':'','state':'Ready','seconds':5,'parent':parent}
+    line=lambda i,usd:{'scan_id':i,'step':'s','model':'','calls':1,'tokens_in':10,'tokens_out':2,'searches':1,'credits':1,'usd':usd}
+    s=costs.summarise([row(1,'lookup',parent=2),row(2,'scan'),row(3,'lookup')],[line(1,0.1),line(2,0.4),line(3,0.2)],'2026-12')
+    assert s['scans']==1 and s['average']==pytest.approx(0.5) and s['total']==pytest.approx(0.7) and s['this_month']==pytest.approx(0.7)
+
+
+def test_costs_meter_follows_thread_pools_and_prices_calls():
+    import costs
+    meter=costs.Meter('scan')
+    mark=costs._current.set(meter)
+    try:
+        with costs.ContextPool(max_workers=2) as pool:
+            list(pool.map(costs.tavily_search,['basic','advanced']))
+        costs.ai('AI second reader','claude-opus-5-5',1000000,100000,{'claude-opus-5-5':(4.0,20.0)})
+    finally:
+        costs._current.reset(mark)
+    assert meter.total()==pytest.approx(3*costs.TAVILY_USD_PER_CREDIT+6.0)
+
+
+def test_costs_export_never_holds_a_spreadsheet_formula(monkeypatch):
+    import costs
+    row={'id':1,'when':'x','month':'2026-12','kind':'scan','scan_type':'document','company':'=1+1','code':'','state':'Ready','seconds':1,'parent':None}
+    monkeypatch.setattr(costs,'overview',lambda:([row],[]))
+    assert "'=1+1" in costs.export_csv()
+    assert 'US$ 0.00' in costs.section_html()
