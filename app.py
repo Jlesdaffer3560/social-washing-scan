@@ -105,8 +105,8 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_30_report_checks"
-APP_RELEASE_LABEL="v101.30"
+APP_VERSION="hostable_v101_31_company_costs"
+APP_RELEASE_LABEL="v101.31"
 APP_RELEASE_DATE="2026-12-20"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
@@ -11640,7 +11640,6 @@ def _v92_render_history_page(rows,total,page,page_size,search,risk='',period='',
 <div class="toolbar"><div><h1>Scan history</h1><p class="small">Every completed scan on this deployment.</p></div>
 <a class="btn secondary" href="/history/logout">Log out</a></div>
 {stats_html}
-{costs_html}
 {_v96_access_usage_html(*(access_usage or ({},[])))}
 {top_claims_html}
 <div class="card">
@@ -11684,6 +11683,7 @@ def _v92_render_history_page(rows,total,page,page_size,search,risk='',period='',
 {pager}
 </div>
 {visits_html}
+{costs_html}
 </div>
 <script>
 // v93.99: applies a multi-select column filter (Company/Sector) -- called from each

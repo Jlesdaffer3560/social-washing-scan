@@ -157,12 +157,19 @@ def save(current):
             for (step, model), (calls, tokens_in, tokens_out, searches, credits, usd) in lines.items():
                 cur.execute('INSERT INTO cost_lines VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)',
                             (scan_id, step, model, calls, tokens_in, tokens_out, searches, credits, usd))
-            if current.kind == 'scan':                  # the company check just before this scan belongs to it
-                cur.execute("UPDATE cost_scans SET parent=%s WHERE kind='lookup' AND parent IS NULL AND client=%s AND made_at > now() - interval '2 hours' "
-                            "AND ((host <> '' AND host=%s) OR (company <> '' AND lower(company)=lower(%s)))",
-                            (scan_id, current.client, current.host[:200], current.company[:200]))
     except Exception as exc:
         print(f'[costs] not recorded ({type(exc).__name__}: {str(exc)[:120]})', file=sys.stderr, flush=True)
+
+
+# The company check just before a scan belongs to it: same access code, same company or website, scan within two hours. Matched when
+# the page is read, not by IP address: behind the host's proxies that can differ from one request to the next.
+ROWS_SQL = (
+    "SELECT l.id, to_char(l.made_at AT TIME ZONE 'Europe/Brussels','DD Mon YYYY HH24:MI'), to_char(l.made_at AT TIME ZONE 'Europe/Brussels','YYYY-MM'), "
+    "l.kind, l.scan_type, l.company, l.code, l.state, l.seconds, "
+    "CASE WHEN l.kind='lookup' THEN (SELECT MIN(s.id) FROM cost_scans s WHERE s.kind='scan' AND s.code=l.code "
+    "AND s.made_at >= l.made_at AND s.made_at < l.made_at + interval '2 hours' "
+    "AND ((l.host <> '' AND s.host=l.host) OR (l.company <> '' AND lower(s.company)=lower(l.company)))) END "
+    "FROM cost_scans l ORDER BY l.made_at DESC")
 
 
 def overview():
@@ -171,8 +178,7 @@ def overview():
         with _database() as cur:
             if cur is None:
                 return None
-            cur.execute("SELECT id, to_char(made_at AT TIME ZONE 'Europe/Brussels','DD Mon YYYY HH24:MI'), to_char(made_at AT TIME ZONE 'Europe/Brussels','YYYY-MM'), "
-                        'kind, scan_type, company, code, state, seconds, parent FROM cost_scans ORDER BY made_at DESC')
+            cur.execute(ROWS_SQL)
             keys = ('id', 'when', 'month', 'kind', 'scan_type', 'company', 'code', 'state', 'seconds', 'parent')
             rows = [dict(zip(keys, row)) for row in cur.fetchall()]
             cur.execute('SELECT scan_id, step, model, calls, tokens_in, tokens_out, searches, credits, usd FROM cost_lines')
@@ -201,9 +207,18 @@ def summarise(rows, lines, now_month=None):
         month = months.setdefault(entry['month'], dict(month=entry['month'], scans=0, checks=0, usd=0.0))
         month['scans' if entry['kind'] == 'scan' else 'checks'] += 1
         month['usd'] += entry['usd']
+    companies = {}
+    for entry in out:                                   # newest first, so the first one seen is the latest
+        company = companies.setdefault((entry['company'] or '').strip().lower(),
+                                       dict(company=entry['company'] or 'Not given', scans=0, usd=0.0, last='', entries=[]))
+        company['entries'].append(entry)
+        company['usd'] += entry['usd']
+        if entry['kind'] == 'scan':
+            company['scans'] += 1
+            company['last'] = company['last'] or entry['when']
     finished = [e['usd'] for e in out if e['kind'] == 'scan' and e['state'] == 'Ready']
     now_month = now_month or time.strftime('%Y-%m')
-    return dict(entries=out, months=sorted(months.values(), key=lambda m: m['month'], reverse=True),
+    return dict(entries=out, companies=list(companies.values()), months=sorted(months.values(), key=lambda m: m['month'], reverse=True),
                 total=sum(e['usd'] for e in out), this_month=months.get(now_month, {}).get('usd', 0.0),
                 scans=sum(1 for e in out if e['kind'] == 'scan'), average=sum(finished) / len(finished) if finished else None)
 
@@ -222,6 +237,20 @@ def _minutes(seconds):
     return f'{seconds // 60}:{seconds % 60:02d}' if seconds is not None else ''
 
 
+def _entry_html(entry):
+    """One scan (or a company check that no scan followed) with what each step of it cost."""
+    steps = ''.join(
+        f"<li>{escape(s['step'])}{' (' + str(s['calls']) + '&times;)' if s['calls'] > 1 else ''}: {_usd(s['usd'])}"
+        + (f" &middot; {s['tokens_in']:,} read &middot; {s['tokens_out']:,} written" if s['tokens_in'] or s['tokens_out'] else '')
+        + (f" &middot; {s['credits']:g} credit(s)" if s['credits'] else '') + (f" &middot; {escape(s['model'])}" if s['model'] else '') + '</li>'
+        for s in entry['steps'])
+    facts = [escape(entry['when']), _what(entry), escape(entry['code'] or ''),
+             _minutes(entry['seconds']) + ' min' if entry['kind'] == 'scan' else '',
+             'not finished' if entry['kind'] == 'scan' and entry['state'] != 'Ready' else '']
+    return (f"<li><strong>{_usd(entry['usd'])}</strong> &middot; " + ' &middot; '.join(f for f in facts if f)
+            + (f'<ul style="padding-left:18px">{steps}</ul>' if steps else '') + '</li>')
+
+
 def section_html(shown=50):
     """The card on /history."""
     head = '<div class="card"><h2 style="margin:0 0 8px;font-size:18px">Scan costs</h2>'
@@ -236,25 +265,25 @@ def section_html(shown=50):
     tiles = ('<div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:14px">' + tile('This month', _usd(summary['this_month']))
              + tile('Average per finished scan', _usd(summary['average']) if summary['average'] is not None else '&mdash;')
              + tile(f"All recorded scans ({summary['scans']})", _usd(summary['total'])) + '</div>')
-    months = ''.join(f"<tr><td>{escape(m['month'])}</td><td>{m['scans']}</td><td>{m['checks']}</td><td><strong>{_usd(m['usd'])}</strong></td></tr>"
+    months = ''.join(f"<tr><td>{escape(m['month'])}</td><td>{m['scans']}</td><td nowrap><strong>{_usd(m['usd'])}</strong></td></tr>"
                      for m in summary['months'])
     body = ''
-    for entry in summary['entries'][:shown]:
-        steps = ''.join(
-            f"<li><strong>{escape(s['step'])}</strong>{' (' + str(s['calls']) + '&times;)' if s['calls'] > 1 else ''}: {_usd(s['usd'])}"
-            + (f" &middot; {s['tokens_in']:,} read &middot; {s['tokens_out']:,} written" if s['tokens_in'] or s['tokens_out'] else '')
-            + (f" &middot; {s['credits']:g} credit(s)" if s['credits'] else '') + (f" &middot; {escape(s['model'])}" if s['model'] else '') + '</li>'
-            for s in entry['steps'])
-        per_step = f'<details><summary class="small">Per step</summary><ul class="small" style="margin:4px 0 0;padding-left:18px">{steps}</ul></details>' if steps else ''
-        body += (f"<tr><td>{escape(entry['when'])}</td><td>{escape(entry['company'] or 'Not given')}<div class=\"small\">{_what(entry)}</div>{per_step}</td>"
-                 f"<td>{escape(entry['code'] or '')}</td><td>{escape(entry['state'] or '') if entry['kind'] == 'scan' else ''}</td><td>{_minutes(entry['seconds'])}</td>"
-                 f"<td>{entry['searches']}</td><td>{entry['tokens_in']:,}</td><td>{entry['tokens_out']:,}</td><td nowrap><strong>{_usd(entry['usd'])}</strong></td></tr>")
-    more = f'<p class="small">The latest {shown} of {len(summary["entries"])} are shown; the download has all of them.</p>' if len(summary['entries']) > shown else ''
+    for company in summary['companies'][:shown]:
+        each = ''.join(_entry_html(entry) for entry in company['entries'])
+        per_scan = _usd(company['usd'] / company['scans']) if company['scans'] else '&mdash;'
+        body += (f"<tr><td>{escape(company['company'])}<details><summary class=\"small\">Details</summary>"
+                 f"<ul class=\"small\" style=\"margin:4px 0 0;padding-left:18px\">{each}</ul></details></td>"
+                 f"<td>{company['scans']}</td><td>{escape(company['last']) or '&mdash;'}</td><td nowrap>{per_scan}</td>"
+                 f"<td nowrap><strong>{_usd(company['usd'])}</strong></td></tr>")
+    count = len(summary['companies'])
+    more = f'<p class="small">The {shown} most recent of {count} companies are shown; the download has all of them.</p>' if count > shown else ''
     return (head + tiles
-            + f'<table><thead><tr><th>Month</th><th>Scans</th><th>Checks without scan</th><th>Cost</th></tr></thead><tbody>{months}</tbody></table>'
-            + '<p style="margin:14px 0 6px"><a class="btn secondary" href="/history/costs.csv">Download costs (CSV)</a></p>'
-            + '<div style="overflow-x:auto"><table><thead><tr><th>Date</th><th>Company</th><th>Access code</th><th>Result</th><th>Minutes</th><th>Searches</th><th>Tokens read</th>'
-              f'<th>Tokens written</th><th>Cost</th></tr></thead><tbody>{body}</tbody></table></div>{more}'
+            + '<p style="margin:0 0 6px"><strong>Cost per company</strong></p>'
+            + '<div style="overflow-x:auto"><table><thead><tr><th>Company</th><th>Scans</th><th>Last scan</th><th>Cost per scan</th><th>Total cost</th></tr></thead>'
+              f'<tbody>{body}</tbody></table></div>{more}'
+            + '<p style="margin:16px 0 6px"><strong>Cost per month</strong></p>'
+            + f'<table><thead><tr><th>Month</th><th>Scans</th><th>Cost</th></tr></thead><tbody>{months}</tbody></table>'
+            + '<p style="margin:14px 0 0"><a class="btn secondary" href="/history/costs.csv">Download costs (CSV)</a></p>'
             + f'<p class="small" style="margin:10px 0 0">Calculated at list prices from the use each service reports (Jina Reader: estimated): the AI model, Tavily '
               f'US$ {TAVILY_USD_PER_CREDIT:g} per credit, Serper US$ {SERPER_USD_PER_CREDIT:g} per credit. A call that broke off is not included and free '
               'allowances are not deducted, so an invoice can differ. Fixed costs such as hosting are not included.</p></div>')
