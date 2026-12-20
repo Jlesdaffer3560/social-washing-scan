@@ -105,8 +105,8 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_32_topics_goals_energy"
-APP_RELEASE_LABEL="v101.32"
+APP_VERSION="hostable_v101_33_beta_report_fixes"
+APP_RELEASE_LABEL="v101.33"
 APP_RELEASE_DATE="2026-12-20"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
@@ -2927,32 +2927,33 @@ def build_entity_context_indicator(sector, ctx, green_targeted, social_targeted,
     the volume of retained external signals) says anything about entity identification. The
     frontend and PDF label are renamed to "Context signals" to match what this actually measures
     (see frontend.html and report_pdf.py). Only the label, note text and explanation are
-    clarified below -- the level computation itself (thresholds, the max() combination) is
-    unchanged, since that is the scan's scoring methodology, not its presentation."""
+    clarified below. The narrative keywords left the level in v101.33 (see below)."""
+    # v101.33: the level only rests on what is shown: retained external signals and a sector with a high exposure. The words in the reviewed
+    # material no longer raise it: every recognised company came out as "Elevated", with a "controversy" that nobody had found.
     total_external=len(green_targeted or [])+len(social_targeted or [])
-    levels={'Low':0,'Medium':1,'High':2,'Very high':3}
-    sector_lvl=levels.get((sector or {}).get('level','Low'),0)
-    ctx_lvl=levels.get((ctx or {}).get('level','Low'),0)
+    sector_level=(sector or {}).get('level','Low')
+    sector_lvl={'High':2,'Very high':3}.get(sector_level,0)
     signal_lvl=2 if total_external>=3 else (1 if total_external>=1 else 0)
-    combined=max(sector_lvl,ctx_lvl,signal_lvl)
-    label={0:'Low',1:'Elevated',2:'High',3:'Very high'}[combined]
+    label={0:'Low',1:'Elevated',2:'High',3:'Very high'}[max(sector_lvl,signal_lvl)]
     parts=[]
+    statuses=list(external_verification_status.values()) if isinstance(external_verification_status,dict) else [external_verification_status]
     if total_external:
         parts.append(f"{total_external} external public-source signal(s) were retained and may be relevant to the credibility of the assessed claims, subject to manual verification.")
+    elif statuses and all(str(x or '').startswith('Performed') for x in statuses):
+        parts.append("The external search found no critical source about this company.")
+    elif any(re.match(r'(?:Partially )?performed',str(x or ''),re.I) for x in statuses):
+        parts.append("The external search was only partly completed. It found no critical source in what it could search.")
     else:
-        parts.append("No external public-source signal was retained.")
-    if (sector or {}).get('level') in ('High','Very high'):
+        parts.append("No external search was completed, so this says nothing about outside criticism.")
+        if label=='Low':
+            label='Not assessed'
+    if sector_lvl:
         basis=((sector or {}).get('risks','') or '')[:180]
-        parts.append(f"Sector exposure is {sector.get('level')}"+(f": {basis}" if basis else "."))
-    # External UX review: ctx_lvl (narrative-context keyword risk) could drive `combined` on its
-    # own -- e.g. producing "Elevated" with zero external signals and a Low sector -- without
-    # ever being mentioned in the note, leaving a non-Low level with no visible reason for it.
-    if (ctx or {}).get('level') not in (None, 'Low'):
-        parts.append(f"The reviewed material's own context suggests {ctx.get('level').lower()} background risk (e.g. a mentioned controversy, dispute or regulatory topic).")
+        parts.append(f"Sector exposure is {sector_level}"+(f": {basis}" if basis else "")+".")
     return {'level':label,'note':' '.join(parts),'external_signals_retained':total_external,
             'sector_exposure':(sector or {}).get('level','Low'),'context_level':(ctx or {}).get('level','Low'),
             'external_verification_status':external_verification_status,
-            'explanation':'This indicator combines three things that are not about identifying which company was scanned: sector-level structural risk, background context mentioned in the material reviewed, and the volume of retained external public-source signals. It is shown separately from the green and social claim-communication scores and is not blended into them, so this context is never presented as proof that a specific claim is misleading.'}
+            'explanation':'This indicator combines two things that are not about identifying which company was scanned: a sector with a high structural risk, and the volume of retained external public-source signals. It is shown separately from the green and social claim-communication scores and is not blended into them, so this context is never presented as proof that a specific claim is misleading.'}
 def snip(text,trig):
     return clean_excerpt(text,trig)
 
@@ -5258,12 +5259,30 @@ _V10132_TO_OTHERS_RE=re.compile(
 _V10132_CARBON=r"(?:co\s?[2₂](?:e\b|\b|(?!\w))|emissions?|emissies?|uitstoot|émissions?|carbon|broeikasgas\w*|greenhouse|gaz à effet)"
 _V10132_AVOID=r"(?:avoid(?:s|ed|ing)?|vermeden|vermijd(?:en|t)?|vermeed|évit(?:ée?s?|er|ons|ent|ant))"
 _V10132_AVOIDED_RE=re.compile(r"\b"+_V10132_AVOID+r"\b[^.!?]{0,80}?"+_V10132_CARBON+r"|"+_V10132_CARBON+r"[^.!?]{0,80}?\b"+_V10132_AVOID+r"\b",re.I)
-_V10132_RECYCLABLE_RE=re.compile(r"recyclable|recycleerbaar|recyclebaar|recycelbar",re.I)
+_V10132_RECYCLABLE_RE=re.compile(r"(?<!\w)(?<!non[- ])(?<!not )(?<!niet[- ])(?<!pas )recycl(?:able|eerbaar|ebaar)",re.I)          # v101.33: "non-recyclable waste" claims the opposite
+# v101.33: waste that becomes power, and "our green energy" that customers chose, are about energy that is supplied too
+_V10133_WASTE_TO_POWER_RE=re.compile(
+    r"(?:\bzet(?:ten)?\b[^.!?]{0,110}?\bom (?:in|naar|tot)|\b(?:omgezet|omzetten|verwerkt|verwerken)\b[^.!?]{0,110}?\b(?:in|naar|tot)"
+    r"|\b(?:turn(?:s|ed|ing)?|convert(?:s|ed|ing)?|transform(?:s|ed|ing)?)\b[^.!?]{0,110}?\b(?:into|to)"
+    r"|\b(?:transform|convert|valoris)(?:e|es|ons|ent|[eé]e?s?|er|ant|issons|issent)\b[^.!?]{0,110}?\ben)\s+(?:[^\W\d_][\w'’-]*\s+){0,2}?(?:"+_V10132_POWER+r"|warmte|heat|chaleur)\b",re.I)
+_V10133_CHOSEN_POWER_RE=re.compile(
+    r"\b(?:ko(?:os|zen)|kies(?:t)?|kiezen|gekozen|stap(?:t|pen)? over|overstapp\w*|chose|chosen|choos(?:e|es|ing)|switch\w*|choisi\w*|optez?|opté)\b[^.!?]{0,60}?\b(?:our|onze|notre|nos)\s+(?:[\w-]+\s+){0,2}?"+_V10132_POWER
+    +r"\b(?!\s*(?:supplier|provider|contract|partner|leverancier|fournisseur))",re.I)
+_V10133_COMPANY=threading.local()          # .energy: the company of this scan sells or generates energy
+
+def _v10133_note_company(comp, kbo_info=None):
+    """Remembers for this scan (this thread) whether the company sells or generates energy."""
+    sector=str((comp or {}).get('sector') or '')
+    if 'not explicitly identified' in sector.lower() or not sector:
+        sector=(_v93_nace_sector((kbo_info or {}).get('nace_activities') or []) or ('',''))[1] if (kbo_info or {}).get('nace_activities') else ''
+    _V10133_COMPANY.energy=bool(re.search(r"\(NACE D\)|^energy\b|energy suppl",str(sector or ''),re.I))
 
 def _v10132_subject_key(key, claim_text, trigger):
     """The rewrite key that fits the subject of the claim, where the words around it point to another topic."""
     text=re.sub(r"(?<=\d)[.,](?=\d)",'',_normalize_apostrophes(str(claim_text or '')))          # "2.4 million" does not end a sentence
     future=key.startswith('future')
+    if key in ('energy','waste','recycl','recyclable','generic','default') and _V10133_WASTE_TO_POWER_RE.search(text):
+        return 'energysupply'
     if key in ('energy','emissions','transport','water','buildings','charging','biodiversity') and _V10132_RECYCLABLE_RE.search(str(trigger or '') or text):
         return 'recyclable'
     if (key in ('energy','emissions','future_energy','future_climate') and _V10132_AVOIDED_RE.search(text)
@@ -5277,6 +5296,9 @@ def _v10132_subject_key(key, claim_text, trigger):
                    and not re.search(r"\b(?:sell(?:s|ing)?|sold|sale|verko(?:pen|opt|cht|chten|op)|vend(?:ons|ent|u|ue|re)?|vente)\b",text,re.I)))
     if (key in ('energy','future_energy') and _V10132_SUPPLY_RE.search(text)
             and (not _V10132_OWN_USE_RE.search(text) or (not suppliers and _V10132_TO_OTHERS_RE.search(text)))):
+        return 'future_energysupply' if future else 'energysupply'
+    if key in ('energy','future_energy') and (_V10133_CHOSEN_POWER_RE.search(text)
+                                              or (getattr(_V10133_COMPANY,'energy',False) and not _V10132_OWN_USE_RE.search(text))):      # an energy company speaks about what it sells
         return 'future_energysupply' if future else 'energysupply'
     return key
 
@@ -6649,6 +6671,7 @@ def _analyse_uploaded_document_impl(filename, text, company_name_hint='', compan
     green_fs,to_verify=_v101_set_aside(green_fs,None)
     social_fs,to_verify=_v10130_social_intentions(social_fs,to_verify)
     to_verify=_v1013_tidy(green_fs,social_fs,to_verify)
+    green_fs,social_fs,to_verify=_v10133_settle(green_fs,social_fs,to_verify)
     # Separate internal-document scan: no website content and no external public-source search.
     social_ext={'enabled':False,'results':[],'compact_sources':[],'targeted_negative_sources':[],'summary':'External public-source search is not performed for internal-document scans.'}
     green_ext={'enabled':False,'results':[],'compact_sources':[],'targeted_negative_sources':[],'summary':'External public-source search is not performed for internal-document scans.'}
@@ -7759,6 +7782,7 @@ def _v1013_social_rating(f, quote, typ):
         f['risk']='Medium'
         f['claim_score']=min(f['claim_score'],40)
     f['claim_score']=_v9811_wording_score(f)             # v101.2: the same wording correction as _v9811_finish_social(), once
+    _v10133_rate_reported_figure(f)
 
 _V1015_NAME_RE=re.compile(r"\b[A-Z][\w\-]*(?:\s*&\s*|\s+)(?:[A-Z][\w\-]*(?:\s*&\s*|\s+))*[A-Z][\w\-]*\b")
 
@@ -7822,11 +7846,19 @@ _V10129_TEASER_RE=re.compile(r"(?:\bontdek (?:je|u) hoe\b|\bdiscover how\b|\bfin
 
 _V1013_FOCUS_RE=re.compile(r"\b(?:wij|we) richten ons\b|\brichten (?:we|wij) ons\b|\bwe (?:are )?focus(?:ing|ed)? on\b|\bour focus is\b|\bnous nous concentrons\b|\bnous misons sur\b",re.I)
 
+_V10133_NOT_ENV='It is not clear that this passage says anything about environmental performance.'
+_V10133_GRID_TYPES={'Absolute or purity environmental wording','Generic environmental claim','Specific environmental action or result','Comparative environmental claim'}
+_V10133_GRID_RE=re.compile(r"\b(?:elektriciteits|stroom|energie|hoogspannings)net(?:ten|werk(?:en)?)?\b|\b(?:electricity|power|energy|electric|electrical) (?:grid|network|system)s?\b|\br[eé]seaux? (?:[eé]lectriques?|d'[eé]lectricit[eé]|d'[eé]nergie)\b"
+                           r"|\b(?:energie|elektriciteits)(?:bevoorrading|voorziening)\b|\bsecurity of supply\b|\bs[eé]curit[eé] d'approvisionnement\b",re.I)
+
 def _v101_counts(quote, typ, category, uncertain):
     """('' when the passage counts in the score, else why it is only listed to verify)."""
     low=_normalize_apostrophes(quote)
+    rest=_V10133_GRID_RE.sub(' ',low)
+    if typ in _V10133_GRID_TYPES and rest!=low and not _V101_ENV_RE.search(rest) and not re.search(r"\bvert(?:e|s|es)?\b|\bpropres?\b|\bclean|\bschone?r?\b",rest,re.I):
+        return _V10133_NOT_ENV                   # "a flexible and reliable grid" is about supply, not about the environment
     if typ in ('Absolute or purity environmental wording','Generic environmental claim') and not _V101_ENV_RE.search(_V101_LINK_TAIL_RE.sub('',low)):
-        return 'It is not clear that this passage says anything about environmental performance.'
+        return _V10133_NOT_ENV
     if _V1013_FOCUS_RE.search(low) and not re.search(r"\d",low):          # v101.3: "we focus on themes such as ..."
         return 'A general intention or policy rather than a stated fact.'
     stated=(category=='clear_claim' or (typ=='Future environmental-performance claim' and _V101_END_STATE_RE.search(low))
@@ -8134,6 +8166,59 @@ def _v1013_tidy(green_fs, social_fs, to_verify):
         if page:
             item['source_page']=page
     return {'total':max(0,int(to_verify.get('total') or 0)-dropped),'findings':keep}
+
+def _v10133_same_sentence(a, b):
+    """True when one text is the other with only a heading before it or a few loose words after it ("News As pioneers ..." / "As pioneers ...").
+    The shared sentence has to start with a capital letter, so "the caps of our bottles are ..." is not the same as "our bottles are ..."."""
+    a,b=sorted((' '.join(str(x or '').split()).strip(' "\u201c\u201d') for x in (a,b)),key=len)
+    if len(a.split())<6 or not a[:1].isupper():
+        return False
+    at=b.find(a)
+    if at<0 or (at and not b[at-1].isspace()):
+        return False
+    before,after=b[:at],b[at+len(a):]
+    return len(before.split())<=8 and len(after.split())<=3 and (not after.strip() or a[-1] in '.!?')
+
+def _v10133_settle(green_fs, social_fs, to_verify):
+    """v101.33: every passage stands in one place. The same sentence with the same type is one finding, however many pages it is on (the report
+    names the other pages); a passage that says nothing about the environment does not count anywhere; what counts is not listed to verify too."""
+    key=lambda x:re.sub(r'[^\w%+\-]+',' ',re.sub(r'[−–]','-',str(x or '')).casefold()).strip(' -')
+    text=lambda f:key(f.get('full_claim_text') or f.get('claim'))
+    real=lambda f:not is_placeholder_finding(f.get('type',''))
+    items=list(to_verify.get('findings') or [])
+    no_subject={key(i.get('claim')) for i in items if str(i.get('substantiation_note') or '').startswith(_V10133_NOT_ENV)}-{''}
+    def once(findings):
+        out=[]; at={}
+        for f in findings:
+            same=(f.get('type'),text(f),bool(f.get('from_report_document')))
+            if real(f) and same not in at:
+                whole=f.get('full_claim_text') or f.get('claim')
+                same=next((k for k in at if k[0]==same[0] and k[2]==same[2]
+                           and _v10133_same_sentence(whole,out[at[k]].get('full_claim_text') or out[at[k]].get('claim'))),same)
+            if not real(f) or not same[1]:
+                out.append(f)
+            elif same not in at:
+                at[same]=len(out); out.append(f)
+            else:
+                first=out[at[same]]
+                rank=lambda x:(bool(x.get('blacklisted_practice_indicator')),int(x.get('claim_score') or 0),bool(x.get('matched_phrase')))
+                best,other=(f,first) if rank(f)>rank(first) else (first,f)
+                pages=list(dict.fromkeys(u for u in [*(best.get('source_also_on') or []),other.get('source_url'),*(other.get('source_also_on') or [])]
+                                         if u and u!=best.get('source_url')))
+                if pages:
+                    best['source_also_on']=pages[:5]
+                out[at[same]]=best
+        return out
+    green=once([f for f in green_fs if not (real(f) and text(f) in no_subject)]) or detect_green_claims('')
+    social=once(social_fs)
+    counted={text(f) for f in green+social if real(f)}-{''}
+    keep=[]; listed=set()
+    for item in items:
+        mine=key(item.get('claim'))
+        if mine and (mine in listed or (mine in counted and not item.get('annex_i'))):
+            continue
+        listed.add(mine); keep.append(item)
+    return green,social,{'total':max(len(keep),int(to_verify.get('total') or 0)-(len(items)-len(keep))),'findings':keep}
 
 # v101.5: what a first read of a large site showed. None of these is a claim of the company about its own environmental or social performance.
 _V1015_PRICE_RE=re.compile(r"\bprij(?:s|zen)\b|\bprices?\b|\bprix\b|\bpricing\b|price parity|prijsgelijk|prijsparit|parit\u00e9 (?:de )?prix",re.I)
@@ -8699,6 +8784,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
             comp.update(sector_confirmed=True,sector_of_profile=not comp.get('checked_list'))
         else:
             comp.update(sector=pref['confirmed_sector'],sector_risk=_v1013_sector_levels()[pref['confirmed_sector']],sector_confirmed=True)
+    _v10133_note_company(comp,kbo_info)
     company_identity_check=None
     if kbo_info:
         company_identity_check=_v93_company_number_identity_check(kbo_info, txt)
@@ -8763,6 +8849,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     green_fs,to_verify=_v101_set_aside(green_fs,ai_review,_V1016_FILTER_CAP)
     social_fs,to_verify=_v10130_social_intentions(social_fs,to_verify)
     to_verify=_v1013_tidy(green_fs,social_fs,to_verify)
+    green_fs,social_fs,to_verify=_v10133_settle(green_fs,social_fs,to_verify)
     green_fs,social_fs,to_verify,left_out=_v1015_clean(green_fs,social_fs,to_verify,pref)     # v101.5
     if not pref.get('language'):                    # all languages: a passage and its translation are one passage
         text_of=lambda f:f.get('full_claim_text') or f.get('claim')
@@ -14319,6 +14406,8 @@ def _social_pick(claim_type, claim_text='', trigger=''):
     """(template, key) for a social claim. The forced-labour claim type also holds wording about CHILD labour ("child
     labour free", "geen kinderarbeid", "sans travail des enfants"): when the wording names child labour and not forced
     labour, the child-labour rewrite is used instead of the forced-labour one."""
+    if _v10133_is_reported_figure(claim_type,claim_text):
+        return (rewrite_topics.TEMPLATES['en']['incidents'],'incidents')
     picked=_pick_rewrite(_SOCIAL_REWRITES,_SOCIAL_REWRITE_DEFAULT,claim_type,claim_text,_SOCIAL_TOPICS,_SOCIAL_TOPIC_TYPES,_SOCIAL_BROAD_RE,trigger)
     if picked[1]=='forced':
         child,forced=_child_forced_flags(claim_text,trigger)
@@ -14444,8 +14533,30 @@ def _v10132_fit_rights_explanation(f):
             f[field]=_v1013_rights_explanation(text) if rights else _V10132_DIGNITY_ISSUE
     f['rewrite']=_V10132_RIGHTS_ADVICE if rights else _V10132_DIGNITY_ADVICE
 
+# v101.33: "no incidents of child or forced labour were reported" gives a reported figure; it does not promise that there is no forced labour
+_V10133_REPORTED_RE=re.compile(
+    r"\b(?:nul|geen(?: enkel)?|0|no|zero|aucune?|z[eé]ro)\s+(?:[\w-]+\s+){0,3}?(?:incident\w*|melding(?:en)?|klacht(?:en)?|geval(?:len)?|cases?|reports?|complaints?|cas|plaintes?|signalements?)\b",re.I)
+_V10133_REPORTING_RE=re.compile(r"\b(?:gemeld|geregistreerd|vastgesteld|ontvangen|gerapporteerd|reported|recorded|registered|identified|received|signal[eé]e?s?|rapport[eé]e?s?|enregistr[eé]e?s?|constat[eé]e?s?|re[cç]ue?s?)\b",re.I)
+_V10133_PROMISE_RE=re.compile(r"\bvrij van\b|garande\w*|waarborg\w*|\bguarante\w*|\bensur\w*|free (?:from|of)\b|\bsans travail\b|exempt\w*|garanti\w*",re.I)
+_V10133_INCIDENTS_ISSUE=("This is a reported figure, not a promise that there is no forced or child labour. Readers can still take 'no incidents reported' to mean that there are none. "
+                         "It is only as strong as the way people can report and the checks behind it, which are not stated next to it.")
+_V10133_INCIDENTS_ADVICE='Say which year and which people or suppliers it covers, how incidents can be reported and what was checked; say what was not checked.'
+
+def _v10133_is_reported_figure(claim_type, text):
+    t=_normalize_apostrophes(str(text or ''))
+    return (claim_type in ('Forced-labour product or supply-chain claim','Human-rights or labour-rights claim','Human-rights / labour-rights claim')
+            and bool(_V10133_REPORTED_RE.search(t)) and bool(_V10133_REPORTING_RE.search(t)) and not _V10133_PROMISE_RE.search(t))
+
+def _v10133_rate_reported_figure(f):
+    if _v10133_is_reported_figure(f.get('type',''),f.get('full_claim_text') or f.get('claim')):
+        f['risk']='Medium' if f.get('risk')=='High' else f.get('risk')
+        f['claim_score']=min(int(f.get('claim_score') or 0),40)
+        f['issue']=f['why_flagged']=_V10133_INCIDENTS_ISSUE
+        f['rewrite']=_V10133_INCIDENTS_ADVICE
+
 def enrich_social_finding(f, trigger=''):
     analysis_text=_v93_analysis_text(f)
+    _v10133_rate_reported_figure(f)
     _v10132_fit_rights_explanation(f)
     f['regulatory_signal']=social_blacklisted_indicator(f.get('type',''), trigger, analysis_text)
     for field in ('issue','why_flagged'):

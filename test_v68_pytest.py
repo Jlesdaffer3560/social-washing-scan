@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_32_topics_goals_energy'
+    assert app.APP_VERSION == 'hostable_v101_33_beta_report_fixes'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -6695,26 +6695,22 @@ def test_short_fully_read_document_not_labelled_limited_text_extracted():
     assert empty_page['analysis_status'] == 'Limited text extracted', 'a genuinely empty source must still read as limited'
 
 
-def test_entity_context_indicator_explains_narrative_context_contribution():
-    """External UX review: build_entity_context_indicator()'s note only ever explained the
-    external-signal and sector-exposure components -- the narrative-context component
-    (ctx_lvl, derived from controversy-style keywords in the reviewed material) could still
-    drive the shown level (e.g. producing "Elevated" with zero external signals and a Low
-    sector) without ever being mentioned, leaving a non-Low level with no visible reason.
-    Also verifies the renamed explanation no longer implies this is about identifying which
-    company was scanned."""
-    import app
-    sector = {'level': 'Low'}
-    ctx = {'level': 'Medium', 'note': 'company mentioned in a labour dispute'}
-    result = app.build_entity_context_indicator(sector, ctx, [], [], 'Not performed')
-    assert result['level'] == 'Elevated'
-    assert 'background risk' in result['note'].lower(), result['note']
-    assert 'not about identifying which company was scanned' in result['explanation'].lower()
-
-    # baseline: nothing elevated anywhere -> plain Low, no spurious context sentence
-    baseline = app.build_entity_context_indicator({'level': 'Low'}, {'level': 'Low'}, [], [], 'Not performed')
-    assert baseline['level'] == 'Low'
-    assert 'background risk' not in baseline['note'].lower()
+def test_entity_context_indicator_rests_on_what_is_shown():
+    """v101.33: words in the reviewed material no longer raise the level: every recognised company came out as "Elevated"."""
+    search = {'enabled': True}
+    done = {'green': app._v93_ext_verification_status(search, []), 'social': app._v93_ext_verification_status(search, [])}      # the real status texts
+    calm = app.build_entity_context_indicator({'level': 'Medium'}, {'level': 'Medium'}, [], [], done)
+    assert calm['level'] == 'Low' and 'no critical source' in calm['note'] and 'controversy' not in calm['note']
+    assert 'not about identifying which company was scanned' in calm['explanation'].lower()
+    sector = app.build_entity_context_indicator({'level': 'High', 'risks': 'r'}, {'level': 'Medium'}, [], [], done)
+    assert sector['level'] == 'High' and 'Sector exposure is High' in sector['note']
+    assert app.build_entity_context_indicator({'level': 'Low'}, {}, [{}], [], done)['level'] == 'Elevated'
+    missing = app.build_entity_context_indicator({'level': 'Medium'}, {}, [], [], 'Not performed')
+    assert missing['level'] == 'Not assessed' and 'No external search was completed' in missing['note']
+    partly = dict(done, social=app._v93_ext_verification_status({'enabled': True, 'search_partially_failed': True, 'search_attempts_ok': 2, 'search_attempts_failed': 1}, []))
+    assert 'only partly completed' in app.build_entity_context_indicator({'level': 'Medium'}, {}, [], [], partly)['note']
+    failed = {k: app._v93_ext_verification_status({'enabled': True, 'search_failed': True}, []) for k in done}
+    assert app.build_entity_context_indicator({'level': 'Medium'}, {}, [], [], failed)['level'] == 'Not assessed'
 
 
 def test_measured_percentage_regex_matches_ordinary_percentage_wording():
@@ -7508,6 +7504,7 @@ def _template_keys():
     keys['superlative'] = app.rewrite_topics.TEMPLATES['en']['superlative']      # v101.8: chosen by wording, not by a table row
     for _new in ('energysupply', 'avoided', 'recyclable', 'future_energysupply', 'future_avoided'):      # v101.32: likewise
         keys[_new] = app.rewrite_topics.TEMPLATES['en'][_new]
+    keys['incidents'] = app.rewrite_topics.TEMPLATES['en']['incidents']          # v101.33
     keys[app._SOCIAL_REWRITE_DEFAULT[1]] = app._SOCIAL_REWRITE_DEFAULT[0]
     return keys
 
@@ -12231,14 +12228,14 @@ def test_v10117_the_full_report_ends_with_the_sources_reviewed():
     import io, pypdf
     import report_pdf as rp
     data = _pdf_test_data([_pdf_finding(1, 'Generic environmental claim', 'High', 'Our products are good for the planet and the climate.', 70, source='page1')])
-    data['version'] = 'hostable_v101_32_topics_goals_energy'
+    data['version'] = 'hostable_v101_33_beta_report_fixes'
     data['ai_used'] = False
     data['scan_inventory'] = {'website_pages': [{'url': f'https://www.acme.example/page{i}', 'source_type': 'Website page', 'analysis_status': 'Retrieved and analysed'} for i in range(12)],
                               'documents': [], 'failed_fetches': [{'url': 'https://www.acme.example/missing', 'http_status': 404}],
                               'skipped_duplicate': [{'url': 'https://www.acme.example/copy', 'reason': 'same page'}], 'domains': ['acme.example'],
                               'summary': {'website_pages_reviewed': 12, 'domains_reviewed': 1}}
     text = ' '.join(' '.join(pg.extract_text().split()) for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data))).pages)
-    assert 'Sources reviewed' in text and 'Scan version v101.32' in text and 'AI reader not used' in text
+    assert 'Sources reviewed' in text and 'Scan version v101.33' in text and 'AI reader not used' in text
     assert 'Could not be retrieved (HTTP 404)' in text and 'Left out: the same page was already read' in text
     assert 'listed in the appendix at the end of this report' in text
     assert 'Sources reviewed' not in ' '.join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data, 'summary'))).pages)
@@ -13720,3 +13717,113 @@ def test_v10132_a_failed_scan_keeps_no_query_string(monkeypatch):
     source = open('app.py', encoding='utf-8').read()
     assert "_meter.company='url',_v98_usage_target(" in source and source.count('_meter.company=_v98_usage_target(') == 2
     assert app._v98_usage_target('https://a.be/x?token=secret') == 'https://a.be/x'
+
+
+# ---- v101.33: the four errors and two points of the report of 20 December ----
+
+@pytest.mark.parametrize('text', [
+    'Onze biomassacentrales zetten daarnaast niet-recycleerbaar houtafval om in groene stroom en warmte.',
+    'Our biomass plants turn non-recyclable wood waste into green power and heat.',
+    'Nos centrales transforment des d\u00e9chets de bois non recyclables en \u00e9lectricit\u00e9 verte et en chaleur.',
+    'Welke bedrijven kozen voor onze groene energie? Bekijk al onze cases!',
+    'Which companies chose our green energy?',
+    'Quelles entreprises ont choisi notre \u00e9nergie verte ?'])
+def test_v10133_power_that_is_supplied_gets_the_wording_for_supplied_power(text):
+    assert app.green_rewrite_key('Generic environmental claim', text, '') == 'energysupply'
+
+
+@pytest.mark.parametrize('text', [
+    'We zetten in op recyclage en groene energie.', 'Wij kozen voor groene energie voor onze winkels.', 'Onze kantoren gebruiken 100% groene stroom.',
+    'We switched to green energy in our stores.', 'Nos usines utilisent de l\u2019\u00e9lectricit\u00e9 verte.'])
+def test_v10133_power_that_is_used_keeps_its_own_wording(text):
+    try:
+        for seller in (False, True):
+            app._V10133_COMPANY.energy = seller
+            if not seller or app._V10132_OWN_USE_RE.search(text):
+                assert app.green_rewrite_key('Generic environmental claim', text, '') == 'energy', (seller, text)
+    finally:
+        app._V10133_COMPANY.energy = False
+
+
+def test_v10133_an_energy_company_speaks_about_the_energy_it_sells():
+    try:
+        app._v10133_note_company({'sector': 'Energy and utilities (NACE D)'})
+        assert app.green_rewrite_key('Generic environmental claim', 'Duurzame energie voor iedereen.', '') == 'energysupply'
+        app._v10133_note_company({'sector': 'Retail (NACE G)'})
+        assert app.green_rewrite_key('Generic environmental claim', 'Duurzame energie voor iedereen.', '') == 'energy'
+    finally:
+        app._V10133_COMPANY.energy = False
+
+
+def test_v10133_a_reliable_grid_is_no_environmental_result():
+    kind = 'Specific environmental action or result'
+    for text in ('Aanzienlijke bijdrage aan een flexibel en betrouwbaar elektriciteitsnet in Vlaanderen',
+                 'A significant contribution to a flexible and reliable electricity grid',
+                 'Une contribution importante \u00e0 un r\u00e9seau \u00e9lectrique flexible et fiable'):
+        assert app._v101_counts(text, kind, 'clear_claim', '') == app._V10133_NOT_ENV, text
+    for text in ('Wij dragen bij aan een duurzaam elektriciteitsnet', 'Our batteries cut emissions on the power grid', 'Un r\u00e9seau \u00e9lectrique plus vert'):
+        assert app._v101_counts(text, kind, 'clear_claim', '') != app._V10133_NOT_ENV, text
+
+
+def _f33(claim, kind='Generic environmental claim', **more):
+    return dict({'type': kind, 'claim': claim, 'full_claim_text': claim, 'claim_score': 50, 'risk': 'Medium', 'source_url': 'https://x.be/'}, **more)
+
+
+def test_v10133_every_passage_stands_in_one_place():
+    pioneer = 'Als pioniers van de energietransitie kijken we verder dan de productie van groene energie.'
+    grid = 'Aanzienlijke bijdrage aan een betrouwbaar elektriciteitsnet in Vlaanderen'
+    green = [_f33(pioneer), _f33(pioneer, claim_score=74, blacklisted_practice_indicator='x', source_url='https://x.be/news'), _f33('Nieuws ' + pioneer),
+             _f33(grid, 'Specific environmental action or result'), _f33('Onze flessen zijn gemaakt van gerecycleerd plastic.'),
+             _f33('De doppen van onze flessen zijn gemaakt van gerecycleerd plastic.'), _f33(pioneer, 'Comparative environmental claim'),
+             _f33(pioneer, from_report_document=True)]
+    verify = {'total': 14, 'findings': [{'claim': grid, 'substantiation_note': app._V10133_NOT_ENV}, {'claim': pioneer, 'substantiation_note': 'Unclear.'},
+                                        {'claim': 'Iets anders.', 'substantiation_note': 'Unclear.'}]}
+    kept, social, left = app._v10133_settle(green, [_f33('Wij geven om mensen.', 'Broad social-impact claim')] * 2, verify)
+    same = [f for f in kept if f['claim'].endswith(pioneer) and f['type'] == 'Generic environmental claim']
+    assert [(f['claim_score'], bool(f.get('from_report_document'))) for f in same] == [(74, False), (50, True)]      # the strongest one stays; a report counts apart
+    assert same[0]['source_url'] == 'https://x.be/news' and same[0]['source_also_on'] == ['https://x.be/']       # the other page is still named
+    assert len(kept) == 5 and len(social) == 1 and not any(f['claim'] == grid for f in kept)
+    assert [i['claim'] for i in left['findings']] == [grid, 'Iets anders.'] and left['total'] == 13
+
+
+def test_v10133_numbers_and_negations_keep_passages_apart():
+    texts = ['In 2024 we cut emissions by 20% in our stores.', 'In 2025 we cut emissions by 20% in our stores.', 'Our product is carbon neutral today in Belgium.',
+             'Our product is not carbon neutral today in Belgium.', 'Emissions: +5% in our stores this year.', 'Emissions: -5% in our stores this year.']
+    assert len(app._v10133_settle([_f33(x) for x in texts], [], {'total': 0, 'findings': []})[0]) == len(texts)
+
+
+_REPORTED = ['Er werden nul incidenten gemeld met betrekking tot kinder- of dwangarbeid, mensensmokkel of discriminatie.',
+             'No incidents of child labour or forced labour were reported in our supply chain in 2025.',
+             'Aucun incident de travail forc\u00e9 ou de travail des enfants n\u2019a \u00e9t\u00e9 signal\u00e9.']
+
+
+@pytest.mark.parametrize('lang,text', zip(('nl', 'en', 'fr'), _REPORTED))
+def test_v10133_a_reported_figure_is_medium_with_its_own_wording(lang, text):
+    kind = 'Forced-labour product or supply-chain claim'
+    f = {'type': kind, 'risk': 'High', 'claim_score': 76, 'claim': text, 'full_claim_text': text}
+    app.enrich_social_finding(f)
+    assert f['risk'] == 'Medium' and f['claim_score'] <= 40 and 'reported figure' in f['why_flagged'] + f['issue']
+    assert app.social_rewrite_key(kind, text) == 'incidents'
+    assert app.social_ready_to_use_rewrite(kind, text) == (app.rewrite_topics.TEMPLATES[lang]['incidents'])
+    assert all(x.get('risk') != 'High' for x in app.detect_claims(text))
+
+
+@pytest.mark.parametrize('text', ['Onze producten zijn vrij van dwangarbeid.', 'Our products are free from forced labour.', 'Nos produits sont garantis sans travail forc\u00e9.',
+                                  'We guarantee products without forced labour; no incidents were reported.'])
+def test_v10133_a_promise_about_forced_labour_stays_high(text):
+    kind = 'Forced-labour product or supply-chain claim'
+    f = {'type': kind, 'risk': 'High', 'claim_score': 76, 'claim': text, 'full_claim_text': text}
+    app.enrich_social_finding(f)
+    assert f['risk'] == 'High' and app.social_rewrite_key(kind, text) != 'incidents'
+
+
+def test_v10133_the_plainest_claim_opens_the_group():
+    import report_pdf
+    def row(text, words):
+        return {'claim_type': 'Generic environmental claim', 'claim_text': text, 'claim': text, 'matched_phrase': words, 'claim_score': 74, 'risk_level': 'High', 'risk': 'High',
+                'legal_basis_category': 'prohibited', 'source_url': 'https://x.be/', 'dimension': 'green'}
+    rows = [row('Als pioniers van de energietransitie kijken we verder dan de productie van groene energie.', 'groene energie'),
+            row('Welke bedrijven kozen voor onze groene energie?', 'onze groene energie'), row('Wij produceren duurzame energie.', 'duurzame energie'),
+            row('Wij bieden huishoudens een directe weg naar een duurzame keuze.', 'duurzame keuze')]
+    for order in (rows, rows[::-1]):
+        assert 'duurzame keuze' in report_pdf.cluster_claims({'claim_inventory': order})[0]['representative']['claim_text']

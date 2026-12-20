@@ -754,6 +754,19 @@ def _occurrence_severity_key(occ):
     return (risk_rank(occ), int(_is_annex_i(occ)), float(occ.get("claim_score") or 0))
 
 
+_SELF_PRAISE_RE = re.compile(r"\b(?:pionier\w*|koploper\w*|voorloper\w*|marktleider\w*|pioneer\w*|front[- ]?runners?|pionni\w+)\b", re.I)
+_POWER_WORD_RE = re.compile(r"energ|stroom|elektr|electr|électr|\bpower\b", re.I)
+
+
+def _example_strength(occ):
+    """v101.33: of equally rated passages the plainest one opens the group: "a sustainable choice" is clearer than a question, a slogan about
+    being a pioneer, or "green energy", which names what is sold."""
+    text = clean_text(occ.get("full_claim_text") or occ.get("claim_text") or occ.get("claim") or "")
+    if text.endswith(("?", "!")) or "?" in text or _SELF_PRAISE_RE.search(text):
+        return 0
+    return 1 if _POWER_WORD_RE.search(trigger_phrase(occ)) else 2
+
+
 def mixed_legal_note(cluster):
     """"" unless the passages of a group have different legal ratings; then how many are which."""
     occs = cluster.get("occurrences") or []
@@ -811,7 +824,7 @@ def cluster_claims(data, group="all"):
         phrase_counts = Counter(trigger_phrase(x) for x in occs if trigger_phrase(x))
         def _selection_key(x, _pc=phrase_counts):
             # v101.5: of equally severe examples the one that shows a claim word shows the claim ("awarded four stars" does not)
-            return (_occurrence_severity_key(x), int(_shows_claim_word(x)), int(_is_verifiable_occurrence(x)), _pc.get(trigger_phrase(x), 0),
+            return (_occurrence_severity_key(x), int(_shows_claim_word(x)), int(_is_verifiable_occurrence(x)), _example_strength(x), _pc.get(trigger_phrase(x), 0),
                     claim_source(x), clean_text(claim_excerpt(x, 4000)).lower())
         rep = max(occs, key=_selection_key)
         # v93.38: a plain-language reason a reader can see on the card, matching whichever
