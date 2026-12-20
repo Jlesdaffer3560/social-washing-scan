@@ -31,6 +31,7 @@ JINA_USD_PER_MTOKEN = _price('JINA_USD_PER_MTOKEN', 0.05)             # only wit
 
 _current = contextvars.ContextVar('cost_meter', default=None)
 _connect = None
+_redact = str
 _ready = False
 
 SCHEMA = (
@@ -52,10 +53,10 @@ class ContextPool(ThreadPoolExecutor):
         return super().submit(contextvars.copy_context().run, fn, *args, **kwargs)
 
 
-def configure(connect):
-    """connect() gives a database connection, or None when there is no database."""
-    global _connect, _ready
-    _connect, _ready = connect, False
+def configure(connect, redact=str):
+    """connect() gives a database connection, or None when there is no database. redact() takes connection details out of an error text."""
+    global _connect, _redact, _ready
+    _connect, _redact, _ready = connect, redact, False
 
 
 class Meter:
@@ -64,15 +65,17 @@ class Meter:
         self.client = hashlib.sha256(str(client or '').encode()).hexdigest()[:12]
         self.scan_type, self.company, self.host, self.state = '', '', '', 'Failed'
         self.started = time.time()
-        self.lines, self.lock, self.closed = {}, threading.Lock(), False
+        self.lines, self.lock = {}, threading.Lock()
+        self.row, self.saved, self.writing = None, False, threading.Lock()       # its row in the database, once it has been written
 
     def add(self, step, model='', tokens_in=0, tokens_out=0, searches=0, credits=0.0, usd=0.0):
         with self.lock:
-            if self.closed:
-                return
             line = self.lines.setdefault((step, model), [0, 0, 0, 0, 0.0, 0.0])
             for i, value in enumerate((1, tokens_in, tokens_out, searches, credits, usd)):
                 line[i] += value or 0
+            late = self.saved
+        if late:                                        # a call that finished after the scan did is paid for too
+            save(self)
 
     def total(self):
         with self.lock:
@@ -141,34 +144,42 @@ def _database():
 
 
 def save(current):
-    with current.lock:
-        current.closed = True
-        lines = dict(current.lines)
-    if current.kind == 'lookup' and not lines:
-        return
-    try:
-        with _database() as cur:
-            if cur is None:
-                return
-            cur.execute('INSERT INTO cost_scans (kind,scan_type,company,host,code,client,state,seconds) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id',
-                        (current.kind, current.scan_type, current.company[:200], current.host[:200], current.code[:80], current.client,
-                         current.state, int(time.time() - current.started)))
-            scan_id = cur.fetchone()[0]
-            for (step, model), (calls, tokens_in, tokens_out, searches, credits, usd) in lines.items():
-                cur.execute('INSERT INTO cost_lines VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)',
-                            (scan_id, step, model, calls, tokens_in, tokens_out, searches, credits, usd))
-    except Exception as exc:
-        print(f'[costs] not recorded ({type(exc).__name__}: {str(exc)[:120]})', file=sys.stderr, flush=True)
+    """Writes the meter; called again for calls that finish after the scan did."""
+    with current.writing:
+        with current.lock:
+            current.saved = True
+            lines = {key: list(line) for key, line in current.lines.items()}
+        if current.kind == 'lookup' and not lines:
+            return
+        try:
+            with _database() as cur:
+                if cur is None:
+                    return
+                row = current.row
+                if row is None:
+                    cur.execute('INSERT INTO cost_scans (kind,scan_type,company,host,code,client,state,seconds) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id',
+                                (current.kind, current.scan_type, current.company[:200], current.host[:200], current.code[:80], current.client,
+                                 current.state, int(time.time() - current.started)))
+                    row = cur.fetchone()[0]
+                else:
+                    cur.execute('DELETE FROM cost_lines WHERE scan_id=%s', (row,))
+                for (step, model), (calls, tokens_in, tokens_out, searches, credits, usd) in lines.items():
+                    cur.execute('INSERT INTO cost_lines VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+                                (row, step, model, calls, tokens_in, tokens_out, searches, credits, usd))
+            current.row = row                           # only after the commit
+        except Exception as exc:
+            print(f'[costs] not recorded ({type(exc).__name__}: {str(_redact(str(exc)))[:120]})', file=sys.stderr, flush=True)
 
 
 # The company check just before a scan belongs to it: same access code, same company or website, scan within two hours. Matched when
-# the page is read, not by IP address: behind the host's proxies that can differ from one request to the next.
+# the page is read, not by IP address alone: behind the host's proxies that can differ from one request to the next. When two people
+# scan the same company with one code, the scan from the same address goes first.
 ROWS_SQL = (
     "SELECT l.id, to_char(l.made_at AT TIME ZONE 'Europe/Brussels','DD Mon YYYY HH24:MI'), to_char(l.made_at AT TIME ZONE 'Europe/Brussels','YYYY-MM'), "
     "l.kind, l.scan_type, l.company, l.code, l.state, l.seconds, "
-    "CASE WHEN l.kind='lookup' THEN (SELECT MIN(s.id) FROM cost_scans s WHERE s.kind='scan' AND s.code=l.code "
+    "CASE WHEN l.kind='lookup' THEN (SELECT s.id FROM cost_scans s WHERE s.kind='scan' AND s.code=l.code "
     "AND s.made_at >= l.made_at AND s.made_at < l.made_at + interval '2 hours' "
-    "AND ((l.host <> '' AND s.host=l.host) OR (l.company <> '' AND lower(s.company)=lower(l.company)))) END "
+    "AND ((l.host <> '' AND s.host=l.host) OR (l.company <> '' AND lower(s.company)=lower(l.company))) ORDER BY (s.client=l.client) DESC NULLS LAST, s.id LIMIT 1) END "
     "FROM cost_scans l ORDER BY l.made_at DESC")
 
 
@@ -185,7 +196,7 @@ def overview():
             keys = ('scan_id', 'step', 'model', 'calls', 'tokens_in', 'tokens_out', 'searches', 'credits', 'usd')
             return rows, [dict(zip(keys, row)) for row in cur.fetchall()]
     except Exception as exc:
-        print(f'[costs] could not be read ({type(exc).__name__}: {str(exc)[:120]})', file=sys.stderr, flush=True)
+        print(f'[costs] could not be read ({type(exc).__name__}: {str(_redact(str(exc)))[:120]})', file=sys.stderr, flush=True)
         return None
 
 
@@ -210,11 +221,12 @@ def summarise(rows, lines, now_month=None):
     companies = {}
     for entry in out:                                   # newest first, so the first one seen is the latest
         company = companies.setdefault((entry['company'] or '').strip().lower(),
-                                       dict(company=entry['company'] or 'Not given', scans=0, usd=0.0, last='', entries=[]))
+                                       dict(company=entry['company'] or 'Not given', scans=0, usd=0.0, scan_usd=0.0, last='', entries=[]))
         company['entries'].append(entry)
         company['usd'] += entry['usd']
         if entry['kind'] == 'scan':
             company['scans'] += 1
+            company['scan_usd'] += entry['usd']
             company['last'] = company['last'] or entry['when']
     finished = [e['usd'] for e in out if e['kind'] == 'scan' and e['state'] == 'Ready']
     now_month = now_month or time.strftime('%Y-%m')
@@ -270,7 +282,7 @@ def section_html(shown=50):
     body = ''
     for company in summary['companies'][:shown]:
         each = ''.join(_entry_html(entry) for entry in company['entries'])
-        per_scan = _usd(company['usd'] / company['scans']) if company['scans'] else '&mdash;'
+        per_scan = _usd(company['scan_usd'] / company['scans']) if company['scans'] else '&mdash;'
         body += (f"<tr><td>{escape(company['company'])}<details><summary class=\"small\">Details</summary>"
                  f"<ul class=\"small\" style=\"margin:4px 0 0;padding-left:18px\">{each}</ul></details></td>"
                  f"<td>{company['scans']}</td><td>{escape(company['last']) or '&mdash;'}</td><td nowrap>{per_scan}</td>"
@@ -297,7 +309,7 @@ def export_csv():
 
     def safe(value):                                    # a company name is user input: never a spreadsheet formula
         text = str(value or '')
-        return "'" + text if text[:1] in ('=', '+', '-', '@', '\t', '\r') else text
+        return "'" + text if text[:1] in ('\t', '\r', '\n') or text.lstrip()[:1] in ('=', '+', '-', '@') else text
 
     for entry in summarise(*data)['entries'] if data else []:
         for s in entry['steps'] or [dict(step='', model='', calls=0, tokens_in=0, tokens_out=0, searches=0, credits=0, usd=0.0)]:

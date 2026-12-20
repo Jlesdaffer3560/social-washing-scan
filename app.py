@@ -105,8 +105,8 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_31_company_costs"
-APP_RELEASE_LABEL="v101.31"
+APP_VERSION="hostable_v101_32_topics_goals_energy"
+APP_RELEASE_LABEL="v101.32"
 APP_RELEASE_DATE="2026-12-20"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
@@ -1915,10 +1915,10 @@ def _v93_extract_report_year(url,text,kind=None):
     is_page=(kind=='html')
     from urllib.parse import unquote
     for idx,(haystack,radius) in enumerate(((unquote(str(url or '')),40),((text or '')[:(400 if is_page else 2000)],70))):
-        low=re.sub(r'(?<=[a-z])(?=20\d{2}(?![0-9a-z]))',' ',haystack.lower())      # v101.26: "verslag2024" and "_FY2024" are "verslag 2024" and "_FY 2024"
+        low=re.sub(r'(?:(?<=[a-z]{3})|(?<=[^a-z](?:fy|bj)))(?=20\d{2}(?![0-9a-z]))',' ',haystack.lower())      # v101.26: "verslag2024" and "_FY2024" are "verslag 2024" and "_FY 2024"
         for m in _REPORT_YEAR_RE.finditer(low):
             year=_v10126_report_year_of(m)
-            if year is not None and 2015<=year<=2035:
+            if year is not None and (2000 if idx==0 else 2015)<=year<=2035:      # v101.32: an address names its own year; a text also names the year of foundation
                 if is_page and idx==1 and re.search(r'\b(?:our|the|read|see|view|download|latest|new|annual)\s+$',low[max(0,m.start()-14):m.start()]):
                     continue
                 window=low[max(0,m.start()-radius):m.end()+radius]
@@ -2751,7 +2751,7 @@ def infer_sector(company,text,page_segments=None,homepage_url=None,nace_activiti
     if company.get("sector_risk"):
         level=company["sector_risk"]
         if company.get("sector_confirmed"):
-            basis="sector confirmed by the user"
+            basis="sector confirmed by the user"+('' if company.get("sector_of_profile") else f": {company.get('sector','')}")
         elif company.get("checked_list"):
             basis=f"recognised company: {company.get('sector','')}"     # the sector name also sets the environmental sector figure
         else:
@@ -3742,6 +3742,7 @@ def _report_phrase_regex(phrase):
 _REPORT_NAMES='(?:'+'|'.join(_report_phrase_regex(p) for p in _REPORT_STRONG_PHRASES)+')'
 _REPORT_NAME_RE=re.compile(r'(?<![a-z])'+_REPORT_NAMES+r'(?![a-z])')                      # anywhere in the name of a file or on a cover
 _REPORT_SEGMENT_RE=re.compile(r'^(?:(?:our|ons|onze|notre|nos|het|the|de|le) )?(?:(?:19|20)\d\d )?'+_REPORT_NAMES+r'(?: ?(?:19|20)\d\d(?: \d{2,4})?)?$')
+_NOT_A_REPORT_RE=re.compile(r'^(?:our |onze |nos )?(?:web)?(?:shop|stores?|winkels?|boutique|cart|products?|producten|produits|folders?|leaflets?|flyers?|brochures?|catalog(?:ue|us)?s?|promo\w*|jobs|vacatures|careers|contact|news|nieuws|actualites?)(?: .*)?$')
 _REFERENCE_VERBS_RE=re.compile(r'\b(see|read|download|view|zie|lees|bekijk|voir|consultez|lire|telecharger|in ons|in onze|in our|dans notre|meer in|more in|plus dans)\b',re.I)
 
 def _report_cover_title(text):
@@ -3774,10 +3775,15 @@ def looks_like_report_document(url, text=''):
         return False
     if any(_REPORT_SEGMENT_RE.match(_strip_accents_lower(label).strip()) for label in labels if label!='www'):
         return True
+    names=[_strip_accents_lower(re.sub(r'\.\w{2,5}$','',seg)).strip() for seg in path.split('/') if seg]
     if path.lower().endswith('.pdf'):
-        if any(_REPORT_NAME_RE.search(_strip_accents_lower(seg)) for seg in path.split('/') if seg):
+        if names and _REPORT_NAME_RE.search(names[-1]):
+            return True
+        if any(_REPORT_NAME_RE.search(seg) for seg in names[:-1]) and not _NOT_A_REPORT_RE.match(names[-1]):
             return True
         return _report_cover_title(text)
+    if names and _NOT_A_REPORT_RE.match(names[-1]):                 # v101.32: /annual-report/shop
+        return False
     return any(_REPORT_SEGMENT_RE.match(_strip_accents_lower(re.sub(r'\.(?:html?|aspx?|php|jsp)$','',seg,flags=re.I)).strip()) for seg in path.split('/') if seg)
 
 INVESTOR_TERMS=['annual report','sustainability report','integrated report','esg report','investor','shareholder','csrd','esrs','financial report','non-financial statement','taxonomy','management report','remuneration report','annualreview']
@@ -3885,7 +3891,10 @@ def classify_document_audience(url, text, pages=None, exclude_reports=False):
     if not segments:
         segments=[{'url':url,'text':text or ''}]
     if exclude_reports:                      # v101.26: reports are shown apart and must not turn the audience of the website into "mixed" (that lowered every score)
-        websites=[x for x in segments if not looks_like_report_document(x.get('url'),x.get('text',''))]
+        # v101.32: the same documents as in the score and the lists, so a policy PDF counts as one too
+        apart=_v1024_report_urls([{'url':x.get('url'),'audience_group':classify_page_audience(x.get('url'),x.get('text',''))['group']} for x in segments],
+                                 {x.get('url'):x.get('text','') for x in segments})
+        websites=[x for x in segments if _v1024_source_key(x.get('url')) not in apart]
         segments=websites or segments
     classifications=[classify_page_audience(x.get('url'), x.get('text','')) for x in segments]
     counts={}
@@ -5123,7 +5132,7 @@ _REWRITE_NL_MORE=frozenset("""werken enkel alleen ethische ethisch elk elke dan 
     vrij organiseren vakbond vakbonden werknemers eerlijk eerlijke loon lonen kinderarbeid dwangarbeid veiligheid gezondheid iedereen niemand
     nooit altijd goed beter beste hun hebben kunnen moeten tot als maar of zo meer minder alle geen over onder tussen na zonder gedragscode
     keurmerk zegel verpakt verpakkingen gemaakt garandeert zorgvuldig gekozen deze
-    streven ernaar tegen uitsluitend inkopen kopen volledig gebruiken verminderen vanaf ontbossingsvrije""".split())
+    streven ernaar tegen uitsluitend inkopen kopen volledig gebruiken verminderen vanaf ontbossingsvrije vermeden vermijden dankzij miljoen""".split())
 _REWRITE_FR_MORE=frozenset("""travaillons qu avec partenaires éthiques éthique garantit garantie produit chaque toute tous toutes chacun personne
     jamais toujours sécurité santé salaire salaires équitable équitables syndicat syndicats enfants travail forcé qui ont être avoir faire
     leur leurs mais où aucun aucune sceau emballage fabriqués soin choisis""".split())
@@ -5227,7 +5236,59 @@ _V1020_BUILDING_RE=re.compile(r"\b(?:our|onze|ons|nos|notre)\s+(?:(?!insulation|
                               r"|\b(?:this building|dit gebouw|ce b\u00e2timent)\b|duurzaam bouwen|construction durable|sustainable construction",re.I)
 _V1020_TRANSPORT_RE=re.compile(r"transport|logisti|\bfleet\b|wagenpark|vervoer|\bflotte\b",re.I)
 
+# v101.32: "we supply 100% renewable energy" is about what is sold or generated, not about the electricity the company uses; "2.4 million
+# tonnes of CO2 avoided" is no cut in its own emissions; "90% of a wind turbine is recyclable" is about recycling, not about energy.
+_V10132_POWER=r"(?:(?:wind|zonne|bio)?-?energ(?:y|ie)\w*|énergies?|elektriciteit|electricity|[ée]lectricit[ée]|(?:wind|zonne)?stroom|power|courant)"
+_V10132_SUPPLY_RE=re.compile(
+    r"\b(?:lever(?:en|t|den|de)|geleverde?|verko(?:pen|opt|cht|chten)|produce(?:ren|ert|erde|erden)|geproduceerde?|productie|production|opwekken|opgewekte?|opwekking|wek(?:ken|t)|suppl(?:y|ies|ied|ying)|sell(?:s|ing)?|sold|generat(?:e|es|ed|ing)|produc(?:e|es|ed|ing)"
+    r"|deliver(?:s|ed|ing)?|voorzie(?:n|t)|provid(?:e|es|ed|ing)|fourni\w*|vend(?:ons|ent|u|ue)?|produi\w*|livr(?:ons|e|ent|ée?))\b[^.!?]{0,90}?\b"+_V10132_POWER+r"\b"
+    r"|\b"+_V10132_POWER+r"\b[^.!?]{0,50}?\b(?:leveren|levert|verkopen|opwekken|op te wekken|produceren|opgewekt|we (?:supply|sell|generate|produce)|que nous (?:fournissons|vendons|produisons))\b"
+    r"|\b(?:partner (?:in|voor|for)|partenaire (?:en|pour)|leverancier van|supplier of|provider of|producer of|producent van|fournisseur d|producteur d)\b[^.!?]{0,40}?"+_V10132_POWER
+    +r"|\b(?:energie|stroom)(?:productie|oplossing(?:en)?|leverancier)\b|\benergy (?:solutions?|supplier|producer|provider)\b|\bsolutions? (?:énergétiques?|d'énergie)\b",re.I)
+_V10132_OWN_USE_RE=re.compile(
+    r"\b(?:(?:we|wij|nous) (?:only |enkel |alleen |uitsluitend |volledig )?(?:use|run|gebruiken|verbruiken|draaien|utilisons|consommons)|(?:gebruiken|verbruiken) (?:we|wij)|our own (?:\w+ )?(?:use|consumption|needs|electricity|energy|power)|own consumption"
+    r"|eigen (?:verbruik|gebruik|behoefte|stroom|elektriciteit|energie)|zelf (?:op|verbruik|gebruik)\w*|propre (?:consommation|électricité|énergie|courant)|propres besoins|autoconsommation"
+    r"|roofs?|rooftops?|da(?:k|ken)|toits?|toitures?|stores?|winkels?|magasins?|supermar\w+|offices?|kanto(?:or|ren)|bureaux|factor(?:y|ies)|fabriek(?:en)?|usines?|warehouses?|magazijn(?:en)?|distributiecentr\w+|entrepôts?)\b"
+    r"|\b(?:our|onze|nos|notre) (?:\w+ )?(?:suppliers?|leveranciers?|fournisseurs?)\b",re.I)
+# supplied to others, wherever it is made or goes to: "to shops", "for sale to households" (but not "to our own shops")
+_V10132_TO_OTHERS_RE=re.compile(
+    r"\b(?:lever(?:en|t|den|de)|geleverde?|verko(?:pen|opt|cht|chten)|suppl(?:y|ies|ied|ying)|sell(?:s|ing)?|sold|deliver(?:s|ed|ing)?|provid(?:e|es|ed|ing)|fourni\w*|vend(?:ons|ent|u|ue)?|livr(?:ons|e|ent|ée?))\b[^.!?]{0,90}?\b(?:aan|to|aux?|à)\s+"
+    r"(?!(?:(?:all|al|alle|de|the|tous|toutes)\s+)?(?:our|onze|ons|nos|notre|eigen)\b(?!\s+(?:[\w-]+\s+)?(?:customers?|klanten|clients?|clientèle)))"
+    r"|\b(?:for sale|sale to|te koop|(?:voor|de) verkoop aan|à vendre|destinée? à la vente|pour la vente)\b",re.I)
+_V10132_CARBON=r"(?:co\s?[2₂](?:e\b|\b|(?!\w))|emissions?|emissies?|uitstoot|émissions?|carbon|broeikasgas\w*|greenhouse|gaz à effet)"
+_V10132_AVOID=r"(?:avoid(?:s|ed|ing)?|vermeden|vermijd(?:en|t)?|vermeed|évit(?:ée?s?|er|ons|ent|ant))"
+_V10132_AVOIDED_RE=re.compile(r"\b"+_V10132_AVOID+r"\b[^.!?]{0,80}?"+_V10132_CARBON+r"|"+_V10132_CARBON+r"[^.!?]{0,80}?\b"+_V10132_AVOID+r"\b",re.I)
+_V10132_RECYCLABLE_RE=re.compile(r"recyclable|recycleerbaar|recyclebaar|recycelbar",re.I)
+
+def _v10132_subject_key(key, claim_text, trigger):
+    """The rewrite key that fits the subject of the claim, where the words around it point to another topic."""
+    text=re.sub(r"(?<=\d)[.,](?=\d)",'',_normalize_apostrophes(str(claim_text or '')))          # "2.4 million" does not end a sentence
+    future=key.startswith('future')
+    if key in ('energy','emissions','transport','water','buildings','charging','biodiversity') and _V10132_RECYCLABLE_RE.search(str(trigger or '') or text):
+        return 'recyclable'
+    if (key in ('energy','emissions','future_energy','future_climate') and _V10132_AVOIDED_RE.search(text)
+            and not re.search(r"hernieuwba|renewable|renouvelable|groene|green|duurzame|sustainable|\bverte?s?\b|durable",str(trigger or ''),re.I)):   # the finding is about the energy then
+        return 'future_avoided' if future else 'avoided'
+    if key=='recycl' and _V10132_RECYCLABLE_RE.search(text) and not _V1022_RECYCLED_CONTENT_RE.search(text):
+        return 'recyclable'                      # no recycled material is claimed
+    # our suppliers, or solar panels on a building, that supply it: for own use, unless it says that it is sold
+    suppliers=(re.search(r"\b(?:our|onze|nos|notre) (?:\w+ )?(?:suppliers?|leveranciers?|fournisseurs?)\b",text,re.I)
+               or (re.search(r"zonnepane\w+|solar (?:panels?|roofs?)|panneaux (?:solaires|photovolta\w+)",text,re.I)
+                   and not re.search(r"\b(?:sell(?:s|ing)?|sold|sale|verko(?:pen|opt|cht|chten|op)|vend(?:ons|ent|u|ue|re)?|vente)\b",text,re.I)))
+    if (key in ('energy','future_energy') and _V10132_SUPPLY_RE.search(text)
+            and (not _V10132_OWN_USE_RE.search(text) or (not suppliers and _V10132_TO_OTHERS_RE.search(text)))):
+        return 'future_energysupply' if future else 'energysupply'
+    return key
+
 def _green_pick(claim_type, claim_text='', trigger='', lang=None):
+    """(template, key) for a green claim: see _green_pick_by_topic(). Supplied energy, avoided emissions and recyclability have their own wording."""
+    picked=_green_pick_by_topic(claim_type,claim_text,trigger,lang)
+    key=_v10132_subject_key(picked[1],claim_text,trigger) if picked[1] else ''
+    if key==picked[1]:
+        return picked
+    return _localize_rewrite((rewrite_topics.TEMPLATES['en'][key],key),lang or _rewrite_lang(claim_text))
+
+def _green_pick_by_topic(claim_type, claim_text='', trigger='', lang=None):
     """(template, key) for a green claim. Future claims keep a FUTURE template (goal, interim target, plan, independent
     verifier) whatever they are about; the topic only chooses the goal. Broad claims about a product or the company
     keep that subject."""
@@ -6063,6 +6124,7 @@ def _strip_pdf_glyph_artifacts(txt):
 # report can say "p. 12". Web pages have no page numbers and are not affected.
 _V97_PAGE_INDEX={}
 _V97_PAGE_INDEX_MAX=60
+_V10132_PAGE_LINES={}                 # the same documents with their line breaks, only to see under which heading a goal stands
 _V97_PAGE_INDEX_LOCK=threading.Lock()
 _V97_SCOPE=threading.local()          # v97.7: the index of an UPLOADED document belongs to one analysis, not to every scan of a file with the same name
 _V97_PAGE_MARKER_RE=re.compile(r'\n?\[\[\[PAGE (\d{1,5})\]\]\]\n?')
@@ -6088,6 +6150,9 @@ def _v97_register_pages(sources,pages):
     try:
         rows=[(int(n),_v97_norm(t)) for n,t in pages or [] if t]
         rows=[r for r in rows if r[1]]
+        lines='\n'.join(_strip_pdf_glyph_artifacts(str(t)) for _,t in pages or [] if t)
+        if not re.search(r"^.{0,40}\b20[2-9]\d\W*$",lines,re.M):
+            lines=''                                     # no line that ends with a year: no list of goals
         with _V97_PAGE_INDEX_LOCK:                       # scans run in parallel threads
             for src in sources if isinstance(sources,(list,tuple)) else [sources]:
                 key=_v97_index_key(src)
@@ -6098,15 +6163,20 @@ def _v97_register_pages(sources,pages):
                     # URL used to replace each other's rows. The last two versions are kept and _v97_find_pages() tries both.
                     versions=[v for v in (previous if isinstance(previous,list) and previous and isinstance(previous[0],list) else []) if v!=rows]
                     _V97_PAGE_INDEX[key]=[rows]+versions[:1]
-            while len(_V97_PAGE_INDEX)>_V97_PAGE_INDEX_MAX:
-                _V97_PAGE_INDEX.pop(next(iter(_V97_PAGE_INDEX)),None)
+                known=_V10132_PAGE_LINES.pop(key,None) or []
+                if lines:
+                    _V10132_PAGE_LINES[key]=[lines]+[v for v in known if v!=lines][:1]
+            for index in (_V97_PAGE_INDEX,_V10132_PAGE_LINES):
+                while len(index)>_V97_PAGE_INDEX_MAX:
+                    index.pop(next(iter(index)),None)
     except Exception:
         pass
 
 def _v97_drop_scope(scope):
     with _V97_PAGE_INDEX_LOCK:
-        for key in [k for k in _V97_PAGE_INDEX if k[0]==scope]:
-            _V97_PAGE_INDEX.pop(key,None)
+        for index in (_V97_PAGE_INDEX,_V10132_PAGE_LINES):
+            for key in [k for k in index if k[0]==scope]:
+                index.pop(key,None)
 
 def _v97_page_label(pages):
     pages=sorted(set(pages or []))
@@ -6575,6 +6645,7 @@ def _analyse_uploaded_document_impl(filename, text, company_name_hint='', compan
     green_fs=assign_sources_to_findings(green_fs,page_segments,documents_checked)
     social_fs=assign_sources_to_findings(social_fs,page_segments,documents_checked)
     social_fs=_v9811_page_filter(social_fs,page_segments)       # v98.11: wrong pages, foreign domains, bot-block pages, language duplicates
+    _v10132_mark_goals(green_fs,page_segments,'green'); _v10132_mark_goals(social_fs,page_segments,'social')      # v101.32
     green_fs,to_verify=_v101_set_aside(green_fs,None)
     social_fs,to_verify=_v10130_social_intentions(social_fs,to_verify)
     to_verify=_v1013_tidy(green_fs,social_fs,to_verify)
@@ -7513,11 +7584,17 @@ _V10130_HARD_RE=re.compile(r"\d|\b(?:no|zero|never|always|all|every|geen|nul|noo
 _V10130_INTENTION_TYPES={'Health, safety or worker-welfare claim','Human-rights or labour-rights claim','Human-rights / labour-rights claim',
                          'Supply-chain or supplier-responsibility claim','Diversity, equality and inclusion claim','Broad social-impact claim'}
 
+# v101.32: "... and our suppliers are independently audited" is a fact, whatever intention stands before it
+_V10132_FACT_RE=re.compile(r"^\W*(?:(?:all |al |alle |tous |toutes )?(?:our|onze|ons|nos|notre|les|de)\s+(?:[\w'-]+\s+){1,4}?(?:are|is|have|has|meet|comply|respect|earn|receive|get|hold|zijn|worden|wordt|hebben|heeft|voldoen|respecteren|krijgen|verdienen|sont|est|ont|respectent|re[çc]oivent)\b"
+                          r"|(?:we|wij|nous)\s+(?!(?:are|zijn|sommes|will|want|aim|strive|hope|wish|believe|recogni[sz]e|understand|think|care|know|willen|zullen|streven|zetten|engageren|geloven|erkennen|vinden|weten|begrijpen|voulons|visons|souhaitons|croyons|pensons|savons|nous)\b)\w+)",re.I)
+
 def _v10130_social_intentions(social_fs, to_verify):
     """(social findings that remain, the to_verify block)."""
+    def states_a_fact(text):
+        return any(_V10132_FACT_RE.search(part) and not _V10130_INTENTION_RE.search(part) for _,part in _v10132_clauses(text))
     def intention(f):
         text=_normalize_apostrophes(str(f.get('full_claim_text') or f.get('claim') or ''))
-        return f.get('type') in _V10130_INTENTION_TYPES and _V10130_INTENTION_RE.search(text) and not _V10130_HARD_RE.search(text)
+        return f.get('type') in _V10130_INTENTION_TYPES and _V10130_INTENTION_RE.search(text) and not _V10130_HARD_RE.search(text) and not states_a_fact(text)
     moved=[f for f in social_fs if intention(f)]
     if not moved:
         return social_fs,to_verify
@@ -7706,7 +7783,7 @@ def _v100_assess(claim, dimension, typ, note, customers):
                  else 'Substantiate the social claim with scope, evidence, reporting period, limitations and remediation/traceability where relevant.'),
        'problematic_terms':problematic_terms_for_finding(quote,typ),'found_by':'ai'}
     f=(enrich_green_finding if dimension=='green' else enrich_social_finding)(f,key)
-    if typ=='Generic environmental claim' and not _V100_EXPLICIT_GENERIC_RE.search(_v1015_without_names(_normalize_apostrophes(quote))):
+    if typ=='Generic environmental claim' and not _V100_EXPLICIT_GENERIC_RE.search(_v10132_without_topic_words(_v1015_without_names(_normalize_apostrophes(quote)))):
         # EmpCo recital 9: without an explicit generic term this is not the Annex I practice, only case-by-case
         f.update({'blacklisted_practice_indicator':False,'risk':'Medium','claim_score':min(f['claim_score'],45),
                   'issue':'Broad environmental wording without a clear scope or evidence can mislead (UCPD Articles 6 and 7).',
@@ -7758,6 +7835,147 @@ def _v101_counts(quote, typ, category, uncertain):
         return 'A general intention or policy rather than a stated fact.'
     return 'Check this before you show it to consumers.' if uncertain else ''
 
+# v101.32: many pages list their goals as "Goals / 2026 / text / 2028 / text". The text itself ("Zero days of absence through accidents") then
+# reads as a fact; only the headings above it show that it is a goal, and for which year.
+_V10132_GOALS_HEADING_RE=re.compile(r"\b(?:targets?|goals?|objectives?|ambitions?|commitments?|roadmap|doelstelling(?:en)?|doelen|streefdoelen|ambities?|engagementen|objectifs?|engagements|feuille de route)\b",re.I)
+_V10132_DONE_HEADING_RE=re.compile(r"\b(?:results?|achievements?|achieved|progress|history|highlights|news|realisaties|resultaten|bereikt|behaald|voortgang|geschiedenis|nieuws|r[eé]alisations|r[eé]sultats|atteints?|historique|histoire|actualit[eé]s)\b",re.I)
+# a heading that opens another part of the page: what stands below it is no longer in the list of goals
+_V10132_SECTION_RE=re.compile(r"^\W*(?:about(?: us)?|contact(?: us)?|who we are|what we (?:do|offer|sell)|our (?:company|business|story|brands?|people|team|history|stores|shops)|(?:our )?(?:products?|services?|solutions?|range|assortment)|shop|webshop|stores?|jobs|careers|faq"
+                              r"|newsletter|follow us|quick links|press|media|downloads?|today|over ons|contacteer ons|wie (?:zijn we|we zijn|wij zijn)|wat (?:doen we|we doen|wij doen)|ons (?:bedrijf|verhaal|team|assortiment)|onze (?:producten|diensten|merken|winkels|oplossingen)"
+                              r"|producten|diensten|assortiment|winkels?|vacatures|werken bij.{0,30}|nieuwsbrief|volg ons|pers|vandaag|[àa] propos(?: de nous)?|qui sommes[- ]nous|notre (?:entreprise|histoire|gamme|[ée]quipe)|nos (?:produits|services|marques|magasins|solutions)"
+                              r"|produits|magasins?|emplois?|carri[èe]res?|contactez[- ]nous|suivez[- ]nous|presse|aujourd'hui)\W*$",re.I)
+# a heading that is a target by itself: "By 2030", "Tegen eind 2030", "D'ici 2030", "Targets 2030"
+_V10132_TARGET_LINE_RE=re.compile(r"^\W*(?:by(?: the)?(?: end of)?|tegen(?: het)?(?: einde?(?: van)?)?|d'ici(?: (?:à|[àa] la fin de|fin))?|(?:goals?|targets?)(?: (?:for|by))?|(?:doel(?:en)?|doelstelling(?:en)?)(?: (?:voor|tegen))?|objectifs?(?: pour| d'ici)?)\s+(20[2-9]\d)\W*$",re.I)
+# a sentence about how things are now, and the subject for which that difference decides about a banned practice
+_V10132_NOW_RE=re.compile(r"\b(?:our|onze|ons|nos|notre|this|these|deze|dit|ces?|cette)\s+(?:[\w'-]+\s+){1,4}?(?:are|is|zijn|sont|est)\b|\b(?:we are|wij zijn|we zijn|zijn (?:we|wij)|nous sommes)\b",re.I)
+_V10132_NEUTRAL_RE=re.compile(r"neutra|neutre|net[- ]?zero|offset|compens|carbon credit",re.I)
+_V10132_YEAR_LINE_RE=re.compile(r"^\W*(?:(?:by|tegen|in|voor|d'ici(?: à)?|en|pour|for|goals?|targets?|doel|doelen|objectifs?)\s+)?(20[2-9]\d)\W*$",re.I)
+_V10132_INLINE_YEAR_RE=re.compile(r"^\W*(20[2-9]\d)(?:\s*[:–—-]\s*(?=[^\W\d])|\s*:\s+(?=\d)|\s+[–—-]\s+(?=\d))")
+_V10132_PAST_RE=re.compile(r"\b(?:we hebben|wij hebben|hebben (?:we|wij)|werd(?:en)?|was|waren|behaalden|verminderden|realiseerden|bereikten|reeds|we have|we've|has been|have been|were|(?<!be )reduced|(?<!be )achieved|(?<!be )reali[sz]ed|(?<!be )reached|(?:we|have|has|already) (?:met|hit)|already|haalden"
+                           r"|nous avons|a été|ont été|déjà|sinds|since|depuis)\b",re.I)
+_V10132_GREEN_TO_GOAL={'Specific environmental action or result','Absolute or purity environmental wording','Climate-neutrality or offsetting claim',
+                       'Recycled / recyclable material claim','Comparative environmental claim'}
+_V10132_SOCIAL_TO_GOAL={'Health, safety or worker-welfare claim','Human-rights or labour-rights claim','Human-rights / labour-rights claim','Diversity, equality and inclusion claim',
+                        'Supply-chain or supplier-responsibility claim','Supplier-responsibility / sourcing claim','Broad social-impact claim'}
+_V10132_FUTURE={'green':'Future environmental-performance claim','social':'Aspirational or future social-performance claim'}
+
+def _v10132_goal_type(typ, dimension):
+    """The goal type a claim of this type gets when the page lists it as a goal, or ''."""
+    return _V10132_FUTURE[dimension] if typ in (_V10132_GREEN_TO_GOAL if dimension=='green' else _V10132_SOCIAL_TO_GOAL) else ''
+
+def _v10132_goal_year(page, quote, wrapped=False):
+    """The year of the goal this passage stands under on its page, or 0. A goals heading must stand above a list of years (or name the
+    year itself), or the heading is a target by itself ("By 2030"); the year may not be past. A passage that also stands elsewhere on the
+    page, outside the goals, is no goal. wrapped: the lines of a PDF, where a sentence runs over several lines."""
+    quote=_normalize_apostrophes(str(quote or ''))
+    if _V10132_PAST_RE.search(quote):
+        return 0
+    now=bool(_V10132_NOW_RE.search(quote)) and not _looks_like_future_environmental_claim(quote)
+    if now and _V10132_NEUTRAL_RE.search(quote):
+        return 0                                 # "our products are carbon neutral" is said of today, whatever stands above it
+    text=_normalize_apostrophes(str(page or '')).replace('\r','')
+    first=_v97_locate(text,quote)
+    if first is None:
+        return 0
+    same=re.compile(r'\s+'.join(re.escape(w) for w in first.group(0).split()),re.I)
+    years=[_v10132_year_above(text,m.start(),m.end(),now,wrapped) for _,m in zip(range(8),same.finditer(text))]
+    return years[0] if years and all(years) else 0
+
+def _v10132_year_above(text, start, end, now, wrapped):
+    start=text.rfind('\n',0,start)+1
+    if wrapped:                                  # the text of a PDF has no line breaks, so the quoted passage can begin with the headings above it
+        at=start
+        for line in text[start:end].split('\n')[:-1]:
+            at+=len(line)+1
+            if len(line.split())<=6 and (_V10132_GOALS_HEADING_RE.search(line) or _V10132_YEAR_LINE_RE.match(line.strip()) or _V10132_TARGET_LINE_RE.match(line.strip())):
+                start=at
+    above=[l.strip() for l in text[max(0,start-6000):start].split('\n') if l.strip()]
+    most=6 if wrapped else 12
+    def heading(i):
+        line=above[i]
+        if len(line)>90 or len(line.split())>most or re.search(r"[.!?;,]$",line):
+            return False
+        if not wrapped:
+            return True
+        before=above[i-1] if i else ''           # a line of running text is no heading
+        return not line[:1].islower() and (not before or bool(re.search(r"[.!?:]$",before)) or len(before.split())<=most)
+    this_year=datetime.date.today().year
+    own=_V10132_INLINE_YEAR_RE.match(text[start:end])
+    year=int(own.group(1)) if own else 0
+    gap=0
+    for i in range(len(above)-1,-1,-1):
+        line=above[i]; head=heading(i)
+        target=_V10132_TARGET_LINE_RE.match(line)
+        if target:
+            year=year or int(target.group(1))
+            return year if year>=this_year else 0
+        if head and (_V10132_DONE_HEADING_RE.search(line) or _V10132_SECTION_RE.match(line)):
+            return 0
+        if head and _V10132_GOALS_HEADING_RE.search(line):
+            named=set(re.findall(r"\b20[2-9]\d\b",line))
+            year=year or (int(named.pop()) if len(named)==1 else 0)
+            return year if year>=this_year else 0
+        found=_V10132_YEAR_LINE_RE.match(line) or _V10132_INLINE_YEAR_RE.match(line)
+        if found:
+            year=year or int(found.group(1)); gap=0
+            continue
+        if now and head and len(line.split())<=4 and line[:1].isupper() and not re.search(r"\d",line):
+            return 0                             # a sentence about today below a heading of its own
+        gap+=1
+        if gap>(10 if wrapped else 5):           # the passages between two years are short; a longer stretch is another part of the page
+            return 0
+    return 0
+
+def _v10132_source_goal_year(source, text, quote):
+    """_v10132_goal_year() for a passage of this source. The text of a PDF is one long line; its own lines are kept apart for this."""
+    with _V97_PAGE_INDEX_LOCK:
+        versions=list(_V10132_PAGE_LINES.get(_v97_index_key(source)) or _V10132_PAGE_LINES.get(('',_v97_key(source))) or [])
+    for lines in versions:
+        if _v97_locate(lines,quote) is not None:
+            return _v10132_goal_year(lines,quote,wrapped=True)
+    return _v10132_goal_year(text,quote)
+
+def _v10132_mark_goals(findings, page_segments, dimension):
+    """Findings that stand under a goals heading with a year become goals for that year, with the year in the explanation and the wording."""
+    texts={}
+    for segment in page_segments or []:
+        texts.setdefault(str(segment.get('url') or ''),str(segment.get('text') or ''))
+    for f in findings or []:
+        typ=f.get('type',''); target=_v10132_goal_type(typ,dimension)
+        if f.get('goal_year') or not (target or typ==_V10132_FUTURE[dimension]):
+            continue
+        quote=str(f.get('full_claim_text') or f.get('claim') or '')
+        source=str(f.get('source_url') or '')
+        year=_v10132_source_goal_year(source,texts.get(source,''),quote)
+        if not year:
+            continue
+        if target:
+            risk,issue,rewrite=_v100_rule_entry(target,dimension)
+            f.update({'type':target,'risk':risk,'issue':issue,'why_flagged':issue,'rewrite':rewrite,'claim_score':_v101_claim_score(target,dimension,risk),
+                      'problematic_terms':problematic_terms_for_finding(quote,target)})
+            (enrich_green_finding if dimension=='green' else enrich_social_finding)(f,str(f.get('matched_phrase') or ''))
+            if dimension=='social':
+                _v1013_social_rating(f,quote,target)
+                f['standards']=standards_for_claim(target)
+        f['goal_year']=year
+        if dimension=='social':
+            f['issue']=f['why_flagged']='Without a starting point, a plan and progress figures next to it, readers can take a goal for a result that has already been reached.'
+        if str(year) not in quote:
+            for field in ('issue','why_flagged'):
+                f[field]=f'The page lists this as a goal for {year}. '+str(f.get(field) or '')
+        f['ready_to_use_rewrite']=re.sub(r"(\b(?:by|tegen|d['’]ici)\s+)\[(?:year|jaar|année)\]",lambda m:m.group(1)+str(year),str(f.get('ready_to_use_rewrite') or ''),count=1)
+    kept=[]; goals=set()
+    for f in findings or []:                     # two rules that saw the same sentence now name the same goal: listed once
+        same=(f.get('type'),str(f.get('source_url') or ''),' '.join(str(f.get('full_claim_text') or f.get('claim') or '').lower().split()))
+        if f.get('goal_year'):
+            if same in goals:
+                continue
+            goals.add(same)
+        kept.append(f)
+    if findings:
+        findings[:]=kept
+    return findings
+
 def _v100_validate(claims, pages, rule_findings, customers=''):
     """Returns (items to show, {reason: number left out})."""
     reported=[(str(f.get('full_claim_text') or f.get('claim') or ''),str(f.get('source_url') or '')) for f in rule_findings or [] if not is_placeholder_finding(f.get('type',''))]
@@ -7773,6 +7991,8 @@ def _v100_validate(claims, pages, rule_findings, customers=''):
             leave(_V100_REPEAT); continue
         seen.append((quote,page_url))
         dimension,typ=_v100_type(claim)
+        if _v10132_goal_type(typ,dimension) and _v10132_source_goal_year(page_url,pages[claim['page_index']]['text'],quote):
+            typ=_v10132_goal_type(typ,dimension)                      # v101.32: judged as a goal, so a result elsewhere on the page is no proof
         key=claim.get('key_words','')
         if (_V100_NOT_PERFORMANCE_RE.search(_normalize_apostrophes(quote.strip())) or _V10129_TEASER_RE.search(_normalize_apostrophes(quote))
                 or not _v100_is_claim_sentence(quote,key,dimension,typ)):
@@ -7882,12 +8102,13 @@ def _v1013_tidy(green_fs, social_fs, to_verify):
             item['type']=new
     words=lambda x:set(re.findall(r"\w+",str(x or '').lower()))
     figures=lambda w:{x for x in w if any(c.isdigit() for c in x)}
-    counted=[(f.get('type'),words(f.get('full_claim_text') or f.get('claim')),str(f.get('source_url') or f.get('url') or ''))
-             for f in list(green_fs)+list(social_fs) if not is_placeholder_finding(f.get('type',''))]
+    signs=lambda x:sorted(re.sub(r"[−–]",'-',g) for g in re.findall(r"(?<!\S)[+\-−–]\s?\d[\d.,]*",str(x or '')))      # v101.32
+    counted=[(f.get('type'),words(f.get('full_claim_text') or f.get('claim')),str(f.get('source_url') or f.get('url') or ''),
+              signs(f.get('full_claim_text') or f.get('claim'))) for f in list(green_fs)+list(social_fs) if not is_placeholder_finding(f.get('type',''))]
     def repeats(item):
         mine=words(item.get('claim')); here=str(item.get('source_url') or '')
-        for typ,other,there in counted:
-            if typ!=item.get('type') or not mine or figures(mine)!=figures(other):
+        for typ,other,there,signed in counted:
+            if typ!=item.get('type') or not mine or figures(mine)!=figures(other) or signs(item.get('claim'))!=signed:
                 continue                         # another year or percentage is another claim
             overlap=len(mine&other)/len(mine|other)
             if overlap>=0.6 and (not here or not there or here==there):          # v101.6: the same sentence on another page is another place
@@ -7897,7 +8118,7 @@ def _v1013_tidy(green_fs, social_fs, to_verify):
     for item in to_verify.get('findings') or []:
         if repeats(item):
             continue
-        same=(item.get('type'),re.sub(r'\W+',' ',str(item.get('claim') or '').lower()).strip())
+        same=(item.get('type'),re.sub(r'\W+',' ',str(item.get('claim') or '').lower()).strip(),tuple(signs(item.get('claim'))))
         if same[1] and same in first:                       # v101.29: one entry per wording, with the number of other pages
             if str(item.get('source_url') or '')!=str(first[same].get('source_url') or ''):
                 also.setdefault(same,set()).add(str(item.get('source_url') or ''))
@@ -8474,7 +8695,10 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     comp['company']=confirmed_name or _v99_display_name(comp.get('company',''),txt)
     pref=_v99_pref()
     if pref.get('confirmed_sector'):                                          # v101.3: confirmed by the user, so not "(inferred)"
-        comp.update(sector=pref['confirmed_sector'],sector_risk=_v1013_sector_levels()[pref['confirmed_sector']],sector_confirmed=True)
+        if comp.get('sector')==pref['confirmed_sector'] and comp.get('sector_risk'):       # v101.32: only confirmed, so nothing about it changes
+            comp.update(sector_confirmed=True,sector_of_profile=not comp.get('checked_list'))
+        else:
+            comp.update(sector=pref['confirmed_sector'],sector_risk=_v1013_sector_levels()[pref['confirmed_sector']],sector_confirmed=True)
     company_identity_check=None
     if kbo_info:
         company_identity_check=_v93_company_number_identity_check(kbo_info, txt)
@@ -8535,6 +8759,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
         doubtful+=ai_doubtful
         _v1024_tag_report_findings(green_fs,social_fs,documents_checked,page_segments)      # v101.25: a twin can stand in the other list
     _progress_step('score')
+    _v10132_mark_goals(green_fs,page_segments,'green'); _v10132_mark_goals(social_fs,page_segments,'social')      # v101.32
     green_fs,to_verify=_v101_set_aside(green_fs,ai_review,_V1016_FILTER_CAP)
     social_fs,to_verify=_v10130_social_intentions(social_fs,to_verify)
     to_verify=_v1013_tidy(green_fs,social_fs,to_verify)
@@ -10032,7 +10257,7 @@ def _v92_ensure_table(conn):
             except Exception: pass
             return False
 
-costs.configure(_v92_db_connect)
+costs.configure(_v92_db_connect,_v92_redact_error)
 
 def _v93_record_site_visit(client_ip):
     """Best-effort log of one homepage load, for the unique-visitors-per-day counter shown on
@@ -11206,7 +11431,7 @@ def _v93_csv_safe_cell(value):
     with a single quote, the standard mitigation every major spreadsheet application treats as
     "force text" and strips from the displayed value."""
     s=value if isinstance(value,str) else str(value)
-    if s and s[0] in _V93_CSV_FORMULA_TRIGGER_CHARS:
+    if s and (s[0] in _V93_CSV_FORMULA_TRIGGER_CHARS or s.lstrip()[:1] in ('=','+','-','@')):
         return "'"+s
     return s
 
@@ -12171,7 +12396,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not _rate_limit_allowed(client,'resolve',RATE_LIMIT_SCANS*4): return self._json({'error':'Too many look-ups. Try again later.'},429)
                 _name=str(data.get('name','') or '')[:200]
                 with costs.meter('lookup',client,_cost_code(data)) as _meter:
-                    _meter.company=_name
+                    _meter.company=_v98_usage_target(_name)
                     _found=resolve_company_candidates(_name)
                 return self._json(_found)
             if self.path=='/api/identify/company':
@@ -12187,9 +12412,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({'error':'Many companies are being checked at this moment. Try again in a few seconds.'},429)
                 try:
                     with costs.meter('lookup',client,_cost_code(data)) as _meter:
-                        _meter.company=typed[:200]
+                        _meter.company=_v98_usage_target(typed)
                         _found=identify_company(typed,number,str(data.get('name','') or '')[:200])
-                        _meter.company,_meter.host=str(_found.get('name') or typed)[:200],str(_found.get('host') or '')
+                        _meter.company,_meter.host=str(_found.get('name') or _meter.company)[:200],str(_found.get('host') or '')
                     return self._json(_found)
                 except ValueError as error:
                     return self._json({'error':str(error)},400)
@@ -12225,7 +12450,7 @@ class Handler(BaseHTTPRequestHandler):
                                                     'confirmed_name':data.get('confirmed_name'),'confirmed_sector':data.get('confirmed_sector')})
                         extra={'scan_options':options} if options else {}
                         with costs.meter('scan',client,_cost_code(data)) as _meter:
-                            _meter.scan_type,_meter.company='url',str(u or company_number)[:200]
+                            _meter.scan_type,_meter.company='url',_v98_usage_target(u or company_number)
                             result=analyse_url(u,company_number,chosen_url,**extra) if chosen_url else analyse_url(u,company_number,**extra)
                             _meter.company=str((result.get('company') or {}).get('company') or _meter.company)
                             _meter.host=(urlparse(str(result.get('original_url') or '')).hostname or '').lower().removeprefix('www.')
@@ -13217,7 +13442,7 @@ DOC_TITLE_ENDINGS = ['code of conduct','code of ethics','policy','statement','ch
 ASSERTION_SIGNALS = ['compl','ensure','guarantee','audit','requir','monitor','verify','enforce',
                      'implement','adopt','commit','all suppliers','our suppliers are','we ensure',
                      'is designed to','are required','must ','has been','have been','in place to',
-                     'demonstrat','proves','proven']
+                     'demonstrat','proves','proven',' meet ',' meets ']
 
 def _strip_title_decoration(s):
     """Strip trailing (PDF, 2MB)-style annotations, trailing years, and trailing dashes/colons/bullets
@@ -13380,6 +13605,76 @@ def _v1013_only_impact_wording(sentence, trigger):
     words=len(re.findall(r"\b(?:ecological|ecologische?|[e\u00e9]cologiques?)\b",s,re.I))
     return bool(hits) and words==len(hits) and bool(_V1013_REDUCE_RE.search(s)) and not any(_V1013_SMALL_RE.search(s[max(0,m.start()-25):m.start()]) for m in hits)
 
+# v101.32: "ethical, ecological and social practices of our suppliers", "ecological criteria" or the heading "Ecological footprint" name a
+# subject; they do not call anything environmentally friendly, so they are no generic claim. "Ecological products" or "an ecological
+# approach" still is, and so is praise ("the highest ecological standards") and a product that "meets ecological standards".
+_V10132_ECO_RE=re.compile(r"\b(?:ecological|ecologische?|[eé]cologiques?)\b",re.I)
+_V10132_TOPIC=(r"(?:social(?:e|es)?|sociaux|ethical|ethische?|[eé]thiques?|economic|economische?|[eé]conomiques?|societal|maatschappelijke?|soci[eé]ta(?:l|le|les|ux)"
+               r"|environmental|governance|bestuurlijke|financial|financiële|financi(?:er|ère)s?|human|menselijke|humaine?s?|legal|juridische|technical|technische|techniques?)")
+_V10132_JOIN=r"(?:\s*(?:,|/|&)\s*(?:(?:en|and|et|or|of|ou)\s+)?|\s+(?:en|and|et|or|of|ou)\s+)"
+# always a subject
+_V10132_NOUN_A=(r"(?:risico'?s?|risks?|risques?|aspect(?:en|s)?|kwesties?|issues?|questions?|enjeux?|thema'?s?|themes?|topics?|th[eè]mes?|factor(?:en|s)?|facteurs?|conditions?|omstandigheden"
+                r"|considerations?|overwegingen|consid[eé]rations?|uitdagingen|uitdaging|challenges?|d[eé]fis?|dimensions?|dimensie|vraagstukken|problemen|probl[eè]mes?|problems?|crisis|crises"
+                r"|impact(?:en|s)?|effects?|effecten|effets?|gevolgen|cons[eé]quences?|voetafdruk(?:ken)?|footprints?|empreintes?|schade|damage|dommages?|druk|pressures?|pressions?)")
+# a subject next to other subjects ("ecological and social practices") or in a check or requirement; alone it can praise
+_V10132_NOUN_B=(r"(?:praktijk(?:en)?|practices?|pratiques?|norm(?:en|s|es)?|standards?|standaarden|criteria|criterium|criterion|crit[eè]res?|eisen|vereisten|requirements?|exigences?|prestaties?|performances?"
+                r"|waarden|values?|valeurs?|principles?|principes?|doelstellingen|objectives?|objectifs?|goals?|doelen|verantwoordelijkhe(?:id|den)|responsibilit(?:y|ies)|responsabilit[eé]s?|gegevens|data|donn[eé]es|indicator(?:en|s)|indicateurs?)")
+_V10132_SMALL_RE=re.compile(r"\b(?:lage?|lagere?|kleine?|kleinere?|kleinste|laagste|minimale?|geringe?|low|lower|lowest|small|smaller|smallest|minimal|faibles?|petite?s?|r[eé]duite?s?|minder|less|fewer|moins|geen|zonder|no|zero|without|sans|aucune?|nul|nulle|nihil|neutra(?:al|le)|neutral|neutre|positie(?:f|ve)|positive|positif|gunstige?"
+                              r"|verwaarloosba(?:ar|re)|negligible|n[eé]gligeables?|insignifiante?s?|insignificant|minimes?|minieme?|weinig|little|peu|nauwelijks|beperkte?|limited|limit[eé]e?s?)\b",re.I)
+# the same said after the noun: "our ecological footprint is zero"
+_V10132_SMALL_AFTER_RE=re.compile(r"^[^,;.!?]{0,60}?(?:\b(?:is|are|zijn|est|sont|blijft|blijven|remains?|reste(?:nt)?)\b|[:–—])[^,;.!?]{0,25}?\b(?:nul(?:le)?|zero|z[eé]ro|nihil|onbestaande|non-existent|inexistante?|minima(?:al|l|le)|minimes?|miniem|verwaarloosbaar|negligible|n[eé]gligeables?"
+                                  r"|insignifiante?s?|insignificant|klein(?:er)?|small(?:er)?|laag|lager|low(?:er)?|faibles?|petite?s?|r[eé]duite?s?|beperkt|limited|limit[eé]e?s?|neutra(?:al|l)|neutre|positie(?:f|ve)|positive|positif)\b",re.I)
+# who publishes its criteria does not yet say that it meets them
+_V10132_PUBLISH_RE=re.compile(r"\b(?:publish\w*|publice(?:ren|ert)|gepubliceerd|publi(?:ons|ent|e|[ée]e?s?)|inform\w*|rapporte(?:ren|ert)|reports? on|lijst|list of|liste de)\b",re.I)
+_V10132_CLAUSE_RE=re.compile(r"(?:[,;:.!?]\s*(?:(?:and|en|et|but|maar|mais)\s+)?|\s+(?:and|en|et|but|maar|mais|while|terwijl|tandis que)\s+)(?=(?:we|wij|our|onze|ons|nous|nos|notre|all|alle|tous|toutes)\b)",re.I)
+_V10132_PRAISE_RE=re.compile(r"\b(?:hoge?|hoogste|hogere?|strenge?|strengere|strengste|strikte?|beste?|uitstekende?|high|higher|highest|strict|stricter|strictest|stringent|best|excellent|top|leading|[eé]lev[eé]e?s?|haute?s?|stricte?s?|meilleure?s?|excellente?s?)\b",re.I)
+_V10132_PRODUCT_MEETS_RE=re.compile(r"\b(?:products?|producten|produits?|collecti\w+|range|assortiment|gamme|packaging|verpakking\w*|emballages?|materials?|materialen|mat[eé]riaux)\b[^.!?]{0,60}\b(?:meets?|compl(?:y|ies)|fulfil\w*|voldoe(?:n|t)|beantwoord\w*|respectent|respecte|r[eé]pond\w*|made|gemaakt|vervaardigd|geproduceerd|produced|fabriqu\w+)\b",re.I)
+_V10132_CHECK_RE=re.compile(r"\b(?:assess\w*|evaluat\w*|check\w*|audit\w*|screen\w*|beoordel\w*|evalue\w*|toets\w*|controle\w*|[eé]valu\w*|v[eé]rifi\w*|contr[oô]l\w*|leveranciers?|suppliers?|fournisseurs?|must|moeten|doivent)\b",re.I)
+# "our shops work to ecological standards": the company says that it complies
+_V10132_COMPLY_RE=re.compile(r"\b(?:voldoe(?:n|t) aan|werk(?:en|t) volgens|volgens|hanteren|hanteert|naleven|leven [^.!?]{0,40}\bna|meets?|compl(?:y|ies) with|according to|follow(?:s|ing)?|adher\w*|respect(?:ons|ent|e)|conforme?s?|selon)\b",re.I)
+_V10132_AFTER_RE=re.compile(r"^(?P<also>(?:"+_V10132_JOIN+_V10132_TOPIC+r")*)\s+(?:(?P<a>"+_V10132_NOUN_A+r")|(?P<b>"+_V10132_NOUN_B+r"))(?![\w-])",re.I)
+_V10132_BEFORE_RE=re.compile(r"(?<![\w-])(?:(?P<a>"+_V10132_NOUN_A+r")|(?P<b>"+_V10132_NOUN_B+r"))(?P<also>(?:\s+"+_V10132_TOPIC+r"(?:"+_V10132_JOIN+_V10132_TOPIC+r")*(?="+_V10132_JOIN+r"$))?)(?:"+_V10132_JOIN+r"|\s+)$",re.I)
+_V10132_LISTED_BEFORE_RE=re.compile(r"\b"+_V10132_TOPIC+_V10132_JOIN+r"$",re.I)
+_V10132_LISTED_AFTER_RE=re.compile(r"^"+_V10132_JOIN+_V10132_TOPIC+r"\b",re.I)
+
+def _v10132_clauses(s):
+    """(start, text) of the parts of a sentence that have a subject of their own ("... and our shops ...")."""
+    cuts=[0]+[c.end() for c in _V10132_CLAUSE_RE.finditer(s)]+[len(s)]
+    return [(a,s[a:b]) for a,b in zip(cuts,cuts[1:]) if b>a]
+
+def _v10132_names_a_topic(s, m):
+    """This occurrence of "ecological" only says what a risk, standard, practice ... is about."""
+    before,after=s[:m.start()][-200:],s[m.end():]
+    french=m.group(0).lower().rstrip('s').endswith('que')
+    found=_V10132_BEFORE_RE.search(before) if french else _V10132_AFTER_RE.match(after)
+    if not found:
+        return False
+    near=(before[:found.start()][-25:]+' '+after[:18]) if french else before[-25:]
+    if found.group('a'):
+        return not _V10132_SMALL_RE.search(near) and not _V10132_SMALL_AFTER_RE.match(after if french else after[found.end():])
+    part=next(text for start,text in reversed(_v10132_clauses(s)) if start<=m.start())
+    if _V10132_COMPLY_RE.search(part) or _V10132_PRODUCT_MEETS_RE.search(part):
+        s=part                                   # "we check ecological criteria and our shops meet ecological standards": judged on its own
+    if _V10132_PRAISE_RE.search(near) or _V10132_PRODUCT_MEETS_RE.search(s):
+        return False
+    listed=bool(found.group('also') or _V10132_LISTED_BEFORE_RE.search(before) or _V10132_LISTED_AFTER_RE.match(after))
+    return bool(_V10132_CHECK_RE.search(s)) or ((listed or bool(_V10132_PUBLISH_RE.search(s))) and not _V10132_COMPLY_RE.search(s))
+
+def _v10132_only_names_a_topic(sentence, trigger):
+    if str(trigger or '').lower() not in _V1013_ECO_WORDS:
+        return False
+    s=' '.join(_normalize_apostrophes(str(sentence or '')).split())
+    hits=list(_V10132_ECO_RE.finditer(s))
+    return bool(hits) and all(_v10132_names_a_topic(s,m) for m in hits)
+
+def _v10132_without_topic_words(text):
+    """The text without the "ecological" words that only name a subject: what is left shows whether something is called green."""
+    s=' '.join(_normalize_apostrophes(str(text or '')).split())
+    for m in reversed(list(_V10132_ECO_RE.finditer(s))):
+        if _v10132_names_a_topic(s,m):
+            s=s[:m.start()]+' '+s[m.end():]
+    return s
+
 def _v1013_impact_findings(text, fs, seen):
     """The sentences about lowering an ecological impact, as what they are: an environmental result or comparison. A mere aim is only
     listed to verify."""
@@ -13415,6 +13710,8 @@ def _v55_claim_context_ok(excerpt, trigger, dimension):
     if _looks_like_toc_or_index(excerpt) or _v1013_is_menu_or_title(excerpt):
         return False
     if dimension=='green' and _v1013_only_impact_wording(excerpt,trigger):     # v101.3: judged by _v1013_impact_findings()
+        return False
+    if dimension=='green' and _v10132_only_names_a_topic(excerpt,trigger):     # v101.32: "ecological criteria" names a subject
         return False
     if _looks_like_impersonal_non_claim(excerpt):
         return False
@@ -14127,8 +14424,29 @@ def _v1022_without_recyclability(example):
 _V1022_RECYCLED_NOTE=("A recycled-content claim must say how much, of what, and checked against which standard (EmpCo Annex I points 4a and 4b; UCPD Article 6). "
                       "Say nothing about recyclability unless you also claim it and hold the proof for that. Use it only if you hold the supplier's proof of recycled content.")
 
+# v101.32: the explanation about wages, trade unions and training is only shown with a passage about one of those
+_V10132_WAGE_ISSUE='Statements about wages, trade-union freedom or training and development are assurances about working conditions.'
+_V10132_WAGE_RE=re.compile(r"\blo(?:on|nen)\b|\bwages?\b|\bpay\b|\bpaid\b|salar|salaire|r[eé]mun|verloning|beloning|vakbond|\bunions?\b|syndica|vereniging|association|opleid|training|formation|ontwikkel|develop|d[eé]velopp"
+                           r"|vaardighe|\bskills?\b|comp[eé]tence|\bleren\b|learn|apprenti|\binvest(?!ig)",re.I)
+_V10132_RIGHTS_RE=re.compile(r"human rights?|labou?r rights?|mensenrecht|arbeidsrecht|rechten van de mens|droits (?:humains|de l'homme|fondamentaux|du travail)|fundamental rights|grondrechten",re.I)
+_V10132_DIGNITY_ISSUE=('Statements about treating people with dignity, respect or fairness are assurances about how the company behaves. No policy, complaints channel, '
+                       'survey or result was found next to them.')
+_V10132_DIGNITY_ADVICE='Say who is covered and how it is checked (code of conduct, complaints channel, staff survey with year and result), and link to the evidence.'
+_V10132_RIGHTS_ADVICE='Say whose rights and which activities are covered, how risks are checked, how people can raise a concern and what was done about it, and link to the evidence.'
+
+def _v10132_fit_rights_explanation(f):
+    text=_normalize_apostrophes(str(f.get('full_claim_text') or f.get('claim') or ''))
+    if _V10132_WAGE_ISSUE not in str(f.get('issue') or '')+str(f.get('why_flagged') or '') or _V10132_WAGE_RE.search(text):
+        return
+    rights=bool(_V10132_RIGHTS_RE.search(text))
+    for field in ('issue','why_flagged'):
+        if _V10132_WAGE_ISSUE in str(f.get(field) or ''):
+            f[field]=_v1013_rights_explanation(text) if rights else _V10132_DIGNITY_ISSUE
+    f['rewrite']=_V10132_RIGHTS_ADVICE if rights else _V10132_DIGNITY_ADVICE
+
 def enrich_social_finding(f, trigger=''):
     analysis_text=_v93_analysis_text(f)
+    _v10132_fit_rights_explanation(f)
     f['regulatory_signal']=social_blacklisted_indicator(f.get('type',''), trigger, analysis_text)
     for field in ('issue','why_flagged'):
         if str(f.get(field) or '').endswith(_V1013_RIGHTS_GENERIC):

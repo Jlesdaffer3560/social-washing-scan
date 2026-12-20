@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_31_company_costs'
+    assert app.APP_VERSION == 'hostable_v101_32_topics_goals_energy'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -7506,6 +7506,8 @@ def _template_keys():
         keys[_fkey] = _ft
     keys[app._GREEN_REWRITE_DEFAULT[1]] = app._GREEN_REWRITE_DEFAULT[0]
     keys['superlative'] = app.rewrite_topics.TEMPLATES['en']['superlative']      # v101.8: chosen by wording, not by a table row
+    for _new in ('energysupply', 'avoided', 'recyclable', 'future_energysupply', 'future_avoided'):      # v101.32: likewise
+        keys[_new] = app.rewrite_topics.TEMPLATES['en'][_new]
     keys[app._SOCIAL_REWRITE_DEFAULT[1]] = app._SOCIAL_REWRITE_DEFAULT[0]
     return keys
 
@@ -12229,14 +12231,14 @@ def test_v10117_the_full_report_ends_with_the_sources_reviewed():
     import io, pypdf
     import report_pdf as rp
     data = _pdf_test_data([_pdf_finding(1, 'Generic environmental claim', 'High', 'Our products are good for the planet and the climate.', 70, source='page1')])
-    data['version'] = 'hostable_v101_31_company_costs'
+    data['version'] = 'hostable_v101_32_topics_goals_energy'
     data['ai_used'] = False
     data['scan_inventory'] = {'website_pages': [{'url': f'https://www.acme.example/page{i}', 'source_type': 'Website page', 'analysis_status': 'Retrieved and analysed'} for i in range(12)],
                               'documents': [], 'failed_fetches': [{'url': 'https://www.acme.example/missing', 'http_status': 404}],
                               'skipped_duplicate': [{'url': 'https://www.acme.example/copy', 'reason': 'same page'}], 'domains': ['acme.example'],
                               'summary': {'website_pages_reviewed': 12, 'domains_reviewed': 1}}
     text = ' '.join(' '.join(pg.extract_text().split()) for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data))).pages)
-    assert 'Sources reviewed' in text and 'Scan version v101.31' in text and 'AI reader not used' in text
+    assert 'Sources reviewed' in text and 'Scan version v101.32' in text and 'AI reader not used' in text
     assert 'Could not be retrieved (HTTP 404)' in text and 'Left out: the same page was already read' in text
     assert 'listed in the appendix at the end of this report' in text
     assert 'Sources reviewed' not in ' '.join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data, 'summary'))).pages)
@@ -13273,16 +13275,12 @@ def test_v10128_known_name_on_the_address_of_something_else_is_not_guessed():
     assert app._v10126_known_company('Van Hool', '')
 
 
-def test_v10128_status_that_is_not_a_number_does_not_stop_the_rescue():
+def test_v10128_status_that_is_not_a_number_does_not_stop_the_rescue(monkeypatch):
     pdf = 'https://a.be/files/Acme-Sustainability-report-2025.pdf'
-    log = [{'url': pdf, 'ok': False, 'http_status': 'timeout', 'error': 'x'}]
-    app._v10126_rescue_reports('PAGE: https://a.be\nWelkom', ['https://a.be'], 'Acme', 'https://a.be', log) if False else None
-    try:
-        app._v10126_rescue_reports('PAGE: https://a.be\nWelkom', ['https://a.be'], 'Acme', 'https://a.be', log)
-    except ValueError:
-        raise AssertionError('a status that is not a number stopped the rescue')
-    except Exception:
-        pass
+    tried = []
+    monkeypatch.setattr(app, '_v10126_read_sources', lambda text, pages, name, url, log, urls, deadline, room: tried.extend(urls) or (text, pages, 0))
+    app._v10126_rescue_reports('PAGE: https://a.be\nWelkom', ['https://a.be'], 'Acme', 'https://a.be', [{'url': pdf, 'ok': False, 'http_status': 'timeout', 'error': 'x'}])
+    assert tried == [pdf]
 
 
 def test_v10128_an_old_report_does_not_count_as_a_current_one():
@@ -13306,10 +13304,10 @@ def test_v10128_one_report_is_counted_once_on_screen_and_in_the_pdf_list():
 
 def test_v10128_pdf_sources_limit_counts_sources_not_headings():
     import report_pdf
-    data = {'scan_inventory': {'website_pages': [{'url': 'https://a.be/', 'source_type': 'Website page'}],
+    data = {'scan_inventory': {'website_pages': [{'url': f'https://a.be/p{i}', 'source_type': 'Website page'} for i in range(2)],
                                'documents': [{'url': 'https://a.be/files/Annual-report-2025.pdf', 'report_document': True}]}}
-    html = report_pdf.coverage_sources_methodology(data, limit=1)
-    assert html is not None
+    shown = lambda n: ' '.join(str(getattr(c, 'text', '')) for t in report_pdf._sources_appendix_flow(data, max_rows=n) if hasattr(t, '_cellvalues') for row in t._cellvalues for c in row)
+    assert 'a.be/p1' in shown(2) and 'Annual-report-2025' not in shown(2) and 'Annual-report-2025' in shown(3)
 
 
 # ---- v101.29: "to verify" holds only what is really unclear ----
@@ -13385,3 +13383,340 @@ def test_costs_export_never_holds_a_spreadsheet_formula(monkeypatch):
     monkeypatch.setattr(costs,'overview',lambda:([row],[]))
     assert "'=1+1" in costs.export_csv()
     assert 'US$ 0.00' in costs.section_html()
+
+
+# ---- v101.32: second check of the Aspiravi report of 20 December ----
+_GOALS_PAGE = ('Our approach\nWe build wind farms.\nDoelstellingen — meetbare mijlpalen\n2097\n2,4 miljoen ton CO₂-equivalente emissies vermijden via hernieuwbare opwekking. '
+               '100% van de medewerkers ondertekent de Gedragscode.\n2098\nNul dagen afwezigheid door ongevallen voor eigen medewerkers.\n2099\nAlle leveranciers voldoen aan ISO 14001.\n')
+
+
+def _green_types(text):
+    return [f['type'] for f in app.detect_green_claims(text) if not app.is_placeholder_finding(f['type'])]
+
+
+@pytest.mark.parametrize('text', [
+    'We beoordelen of de ethische, ecologische en sociale praktijken van onze leveranciers overeenkomen met de onze.',
+    'We assess whether the ethical, ecological and social practices of our suppliers match ours.',
+    'Nous évaluons si les pratiques éthiques, écologiques et sociales de nos fournisseurs correspondent aux nôtres.',
+    'Nos fournisseurs doivent respecter nos critères écologiques.', 'Onze leveranciers moeten voldoen aan onze ecologische criteria.',
+    "We houden rekening met ecologische risico's in onze projecten.", 'We consider ecological risks in all our projects.',
+    'Nous tenons compte des risques sociaux et écologiques dans nos projets.',
+    'Ecologische voetafdruk. Aangezien onze kernactiviteiten gebaseerd zijn op wind, hebben we geen formeel transitieplan.'])
+def test_v10132_ecological_as_a_subject_is_no_generic_claim(text):
+    assert 'Generic environmental claim' not in _green_types(text), text
+
+
+@pytest.mark.parametrize('text', [
+    'Onze ecologische producten zijn beter voor iedereen.', 'Our ecological products are better for everyone.', 'Nos produits écologiques sont meilleurs pour tous.',
+    'Wij kiezen voor een ecologische aanpak in al onze projecten.', 'Onze producten voldoen aan de strengste ecologische normen.', 'Nos produits respectent les normes écologiques les plus strictes.',
+    'Onze winkels werken volgens ecologische en sociale normen.', 'We follow ecological principles in all our projects.',
+    'Onze producten hebben een lage ecologische voetafdruk.', 'Nos produits ont une faible empreinte écologique.',
+    'We beoordelen ecologische risico\'s en verkopen ecologische producten.'])
+def test_v10132_ecological_as_praise_stays_a_claim(text):
+    assert 'Generic environmental claim' in _green_types(text), text
+
+
+def test_v10132_goal_year_comes_from_the_headings():
+    year = app._v10132_goal_year
+    assert year(_GOALS_PAGE, 'Nul dagen afwezigheid door ongevallen voor eigen medewerkers.') == 2098
+    assert year(_GOALS_PAGE, '100% van de medewerkers ondertekent de Gedragscode.') == 2097
+    assert year(_GOALS_PAGE, 'We build wind farms.') == 0
+    for page, quote, want in [
+            ('Our targets for 2095\nZero accidents on all our sites.', 'Zero accidents on all our sites.', 2095),
+            ('Nos objectifs\nD’ici 2096\nAucun accident sur nos sites.', 'Aucun accident sur nos sites.', 2096),
+            ('Our goals\n2099: Zero accidents on all our sites.', 'Zero accidents on all our sites.', 2099),
+            ('Our goals\n2021\nZero accidents on all our sites.', 'Zero accidents on all our sites.', 0),                    # a year that is past
+            ('Our goals\n2099\nWe have had zero accidents since 2019.', 'We have had zero accidents since 2019.', 0),          # a result
+            ('Results and goals\n2099\nZero accidents on all our sites.', 'Zero accidents on all our sites.', 0),
+            ('Our goals\nA\nResults\n2099\nZero accidents on all our sites.', 'Zero accidents on all our sites.', 0),
+            ('News\n2099\nZero accidents on all our sites.', 'Zero accidents on all our sites.', 0),
+            ('Our goals\n' + 'A long text about something else.\n' * 9 + '2099\nZero accidents on all our sites.', 'Zero accidents on all our sites.', 0)]:
+        assert year(page, quote) == want, page
+
+
+def test_v10132_rule_findings_become_goals_with_their_year():
+    quote = 'Nul dagen afwezigheid door ongevallen voor eigen medewerkers.'
+    f = {'dimension': 'social', 'type': 'Health, safety or worker-welfare claim', 'risk': 'High', 'claim': quote, 'full_claim_text': quote, 'issue': 'x',
+         'why_flagged': 'x', 'claim_score': 62, 'matched_phrase': '', 'source_url': 'https://a.example/'}
+    app._v10132_mark_goals([f], [{'url': 'https://a.example/', 'text': _GOALS_PAGE}], 'social')
+    assert f['type'] == 'Aspirational or future social-performance claim' and f['goal_year'] == 2098
+    assert f['issue'].startswith('The page lists this as a goal for 2098.') and 'tegen 2098' in f['ready_to_use_rewrite']
+    assert 'take a goal for a result' in f['issue'] and 'working towards' not in f['issue']
+    green = dict(f, dimension='green', type='Specific environmental action or result', goal_year=None, claim='2,4 miljoen ton CO₂-equivalente emissies vermijden via hernieuwbare opwekking.')
+    green['full_claim_text'] = green['claim']
+    app._v10132_mark_goals([green], [{'url': 'https://a.example/', 'text': _GOALS_PAGE}], 'green')
+    assert green['type'] == 'Future environmental-performance claim' and green['rewrite_key'] == 'future_avoided' and 'tegen 2099' not in green['ready_to_use_rewrite']
+    # a broad "eco-friendly" under a goals heading stays what it is: the goal does not specify it
+    generic = dict(green, type='Generic environmental claim', goal_year=None)
+    app._v10132_mark_goals([generic], [{'url': 'https://a.example/', 'text': _GOALS_PAGE}], 'green')
+    assert generic['type'] == 'Generic environmental claim' and not generic['goal_year']
+
+
+@pytest.mark.parametrize('text,trigger,key', [
+    ('Wij leveren 100% hernieuwbare energie aan bedrijven.', '100% hernieuwbare', 'energysupply'),
+    ('We supply 100% renewable electricity to our customers.', '100% renewable', 'energysupply'),
+    ('Nous fournissons une électricité 100% renouvelable à nos clients.', '100% renouvelable', 'energysupply'),
+    ('Aspiravi, jouw lokale partner in 100% hernieuwbare energie.', '100% hernieuwbare', 'energysupply'),
+    ('We gebruiken 100% hernieuwbare energie in onze winkels.', '100% hernieuwbare', 'energy'),
+    ('We generate 100% renewable electricity on the roofs of our stores.', '100% renewable', 'energy'),
+    ('Nos magasins utilisent une électricité 100% renouvelable.', '100% renouvelable', 'energy'),
+    ('Our suppliers sell us 100% renewable electricity.', '100% renewable', 'energy'),
+    ('We vermeden in 2025 2,4 miljoen ton CO₂ dankzij onze windturbines.', '', 'avoided'),
+    ('In 2025 we avoided 2.4 million tonnes of CO2 thanks to our turbines.', '', 'avoided'),
+    ('En 2025, nous avons évité 2,4 millions de tonnes de CO2 grâce à nos éoliennes.', '', 'avoided'),
+    ('We reduced our emissions by 20% with wind energy.', '', None),
+    ('Ongeveer 90% van de onderdelen van een windturbine is volledig recyclebaar.', 'volledig recyclebaar', 'recyclable'),
+    ('About 90% of the parts of a wind turbine are fully recyclable.', 'fully recyclable', 'recyclable'),
+    ('Environ 90% des pièces d’une éolienne sont entièrement recyclables.', 'entièrement recyclables', 'recyclable')])
+def test_v10132_rewrite_follows_what_is_claimed(text, trigger, key):
+    got = app.green_rewrite_key('Absolute or purity environmental wording', text, trigger)
+    if key == 'recyclable':
+        assert got in ('recyclable', 'absolute')        # both say how much of what can be recycled, and where
+        return
+    assert got == key if key else got not in ('avoided', 'energysupply', 'recyclable')
+
+
+def test_v10132_new_wordings_exist_in_all_three_languages():
+    for key in ('energysupply', 'avoided', 'recyclable', 'future_energysupply', 'future_avoided'):
+        for lang in ('en', 'nl', 'fr'):
+            assert _rx.template(key, lang).startswith('"') or lang == 'en', (key, lang)
+            assert _rx.note(key, lang) and _rx.example(key, '', lang=lang), (key, lang)
+
+
+def test_v10132_human_rights_and_dignity_have_their_own_explanation():
+    wage = app._V10132_WAGE_ISSUE
+    def issue(text):
+        f = {'dimension': 'social', 'type': 'Human-rights or labour-rights claim', 'claim': text, 'full_claim_text': text, 'issue': wage + ' x', 'why_flagged': wage + ' x', 'risk': 'Medium'}
+        return app.enrich_social_finding(f)['issue']
+    for text in ('Respect voor mensenrechten is voor ons een fundamenteel aspect.', 'Respect for human rights is fundamental to us.', 'Le respect des droits humains est fondamental.'):
+        assert issue(text).startswith('Human-rights or labour-rights wording'), text
+    assert issue('Elke medewerker wordt met waardigheid behandeld.').startswith('Statements about treating people with dignity')
+    assert issue('We pay our employees fairly.').startswith(wage)
+
+
+def test_v10132_pdf_shows_the_confidence_and_no_guessed_addresses():
+    import fitz
+    import report_pdf as rp
+    data = _pdf_test_data([_pdf_finding(1, 'Generic environmental claim', 'High', 'Our products are good for the planet and the climate.', 70, source='page1')])
+    inv = data['scan_inventory'] = {'website_pages': [{'url': f'https://a.example/page{i}', 'source_type': 'Website page', 'analysis_status': 'Retrieved and analysed'} for i in range(12)],
+                                    'documents': [{'url': f'https://a.example/doc{i}.pdf', 'source_type': 'Document / PDF', 'report_document': i > 3} for i in range(9)],
+                                    'summary': {'website_pages_reviewed': 12, 'documents_reviewed': 9, 'domains_reviewed': 3}}
+    inv['failed_fetches'] = [{'url': 'https://a.example/sustainability', 'http_status': 404, 'discovery_source': 'common_path'},
+                             {'url': 'https://a.example/broken', 'http_status': 500, 'discovery_source': 'linked'},
+                             {'url': 'https://www.a.example/broken/', 'http_status': 500, 'discovery_source': 'linked'}]
+    inv['skipped_duplicate'] = [{'url': 'https://a.example/nl/duurzaamheid', 'discovery_source': 'common_path'}]
+    data['ai_review'] = {'status': 'partial'}
+    doc = fitz.open(stream=rp.build_company_report_pdf(data), filetype='pdf')
+    first = doc[0].get_text().replace('\n', ' ')
+    assert re.search(r'Confidence: (?:High|Medium|Low|Not assessed)\b', first)
+    flow = ' '.join(str(getattr(c, 'text', '')) for table in rp._sources_appendix_flow(data) if hasattr(table, '_cellvalues') for row in table._cellvalues for c in row)
+    assert 'a.example/sustainability' not in flow and 'nl/duurzaamheid' not in flow and flow.count('HTTP 500') == 1
+
+
+# ---- v101.32, second part: the points of the external review ----
+_IN4 = str(app.datetime.date.today().year + 4)
+
+
+def test_v10132_a_new_section_ends_the_goals():
+    year = app._v10132_goal_year
+    for goals, about, quote in (('Our goals', 'About us', 'Our sites have zero accidents.'), ('Onze doelstellingen', 'Over ons', 'Nul ongevallen op onze sites.'),
+                                ('Nos objectifs', 'À propos', 'Zéro accident sur nos sites.')):
+        assert year(f'{goals}\n{_IN4}\n{quote}', quote) == int(_IN4)
+        assert year(f'{goals}\n{_IN4}\n{about}\n{quote}', quote) == 0, about
+        assert year(f'{goals}\n{_IN4}\n{quote}\n{about}\n{quote}', quote) == 0                     # also said outside the goals
+    for quote in ('Our products are carbon neutral through offsetting.', 'Onze producten zijn CO2-neutraal door compensatie.', 'Nos produits sont neutres en carbone grâce à la compensation.'):
+        assert year(f'Our goals\n{_IN4}\n{quote}', quote) == 0
+    assert year(f'Our goals\n{_IN4}\nOur restaurants\nOur packaging is 100% recyclable.', 'Our packaging is 100% recyclable.') == 0
+
+
+def test_v10132_forms_of_a_goal_year():
+    year = app._v10132_goal_year
+    for line in ('By {}', 'By the end of {}', 'Tegen {}', 'Tegen eind {}', 'D’ici {}', "D'ici fin {}", 'Targets {}'):
+        assert year(line.format(_IN4) + '\nZero accidents.', 'Zero accidents.') == int(_IN4), line
+    assert year('By 2021\nZero accidents.', 'Zero accidents.') == 0
+    inline = f'{_IN4}: 100% renewable energy'
+    assert year('Targets\n' + inline, inline) == int(_IN4)
+    assert year(f'Goals\n{_IN4}\nOur emissions will be reduced by 50%.', 'Our emissions will be reduced by 50%.') == int(_IN4)
+    for done in ('We met our climate target in 2024.', 'We reduced our emissions by 50%.', 'Our emissions have been reduced by 50%.', 'We haalden onze doelstelling in 2024.'):
+        assert year(f'Goals\n{_IN4}\n{done}', done) == 0, done
+
+
+def _goal_pdf(lines):
+    import base64
+    import io
+    from reportlab.pdfgen import canvas
+    buf = io.BytesIO()
+    doc = canvas.Canvas(buf)
+    for i, line in enumerate(lines):
+        doc.drawString(35, 770 - i * 30, line)
+    doc.save()
+    text, coverage = app.decode_uploaded_document('report.pdf', base64.b64encode(buf.getvalue()).decode(), 'application/pdf')
+    result = app.analyse_uploaded_document('report.pdf', text, 'Acme', document_coverage=coverage)
+    return [(f['type'], f.get('goal_year')) for f in result['green_findings'] if not app.is_placeholder_finding(f['type'])]
+
+
+def test_v10132_goals_in_a_pdf_keep_their_year_and_are_listed_once():
+    claim, more = 'We supply 100% renewable electricity to customers.', 'This report provides information about our company and its activities in Belgium.'
+    assert _goal_pdf(['Our goals', _IN4, claim, more]) == [('Future environmental-performance claim', int(_IN4))]
+    assert _goal_pdf(['Our company', more, claim]) == [('Absolute or purity environmental wording', None)]
+
+
+def test_v10132_a_goal_names_the_standards_for_goals():
+    quote = 'Zero accidents on all our sites.'
+    f = {'dimension': 'social', 'type': 'Health, safety or worker-welfare claim', 'risk': 'High', 'claim': quote, 'full_claim_text': quote, 'issue': 'x', 'why_flagged': 'x',
+         'claim_score': 62, 'matched_phrase': '', 'source_url': 'https://a.example/', 'standards': ['old']}
+    app._v10132_mark_goals([f], [{'url': 'https://a.example/', 'text': f'Our goals\n{_IN4}\n{quote}'}], 'social')
+    assert f['goal_year'] == int(_IN4) and f['standards'] == app.standards_for_claim(f['type'])
+
+
+@pytest.mark.parametrize('text', [
+    'Onze ecologische voetafdruk is nul.', 'Our ecological footprint is zero.', 'Notre empreinte écologique est nulle.', 'De ecologische impact van onze verpakking is verwaarloosbaar.',
+    'Onze winkels hebben een verwaarloosbare ecologische impact.', 'Our products cause negligible ecological damage.', 'Nos produits ont un impact écologique insignifiant.',
+    'We toetsen ecologische criteria en onze winkels voldoen aan ecologische normen.', 'We assess ecological risks and our stores meet ecological standards.',
+    'Nous évaluons les risques écologiques et nos magasins respectent les normes écologiques.'])
+def test_v10132_a_claim_next_to_a_subject_stays_a_claim(text):
+    assert _green_types(text)
+
+
+@pytest.mark.parametrize('text', ['We publiceren jaarlijks gegevens over ecologische criteria.', 'We publish a list of ecological criteria every year.',
+                                  'Nous publions chaque année une liste de critères écologiques.', 'We beoordelen de ecologische risico’s van onze activiteiten.'])
+def test_v10132_publishing_criteria_is_no_praise(text):
+    assert 'Generic environmental claim' not in _green_types(text)
+
+
+def test_v10132_a_policy_pdf_does_not_change_the_audience_of_the_website():
+    shop = 'Shop our products and services. Buy one in our store. Browse our full range of goods for the home. ' * 5
+    policy = 'Supplier policy. Internal governance procedure. Code of conduct. Supplier code. Guidelines. ' * 5
+    url, pdf = 'https://acme.example/', 'https://acme.example/supplier-policy.pdf'
+    alone = app.classify_document_audience(url, 'PAGE: ' + url + '\n' + shop, [url], exclude_reports=True)
+    both = app.classify_document_audience(url, 'PAGE: ' + url + '\n' + shop + '\n\nREPORT (PDF): ' + pdf + '\n' + policy, [url, pdf], exclude_reports=True)
+    assert both['group'] == alone['group']
+
+
+def test_v10132_a_fact_after_an_intention_is_counted():
+    finding = lambda text: {'type': 'Human-rights or labour-rights claim', 'claim': text, 'source_url': 'https://a.be/'}
+    facts = [finding('We are committed to human rights and our suppliers are independently audited.'),
+             finding('We zetten ons in voor mensenrechten en onze leveranciers worden onafhankelijk gecontroleerd.'),
+             finding('Nous nous engageons pour les droits humains et nos fournisseurs sont audités.')]
+    soft = [finding('We are committed to human rights and to the wellbeing of our people.'), finding('We zetten ons in voor mensenrechten en onze medewerkers.')]
+    rest, block = app._v10130_social_intentions(facts + soft, {'total': 0, 'findings': []})
+    assert [f['claim'] for f in rest] == [f['claim'] for f in facts] and block['total'] == 2
+
+
+@pytest.mark.parametrize('text,trigger,key', [
+    ('Wij leveren 100% hernieuwbare energie aan winkels.', '100% hernieuwbare', 'energysupply'), ('We supply 100% renewable electricity to stores.', '100% renewable', 'energysupply'),
+    ('Nous fournissons une électricité 100% renouvelable aux usines.', '100% renouvelable', 'energysupply'),
+    ('We generate 100% renewable electricity on rooftops for sale to households.', '100% renewable', 'energysupply'),
+    ('Solar panels on our roofs provide 100% renewable electricity to the building.', '100% renewable', 'energy'),
+    ('Onze zonnepanelen op het dak leveren 100% hernieuwbare energie aan het distributiecentrum.', '100% hernieuwbare', 'energy'),
+    ('We supply 100% renewable electricity to our stores.', '100% renewable', 'energy'), ('Wij leveren 100% hernieuwbare energie aan onze eigen winkels.', '100% hernieuwbare', 'energy')])
+def test_v10132_supplied_energy_by_its_receiver(text, trigger, key):
+    assert app.green_rewrite_key('Absolute or purity environmental wording', text, trigger) == key
+
+
+def test_v10132_recyclable_is_not_recycled():
+    key = lambda text: app.green_rewrite_key('Recycled / recyclable material claim', text, '')
+    assert key('Onze producten zijn 100% recycleerbaar.') == key('Nos emballages sont 100% recyclables.') == 'recyclable'
+    assert key('Our bags are recyclable and made from 50% recycled plastic.') == 'recycl'
+    assert key('Our bags are made from 50% recycled plastic.') == 'recycl'
+
+
+def test_v10132_small_review_points():
+    assert not app._V10132_WAGE_RE.search('We treat people with dignity and investigate complaints.') and app._V10132_WAGE_RE.search('We invest in our people.')
+    assert app._v93_extract_report_year('https://a.be/sustainability/X2024-new-model.html', '', 'html') is None
+    assert app._v93_extract_report_year('https://a.be/files/sustainability-report-2014.pdf', '', 'pdf') == 2014
+    for url, want in (('https://a.be/annual-report/shop', False), ('https://a.be/annual-report/folder.pdf', False), ('https://a.be/annual-report/2025.pdf', True),
+                      ('https://a.be/annual-report-2025/strategy', True), ('https://a.be/annual-report/brochure-annual-report-2025.pdf', True)):
+        assert app.looks_like_report_document(url, '') is want, url
+    rows = [{'type': 'Comparative environmental claim', 'claim': f'CO2 {sign}30%', 'source_url': f'https://a.be/{i}'} for i, sign in enumerate('+--')]
+    assert app._v1013_tidy([], [], {'total': 3, 'findings': rows})['total'] == 2
+    assert app._v93_csv_safe_cell(' =1+1').startswith("'")
+
+
+def test_v10132_a_confirmed_sector_gives_the_same_figure():
+    for url, name in (('https://www.shell.com', 'Shell'), ('https://www.colruyt.be', 'Colruyt'), ('https://www.kbc.be', 'KBC')):
+        found = app.infer_company(url, '', name)
+        same = dict(found, sector_confirmed=True, sector_of_profile=not found.get('checked_list'))
+        assert app.sector_environment_score(app.infer_sector(same, '')) == app.sector_environment_score(app.infer_sector(found, '')), name
+
+
+def test_v10132_appendix_lists_a_source_once_and_no_empty_headings():
+    import report_pdf as rp
+    data = {'scan_inventory': {'website_pages': [{'url': 'https://a.be/home', 'source_type': 'Website page'}, {'url': 'https://www.a.be/home', 'source_type': 'Website page'}],
+                               'documents': [{'url': 'https://a.be/Annual-report-2025.pdf', 'report_document': True}],
+                               'failed_fetches': [{'url': 'https://a.be/broken', 'http_status': 500}]}}
+    cells = lambda **kw: [str(getattr(c, 'text', '')) for t in rp._sources_appendix_flow(data, **kw) if hasattr(t, '_cellvalues') for row in t._cellvalues for c in row]
+    assert sum('a.be/home' in c for c in cells()) == 2 - 1 and any('Annual reports' in c for c in cells())
+    assert not any('<b>' in c for c in cells(max_rows=1))
+
+
+class _CostDb:
+    def __init__(self):
+        self.scans, self.lines = {}, []
+
+    def __call__(self):
+        return self
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def commit(self):
+        pass
+
+    close = commit
+
+    def execute(self, sql, values=()):
+        if sql.startswith('INSERT INTO cost_scans'):
+            self.scans[len(self.scans) + 1] = values
+        elif sql.startswith('INSERT INTO cost_lines'):
+            self.lines.append(values)
+        elif sql.startswith('DELETE FROM cost_lines'):
+            self.lines = [x for x in self.lines if x[0] != values[0]]
+
+    def fetchone(self):
+        return [len(self.scans)]
+
+
+def test_v10132_costs_of_a_call_that_ends_after_the_scan_are_kept(monkeypatch):
+    import costs
+    db = _CostDb()
+    monkeypatch.setattr(costs, '_connect', db)
+    monkeypatch.setattr(costs, '_ready', True)
+    with costs.meter('scan') as meter:
+        costs.tavily_search()
+    assert len(db.scans) == 1 and [x[3] for x in db.lines] == [1]
+    meter.add('Web search (Tavily)', searches=1, credits=1, usd=0.008)
+    assert len(db.scans) == 1 and [x[3] for x in db.lines] == [2] and db.lines[0][-1] == pytest.approx(0.016)
+    with costs.meter('lookup') as check:                                                         # nothing paid yet: no row, until something is
+        pass
+    assert len(db.scans) == 1
+    check.add('Web search (Tavily)', searches=1, credits=1, usd=0.008)
+    assert len(db.scans) == 2 and len(db.lines) == 2
+
+
+def test_v10132_costs_page_and_export():
+    import costs
+    row = lambda i, kind: {'id': i, 'when': 'x', 'month': '2026-12', 'kind': kind, 'scan_type': 'url', 'company': ' =1+1', 'code': '', 'state': 'Ready', 'seconds': 5, 'parent': None}
+    line = lambda i, usd: {'scan_id': i, 'step': 's', 'model': '', 'calls': 1, 'tokens_in': 0, 'tokens_out': 0, 'searches': 1, 'credits': 1, 'usd': usd}
+    original = costs.overview
+    costs.overview = lambda: ([row(1, 'scan'), row(2, 'lookup')], [line(1, 0.4), line(2, 0.2)])
+    try:
+        assert "' =1+1" in costs.export_csv()
+        assert '<td nowrap>US$ 0.40</td><td nowrap><strong>US$ 0.60</strong></td>' in costs.section_html().replace('\n', '')
+    finally:
+        costs.overview = original
+
+
+def test_v10132_a_failed_scan_keeps_no_query_string(monkeypatch):
+    import costs
+    kept = []
+    monkeypatch.setattr(costs, 'save', lambda meter: kept.append(meter.company))
+    source = open('app.py', encoding='utf-8').read()
+    assert "_meter.company='url',_v98_usage_target(" in source and source.count('_meter.company=_v98_usage_target(') == 2
+    assert app._v98_usage_target('https://a.be/x?token=secret') == 'https://a.be/x'

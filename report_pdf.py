@@ -1589,7 +1589,13 @@ class _Masthead(Flowable):
         line = "  ·  ".join(x for x in (_fit_text_to_width(source, DISPLAY_REGULAR, 9.2, self.width * .55), _long_date(meta["date"]), meta["assessment"]) if x)
         c.drawString(0, 11 * mm, _fit_text_to_width(line, DISPLAY_REGULAR, 9.2, self.width))
         c.setFillColor(colors.HexColor("#B7C2E6"))
-        c.drawString(0, 5.8 * mm, _fit_text_to_width(f'{meta["coverage"]}  ·  Confidence: {meta["confidence"]}', DISPLAY_REGULAR, 9.2, self.width))
+        # v101.32: a long coverage line gets a smaller letter, then loses its end; the confidence is always readable
+        confidence, size = f'  ·  Confidence: {meta["confidence"]}', 9.2
+        while size > 7.8 and stringWidth(meta["coverage"] + confidence, DISPLAY_REGULAR, size) > self.width:
+            size -= .2
+        c.setFont(DISPLAY_REGULAR, size)
+        room = self.width - stringWidth(confidence, DISPLAY_REGULAR, size)
+        c.drawString(0, 5.8 * mm, _fit_text_to_width(meta["coverage"], DISPLAY_REGULAR, size, room) + confidence)
         c.restoreState()
 
 
@@ -2307,6 +2313,19 @@ def _scan_details_line(data):
     return " · ".join(parts)
 
 
+def _address_key(item):
+    url = clean_text(item.get("url") or item.get("canonical_final_url") or "").lower()
+    return re.sub(r"^https?://(?:www\.)?", "", url).split("#", 1)[0].rstrip("/")
+
+
+def _is_empty_guess(item, key):
+    """v101.32: an address the scan only tried (/sustainability, /esg ...) that does not exist, or that leads to a page already read, says
+    nothing about the website."""
+    if clean_text(item.get("discovery_source") or "").lower() != "common_path":
+        return False
+    return key == "skipped_duplicate" or (key == "failed_fetches" and clean_text(item.get("http_status") or "") in ("404", "410"))
+
+
 def _sources_appendix_flow(data, max_rows=_APPENDIX_MAX_ROWS):
     """v101.17: the full report lists every page and document the scan read, and those it left out or could not retrieve, so that a forwarded
     PDF still shows the sample behind the scores (before, it showed five and referred to the online scan for the rest)."""
@@ -2317,15 +2336,29 @@ def _sources_appendix_flow(data, max_rows=_APPENDIX_MAX_ROWS):
     if reports:
         rows.append((None, "Annual reports, sustainability reports and policy documents"))
         rows += [(item, clean_text(item.get("analysis_status") or "") or "Reviewed") for item in reports]
-    if reports and any(inventory.get(k) for k in ("skipped_outdated", "skipped_other_entity", "skipped_language", "skipped_duplicate", "failed_fetches")):
-        rows.append((None, "Left out or not retrieved"))
+    listed, once = set(), []
+    for item, status in rows:                              # v101.32: with and without "www." is one source
+        address = _address_key(item) if item is not None else ""
+        if address and address in listed:
+            continue
+        listed.add(address)
+        once.append((item, status))
+    rows = once
+    left_out = []
     for key, label in (("skipped_outdated", "Left out: outdated"), ("skipped_other_entity", "Left out: about another company"),
                        ("skipped_language", "Left out: other language"),
                        ("skipped_duplicate", "Left out: the same page was already read"), ("failed_fetches", "Could not be retrieved")):
         for item in inventory.get(key) or []:
             if isinstance(item, dict):
+                address = _address_key(item)
+                if (address and address in listed) or _is_empty_guess(item, key):       # v101.32: each address once, and no empty guesses
+                    continue
+                listed.add(address)
                 code = clean_text(item.get("http_status") or "")
-                rows.append((item, label + (f" (HTTP {code})" if code and key == "failed_fetches" else "")))
+                left_out.append((item, label + (f" (HTTP {code})" if code and key == "failed_fetches" else "")))
+    if reports and left_out:
+        rows.append((None, "Left out or not retrieved"))
+    rows += left_out
     if not rows:
         return []
     intro = "Every page and document this scan read, and the ones it left out or could not retrieve. Use the list to check the sample behind the scores."
@@ -2341,6 +2374,8 @@ def _sources_appendix_flow(data, max_rows=_APPENDIX_MAX_ROWS):
                 continue
             real += 1
         shown_rows.append((item, status))
+    shown_rows = [row for i, row in enumerate(shown_rows)        # no heading without sources below it
+                  if row[0] is not None or (i + 1 < len(shown_rows) and shown_rows[i + 1][0] is not None)]
     for item, status in shown_rows:
         if item is None:                                       # the heading above the reports
             body.append([Paragraph(f"<b>{t(status)}</b>", RS["small"]), Paragraph("", RS["small"])])
