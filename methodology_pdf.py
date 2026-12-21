@@ -241,10 +241,10 @@ def page_labels_and_scores():
 def page_report_and_limits():
     flow = page_heading('Using the result', 'Your report')
     flow += tiles([
-        (FIX, [p('What to fix', 'item'), p('Each claim with its source and page, why it is a problem and the three actions to take first.')]),
-        (FIX, [p('Reusable wording', 'item'), p('A sentence in the language of the claim. Fill in each [bracket] with your own facts.')]),
-        (FIX, [p('Fictional example', 'item'), p('The same sentence filled in for an invented company, to show what good looks like.')]),
-        (FIX, [p('Proof to keep', 'item'), p('A short checklist of the evidence to have ready before you publish.')])], 2)
+        (FIX, [p('Claims that need attention', 'item'), p('Each claim with a link to its source, why it matters and the three steps to take first.')]),
+        (FIX, [p('Suggested wording', 'item'), p('A sentence in the language of the claim. Fill in each [bracket] with your own facts.')]),
+        (FIX, [p('Made-up example', 'item'), p('The same sentence filled in for an invented company, to show what good looks like.')]),
+        (FIX, [p('Evidence to keep', 'item'), p('A short checklist of the evidence to have ready before you publish.')])], 2)
     flow += [gap(4), section_title('Outside reports'),
              p('Where an external search is available, we also look in news and with non-governmental organisations (NGOs), regulators and unions '
                'for negative reports about the company.'),

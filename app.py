@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as
 from concurrent.futures import wait as _futures_wait
 import rewrite_examples
 import rewrite_topics
+import plain_language
 import ai_layer
 import costs
 import claim_marks
@@ -105,9 +106,9 @@ def _get_psycopg():
 _psycopg_module = None
 _psycopg_import_error = None
 
-APP_VERSION="hostable_v101_33_beta_report_fixes"
-APP_RELEASE_LABEL="v101.33"
-APP_RELEASE_DATE="2026-12-20"
+APP_VERSION="hostable_v101_34_plain_report_language"
+APP_RELEASE_LABEL="v101.34"
+APP_RELEASE_DATE="2026-12-21"
 MAX_REQUEST_BYTES=max(1_000_000, min(25_000_000, int(os.environ.get("MAX_REQUEST_BYTES", "12000000"))))
 # How much text of ONE uploaded document the scan analyses. The cap used to be a fixed 90,000 characters (about
 # 40 pages), so long annual/ESG reports were analysed only in part. Analysis time grows linearly (about 24 s for
@@ -3304,10 +3305,10 @@ def build_claim_inventory(findings):
 
 def build_red_flags(findings,ext,sector,context):
     flags=[]
-    if any(f.get("risk")=="High" for f in findings): flags.append("Broad or high-sensitivity social claims appear on the website and may require stronger substantiation.")
-    if any(("supplier" in f.get("type","").lower() or "supply" in f.get("type","").lower()) for f in findings): flags.append("Supply-chain wording should be checked against supplier coverage, audit quality, worker voice and remediation evidence.")
-    if any(("forced" in f.get("type","").lower() or "modern slavery" in f.get("type","").lower()) for f in findings): flags.append("EU Forced Labour Regulation readiness & substantiation flag (Regulation (EU) 2024/3015; core prohibition and enforcement provisions apply from 14 December 2027): forced-labour or modern-slavery wording should not imply product/supply-chain assurance unless product/supplier traceability, risk assessment, remediation and withdrawal/customs response readiness are evidenced.")
-    if any(("human" in f.get("type","").lower() or "labour" in f.get("type","").lower() or "labor" in f.get("type","").lower()) for f in findings): flags.append("Human-rights or labour-rights claims require evidence of due diligence, grievance channels and remedy.")
+    if any(f.get("risk")=="High" for f in findings): flags.append("Broad or high-risk social claims appear on the website and need more proof.")
+    if any(("supplier" in f.get("type","").lower() or "supply" in f.get("type","").lower()) for f in findings): flags.append("Check what you say about your suppliers: which suppliers are covered, how they are audited, whether workers are heard and what is fixed.")
+    if any(("forced" in f.get("type","").lower() or "modern slavery" in f.get("type","").lower()) for f in findings): flags.append("EU Forced Labour Regulation (Regulation (EU) 2024/3015, main rules from 14 December 2027): do not suggest that your products or suppliers are free of forced labour unless you can show where they come from, how you check the risks and what you do when you find a problem.")
+    if any(("human" in f.get("type","").lower() or "labour" in f.get("type","").lower() or "labor" in f.get("type","").lower()) for f in findings): flags.append("Claims about human or labour rights need proof of how you check the risks, how people can raise a concern and what you do about it.")
     if ext.get("enabled") and ext.get("results"): flags.append("External public-source signals were found and should be verified before relying on the company's wording.")
     if sector.get("level")=="High": flags.append("The sector has structurally higher exposure to labour, supplier, worker or vulnerable-stakeholder issues.")
     if context.get("level") in ["High","Very high"]: flags.append("Company/context sensitivity is elevated and should be considered in stakeholder due diligence.")
@@ -3323,14 +3324,14 @@ def regulatory_red_flags(green_findings, social_findings, audience):
         typ=(f.get('type','')+' '+f.get('issue','')+' '+f.get('claim','')).lower()
         if f.get('risk')=='High' and direct_consumer and any(t in typ for t in ['generic environmental','climate-neutrality','offset','comparative','future environmental','absolute','sustainable','greenwashing','empco']):
             if _empco_applicable_now():
-                flags.append('EmpCo flag (Directive (EU) 2024/825, applicable since 27 September 2026): a high-sensitivity consumer-facing green claim appears to require stronger substantiation, clearer scope or safer wording under the standard now in force. This is an automated wording-pattern match, not a confirmed legal finding.')
+                flags.append('EmpCo (Directive (EU) 2024/825, in force since 27 September 2026): at least one high-risk green claim aimed at consumers needs more proof, a clearer scope or safer wording. This is a match on the wording, not a legal ruling.')
             else:
-                flags.append('EmpCo readiness flag (Directive (EU) 2024/825; applies from 27 September 2026): a high-sensitivity consumer-facing green claim appears to require stronger substantiation, clearer scope or safer wording ahead of the applicability date. Existing UCPD/national unfair-commercial-practices rules may already be relevant today.')
+                flags.append('EmpCo (Directive (EU) 2024/825, in force from 27 September 2026): at least one high-risk green claim aimed at consumers needs more proof, a clearer scope or safer wording before that date. The current rules against unfair commercial practices may already apply today.')
             break
     for f in social_findings or []:
         typ=(f.get('type','')+' '+f.get('issue','')+' '+f.get('claim','')).lower()
         if f.get('risk')=='High' and any(t in typ for t in ['forced labour','forced labor','modern slavery','product traceability','import controls','supplier traceability']):
-            flags.append('Forced Labour Regulation readiness & substantiation flag (Regulation (EU) 2024/3015; core provisions apply from 14 December 2027): forced-labour, modern-slavery, traceability or product/supplier assurance wording should be escalated for legal/compliance review ahead of that date. This is a substantiation and readiness signal, not a finding that the Regulation has been breached.')
+            flags.append('Forced Labour Regulation (Regulation (EU) 2024/3015, main rules from 14 December 2027): wording about forced labour, modern slavery, traceability or your suppliers should be checked by legal or compliance before that date. This is a point to check, not a finding that the Regulation was broken.')
             break
     return flags
 
@@ -3386,7 +3387,7 @@ def build_confidence(pages,ext,findings,crawl_log=None,analysed_page_count=None,
     # v99.0: "nothing found" means no claim in EITHER dimension; looking at the social findings only gave "No claims were detected" next
     # to a retained green finding.
     nothing_found=no_findings if no_claims_at_all is None else bool(no_claims_at_all)
-    if not nothing_found: pts+=1; reasons.append("claim-level signals were detected")
+    if not nothing_found: pts+=1; reasons.append("claims were found in the text")
 
     # v56: fold crawl reliability into confidence instead of leaving it as a silent side-channel.
     # A scan that mostly failed or returned thin/blocked pages should not read the same as a
@@ -4435,8 +4436,8 @@ def split_red_flags_by_dimension(green_findings, social_findings, green_ext=None
         green.append(f"External green public-source signals retained: {len((green_ext or {}).get('targeted_negative_sources',[]))}. Verify relevance and contradiction risk manually.")
     if (social_ext or {}).get('targeted_negative_sources'):
         social.append(f"External social public-source signals retained: {len((social_ext or {}).get('targeted_negative_sources',[]))}. Verify relevance and contradiction risk manually.")
-    if not green: green.append('No separate green red flag was retained beyond normal evidence and wording review.')
-    if not social: social.append('No separate social red flag was retained beyond normal evidence and wording review.')
+    if not green: green.append('No separate green point of concern beyond the wording and proof of the claims.')
+    if not social: social.append('No separate social point of concern beyond the wording and proof of the claims.')
     return {'green':list(dict.fromkeys(green))[:5], 'social':list(dict.fromkeys(social))[:5]}
 
 
@@ -4748,24 +4749,19 @@ def classify_legal_basis(f):
             # (EU) 2024/825) is the AMENDING directive; the new per-se-unfair practices it adds
             # sit in Annex I of the Unfair Commercial Practices Directive (2005/29/EC), which is
             # the instrument actually amended. Reported by an external review.
-            'legal_basis_label': 'Potentially Prohibited (UCPD Annex I, as amended by EmpCo)',
-            'legal_basis_short': ('On the fixed list added to Annex I of the Unfair Commercial Practices Directive '
-                                   '(2005/29/EC) by EmpCo (Directive (EU) 2024/825): automatically treated as unfair '
-                                   +_empco_annex_i_timing()+' if the described conditions are met. No '
-                                   'case-by-case balancing test is needed -- only whether the wording fits the listed '
-                                   'practice.'),
+            'legal_basis_label': 'Matches banned wording (UCPD Annex I)',             # v101.34: plain words
+            'legal_basis_short': ('This wording fits a practice on the EU list of practices that are always unfair (Annex I of the Unfair '
+                                   'Commercial Practices Directive 2005/29/EC, added by EmpCo, Directive (EU) 2024/825). It is banned '
+                                   +('since' if _empco_applicable_now() else 'from')+' 27 September 2026 when the conditions of that practice '
+                                   'are met; no further test is needed. This is a match on the wording, not a legal ruling.'),
         }
     return {
         'legal_basis_category': 'problematic',
-        'legal_basis_label': 'Problematic, not automatically prohibited (case-by-case)',
-        'legal_basis_short': ('Not on the fixed Annex I list, so not automatically unfair -- but it can still be found misleading '
-                               'after an individual assessment under UCPD Articles 6 and 7 (Article 6(2)(d) for future '
-                               'environmental-performance claims). Under Article 12(a) and (b) UCPD, courts and authorities '
-                               'can, where appropriate in the circumstances, require the trader to furnish evidence of the '
-                               'accuracy of factual claims and treat them as inaccurate if that evidence is not furnished or '
-                               'is deemed insufficient, so the company should be able to substantiate the claim. Whether it '
-                               'is ultimately found misleading depends on context, evidence and consumer impact, and '
-                               'is not determined by this scan.'),
+        'legal_basis_label': 'Can mislead: judged case by case',
+        'legal_basis_short': ('Not on the EU list of practices that are always unfair, but it can still be judged misleading (UCPD Articles 6 '
+                               'and 7; Article 6(2)(d) for goals). An authority or a court can ask you to prove the claim and treat it as untrue '
+                               'if you cannot (UCPD Article 12). Whether it misleads depends on the context and the proof; this scan does not '
+                               'decide that.'),
     }
 
 def _spec_terms_present(terms, text):
@@ -5268,6 +5264,12 @@ _V10133_WASTE_TO_POWER_RE=re.compile(
 _V10133_CHOSEN_POWER_RE=re.compile(
     r"\b(?:ko(?:os|zen)|kies(?:t)?|kiezen|gekozen|stap(?:t|pen)? over|overstapp\w*|chose|chosen|choos(?:e|es|ing)|switch\w*|choisi\w*|optez?|opté)\b[^.!?]{0,60}?\b(?:our|onze|notre|nos)\s+(?:[\w-]+\s+){0,2}?"+_V10132_POWER
     +r"\b(?!\s*(?:supplier|provider|contract|partner|leverancier|fournisseur))",re.I)
+_V10134_RANKING_RE=re.compile(r"\btop[ -]?\d+\b|\b(?:ranking|rangschikking|klassement|classement|palmar[eè]s)\b|\bnummer (?:1|één|een) (?:van|in)\b|\bnumber one (?:in|of)\b",re.I)
+_V10134_END_OF_LIFE_RE=re.compile(
+    r"\b(?:wordt|worden|werd|werden)\s+(?:dan\s+|ook\s+|vervolgens\s+|volledig\s+|zoveel mogelijk\s+)?(?:gerecycl\w*|hergebruikt|gerecupereerd)\b"
+    r"|\b(?:is|are|was|were|gets?|get)\s+(?:then\s+|also\s+|fully\s+|properly\s+)?(?:recycled|reused|repurposed)\b(?!\s+(?:material|plastic|paper|content|steel|aluminium|glass|fibres?))"
+    r"|\b(?:est|sont|a été|ont été)\s+(?:ensuite\s+|également\s+)?(?:recycl|réutilis)\w*"
+    r"|\bontmantel\w*|\bdecommission\w*|\bdémantel\w*|\bend[- ]of[- ]life\b|\beinde (?:van (?:de|hun) )?levensduur\b|\bfin de vie\b",re.I)
 _V10133_COMPANY=threading.local()          # .energy: the company of this scan sells or generates energy
 
 def _v10133_note_company(comp, kbo_info=None):
@@ -5281,6 +5283,10 @@ def _v10132_subject_key(key, claim_text, trigger):
     """The rewrite key that fits the subject of the claim, where the words around it point to another topic."""
     text=re.sub(r"(?<=\d)[.,](?=\d)",'',_normalize_apostrophes(str(claim_text or '')))          # "2.4 million" does not end a sentence
     future=key.startswith('future')
+    if key in ('recycl','recyclable','waste','generic','default','absolute') and _V10134_END_OF_LIFE_RE.search(text) and not _V1022_RECYCLED_CONTENT_RE.search(text):
+        return 'endoflife'                       # v101.34: "the rest is recycled" is about what happens after use, not about recycled content
+    if key in ('energy','future_energy','generic','default','absolute','comparative','superlative','label') and _V10134_RANKING_RE.search(text):
+        return 'ranking'                         # v101.34: "in the green top 3 of Belgium" is a ranking: the wording names the ranking, not the energy mix
     if key in ('energy','waste','recycl','recyclable','generic','default') and _V10133_WASTE_TO_POWER_RE.search(text):
         return 'energysupply'
     if key in ('energy','emissions','transport','water','buildings','charging','biodiversity') and _V10132_RECYCLABLE_RE.search(str(trigger or '') or text):
@@ -5788,8 +5794,8 @@ def _v1022_apply_social_label_floor(social_score, overall_score, social_findings
     floor_value=round(EMPCO_FLOOR_FULL*_v93_audience_factor(audience)) if audience is not None else EMPCO_FLOOR_FULL
     return max(social_score, floor_value), max(overall_score, floor_value), True
 
-_V1022_SOCIAL_FLOOR_TEXT=(' Automatically raised to at least the {band} band because a retained claim presents a self-made label about social characteristics, which '
-                          'matches a fixed practice on the EU list (UCPD Annex I, point 2a). This is a wording-pattern match, not a confirmed legal violation.')
+_V1022_SOCIAL_FLOOR_TEXT=(' Raised to at least the {band} band because a claim shows a self-made label about social characteristics, which is on the EU list '
+                          'of banned practices (UCPD Annex I, point 2a). This is a match on the wording, not a legal ruling.')
 
 def _why_score_global_text(overall, green_score, social_score, empco_blacklist_floor, document_scan=False):
     """External code review, confirmed in a sample report: green=75, social=44, overall=75 --
@@ -5804,17 +5810,15 @@ def _why_score_global_text(overall, green_score, social_score, empco_blacklist_f
     when the floor applied; otherwise keep the existing weighted-combination description."""
     if empco_blacklist_floor:
         scope_clause=' for the uploaded document' if document_scan else ''
-        return (f'The overall rating is {level(overall)}{scope_clause} because the wording of a retained environmental '
-                f'claim matches a fixed practice EmpCo adds to UCPD Annex I, which raises the green and overall '
-                f'scores to at least the {level(overall)} band regardless of the blended combination of the green '
-                f'({green_score}/100) and social ({social_score}/100) scores. This is an automated wording-pattern '
-                'match that requires priority review, not a confirmed legal violation.')
+        return (f'The overall rating is {level(overall)}{scope_clause} because at least one environmental claim uses wording from the EU '
+                f'list of banned practices (UCPD Annex I). Such a claim puts the green and the overall score in the {level(overall)} band at least, '
+                f'whatever the other findings (green {green_score}/100, social {social_score}/100). This is a match on the wording that needs '
+                'your check first; it is not a legal ruling.')
     if document_scan:
         return f'Global score is {overall}/100. It reflects only the uploaded internal document and is a weighted combination of the green and social scores.'
-    return (f'Global score is {overall}/100. It is a weighted combination of the green score ({green_score}/100) and '
-            f'social score ({social_score}/100), calibrated so that one dimension does not automatically dominate '
-            'the global score. Direct EmpCo or Forced Labour Regulation risk signals can raise the relevant '
-            'dimension score, while broader OECD/UNGC/UNGP expectations are weighted less strongly.')
+    return (f'The overall score is {overall}/100, a weighted combination of the green score ({green_score}/100) and the social score ({social_score}/100), '
+            'so that neither decides it alone. Wording that matches EU rules on green claims (EmpCo) or forced labour raises its own score more '
+            'than broader international guidelines (OECD, UN) do.')
 
 def green_washing_conclusion(score, findings, evidence_gap, external_score, audience):
     no_major=findings and is_placeholder_finding(findings[0].get('type',''))
@@ -5879,43 +5883,38 @@ def build_green_social_actions(green_findings, social_findings, audience, compan
     social_types=list(dict.fromkeys([f.get('type','') for f in (social_findings or []) if f.get('type') and not is_placeholder_finding(f.get('type',''))]))[:3]
     green_terms=list(dict.fromkeys([t for f in high_green for t in (f.get('problematic_terms') or [])]))[:5]
     social_terms=list(dict.fromkeys([t for f in high_social for t in (f.get('problematic_terms') or [])]))[:5]
+    # v101.34: plain steps that say what to do, with the numbers of this scan
     material_green=[f for f in green_findings or [] if not is_placeholder_finding(f.get('type',''))]
+    material_social=[f for f in social_findings or [] if not is_placeholder_finding(f.get('type',''))]
+    banned=[f for f in material_green if f.get('blacklisted_practice_indicator')]
+    passages=lambda n:f"{n} passage{'s' if n!=1 else ''}"
+    look=lambda terms:f" Look first at: {', '.join(chr(8216)+x+chr(8217) for x in terms)}." if terms else ''
     if material_green and all(f.get('needs_check') for f in material_green):
-        actions.append({'priority':'Priority 1','title':'Check the marked green wording by hand','action':f"Decide for each green passage marked 'to check' whether it is a claim about {who} or its offer. Only then does it need substantiation as an environmental claim."})
+        actions.append({'priority':'Priority 1','title':'Check the marked green wording by hand','action':f"Decide for each green passage marked 'to check' whether it is a claim about {who} or its offer. Only then does it need proof as an environmental claim."})
     elif audience.get('group')=='b2b':
-        actions.append({'priority':'Priority 1','title':'Substantiate green wording used towards business customers','action':f"Confirm the scope, methodology, current evidence and limitations of {who}'s green wording, and check which of it consumers can also see: for that part the EmpCo consumer rules apply."})
+        actions.append({'priority':'Priority 1','title':'Back up the green wording for business customers','action':f"Say what each green statement covers and keep the proof at hand. Check which of it consumers can also see: the consumer rules (EmpCo) apply to that part."+look(green_terms)})
+    elif banned and client_facing:
+        actions.append({'priority':'Priority 1','title':'Rewrite or remove the banned green wording','action':f"{passages(len(banned))} use wording from the EU list of banned practices. Make each one specific (what exactly, how much, compared with what) or remove it."+look(green_terms)})
     elif client_facing or high_green:
-        wording=f' Specific wording to check: {", ".join(green_terms)}.' if green_terms else ''
-        areas='; '.join(green_types) or 'environmental claims'
-        # External code review, visually confirmed on a live report: this sentence used to put
-        # the actual, concrete instruction ("Confirm the scope, methodology, current evidence,
-        # verification basis and limitations before reuse") LAST, after a variable-length
-        # claim-areas list and an optional "Specific wording to check: ..." clause -- so a
-        # realistic combination (several claim types, several flagged terms) routinely pushed
-        # the whole sentence well past compact_action()'s PDF-layer character budget, and the
-        # PDF truncated the END, cutting the one instruction a reader needs and leaving only the
-        # setup ("...across websites and product") with no verb. Put the fixed, always-essential
-        # instruction FIRST; the variable-length, more-skippable wording list now trails it, so a
-        # budget cut there drops a nice-to-have detail instead of the instruction itself.
-        actions.append({'priority':'Priority 1','title':'Review client-facing green claims under EmpCo','action':f"Confirm the scope, methodology, current evidence, verification basis and limitations for {who}'s green claim areas ({areas}) across websites and product communication before reuse.{wording}"})
+        actions.append({'priority':'Priority 1','title':'Make the green claims specific','action':f"For each of the {passages(len(material_green))}: say exactly what it covers, how much and since when, and keep the proof at hand. Remove what you cannot prove."+look(green_terms)})
     else:
-        actions.append({'priority':'Priority 1','title':'Confirm which scanned claims are client-facing','action':f'Separate {who}\'s website/product/folder wording from annual or sustainability report language. Treat client-facing claims as higher priority for EmpCo-style substantiation and approval controls.'})
+        actions.append({'priority':'Priority 1','title':'Find out which claims customers see','action':f"Separate {who}'s wording on the website, products and leaflets from the wording in annual or sustainability reports. Fix what customers see first."})
     if high_social:
         forced=any(('forced' in f.get('type','').lower() or 'modern slavery' in f.get('type','').lower() or 'supply' in f.get('type','').lower()) for f in high_social)
-        wording=f' Specific wording to check: {", ".join(social_terms)}.' if social_terms else ''
         if forced:
-            actions.append({'priority':'Priority 2','title':'Validate forced-labour and supplier claims','action':f"For {who}'s supplier and forced-labour assurances, confirm traceability, risk assessment, mitigation and remedy evidence relevant to Regulation (EU) 2024/3015.{wording}"})
+            actions.append({'priority':'Priority 2','title':'Back up what you say about forced labour and suppliers','action':"Say what you check, at which suppliers, how often, and what you do when you find a problem. Keep the audit and reporting records at hand."+look(social_terms)})
         else:
-            areas='; '.join(social_types) or 'social claims'
-            actions.append({'priority':'Priority 2','title':'Substantiate high-priority social claims','action':f"For {who}'s detected social claim areas ({areas}), confirm scope, KPIs, grievance or remedy evidence, workforce data and limitations.{wording}"})
-    actions.append({'priority':'Priority 3','title':'Build a claim evidence file','action':'Keep one evidence file per priority claim with the approved wording, source, owner, supporting evidence, review status and next review date.'})
+            actions.append({'priority':'Priority 2','title':'Back up the social claims','action':f"For each of the {passages(len(high_social))} with a high risk: give figures, the year and who it covers (own staff, suppliers), and say how people can report a problem."+look(social_terms)})
+    elif material_social:
+        actions.append({'priority':'Priority 2','title':'Add facts to the social claims','action':f"For the {passages(len(material_social))} about people and working conditions: add figures, the year and who it covers, or say it as an intention."})
+    actions.append({'priority':'Priority 3','title':'Keep one proof file per claim','action':'For every claim you keep: the approved wording, where it is used, who owns it, the proof and the date of the next check.'})
     if any('comparative' in f.get('type','').lower() for f in green_findings or []):
-        actions.append({'priority':'Priority 4','title':'Check comparative green claims','action':f"For {who}'s reduced impact, lower emissions or better product wording, identify the comparator, baseline year, methodology, equivalent product basis and data date."})
+        actions.append({'priority':'Priority 4','title':'Check the comparisons and rankings','action':"For 'greener', 'less', 'better' or a ranking: say compared with what, from which year, measured how and with data from when."})
     if any(('climate' in f.get('type','').lower() or 'offset' in f.get('type','').lower() or 'net zero' in f.get('claim','').lower()) for f in green_findings or []):
-        actions.append({'priority':'Priority 4','title':'Clarify climate and offset claims','action':f"Separate {who}'s actual emission reductions from offsetting/compensation, and disclose scopes, baseline, residual emissions, implementation plan and progress indicators."})
+        actions.append({'priority':'Priority 4','title':'Separate real reductions from offsetting','action':f"Say how much {who}'s own emissions fell, which emissions are counted, what is left and what is offset."})
     if any(('label' in f.get('type','').lower() or 'certification' in f.get('type','').lower()) for f in green_findings or []):
-        actions.append({'priority':'Priority 4','title':'Verify labels and certifications','action':f"Name the scheme owner, criteria, certification scope, verification body and validity period for any green/social label or certification {who} references."})
-    actions.append({'priority':'Priority 5','title':'Align reporting and marketing language','action':f"Use {who}'s reports as supporting evidence, but only reuse wording in consumer-facing communication when it is specific, current, substantiated and appropriate for that audience."})
+        actions.append({'priority':'Priority 4','title':'Check the labels and certificates','action':f"For each label or certificate {who} uses: name who owns the scheme, what it checks, what it covers, who checks it and until when it is valid."})
+    actions.append({'priority':'Priority 5','title':'Keep reports and marketing in line','action':f"Use {who}'s reports as proof, but reuse their wording towards consumers only when it is specific, current and backed up."})
     actions=actions[:6]
     for number,action in enumerate(actions,1):
         action['priority']=f'Priority {number}'          # v99.0: skipped actions gave "1, 3, 5"
@@ -5989,16 +5988,16 @@ def score_driver_details(green_score, social_score, green_fs, social_fs, green_s
         n=n or 0
         return 'low' if n<25 else 'medium' if n<50 else 'high' if n<75 else 'very high'
     def dominant_driver(splits):
-        labels={'claim_wording_risk':'the wording of the claims themselves','substantiation_risk':'a lack of visible evidence/substantiation','external_context_risk':'negative external signals','sector_baseline_risk':'sector-level exposure'}
+        labels={'claim_wording_risk':'the wording of the claims themselves','substantiation_risk':'proof that is not shown next to the claims','external_context_risk':'criticism from outside sources','sector_baseline_risk':'the risks of the sector'}
         best=max(labels, key=lambda k: (splits or {}).get(k,0))
         return labels[best], (splits or {}).get(best,0)
     def material_count(fs):
         return len([f for f in fs or [] if not is_placeholder_finding(f.get('type',''))])
     def gap_label(value):
         value=int(value or 0)
-        return 'limited' if value<30 else 'moderate' if value<60 else 'substantial'
+        return 'small' if value<30 else 'some' if value<60 else 'much'
     def external_line(count):
-        return f'{count} qualifying negative external source(s) retained.' if count else 'No qualifying negative external source retained.'
+        return f'{count} critical outside source(s) found.' if count else 'No critical outside source found.'
     gnames=claim_names(green_fs); snames=claim_names(social_fs)
     g_top, g_top_val = dominant_driver(green_splits)
     s_top, s_top_val = dominant_driver(social_splits)
@@ -6025,7 +6024,7 @@ def score_driver_details(green_score, social_score, green_fs, social_fs, green_s
         # review, which specifically found this exact remaining inconsistency after the
         # green_conclusion text (a different string) had already been fixed. Name the band the
         # floor actually produced, using the same band(green_score) already computed above.
-        g_summary+=f' Automatically floored to at least {band(green_score)} because a retained claim matches the fixed list EmpCo adds to UCPD Annex I, regardless of the blended calculation below.'
+        g_summary+=f' It is at least {band(green_score)} because a claim uses wording from the EU list of banned practices (UCPD Annex I), whatever the figures below.'
     if snames:
         s_summary=f'Social risk is {social_score}/100 ({band(social_score)}). Main contribution: {s_top}.'
     else:
@@ -6035,10 +6034,10 @@ def score_driver_details(green_score, social_score, green_fs, social_fs, green_s
             'score': green_score,
             'summary': g_summary,
             'key_drivers': [
-                *([f'UCPD Annex I wording match (as amended by EmpCo) — automatically floors this score to at least {band(green_score)}, overriding the blended calculation below.'] if g_blacklisted else []),
-                f'Claim wording — {material_count(green_fs)} relevant occurrence(s) across {len(gnames)} claim type(s).',
-                f'Evidence support — {gap_label(green_splits.get("substantiation_risk",0))} visible evidence gap ({green_splits.get("substantiation_risk",0)}/100).',
-                f'External context — {external_line(g_ext_n)}',
+                *([f'Banned wording (UCPD Annex I) — puts this score at {band(green_score)} at least, whatever the figures below.'] if g_blacklisted else []),
+                f'Claim wording — {material_count(green_fs)} relevant passage(s) across {len(gnames)} kind(s) of claim.',
+                f'Proof — {gap_label(green_splits.get("substantiation_risk",0))} proof missing next to the claims ({green_splits.get("substantiation_risk",0)}/100).',
+                f'Outside sources — {external_line(g_ext_n)}',
                 ('Audience — consumer-facing wording increases EmpCo relevance.' if client_facing else 'Audience — business customers only (stated by you): substantiation check, no automatic EmpCo rating.' if audience.get('group')=='b2b' else 'Audience — reporting/internal wording is treated mainly as evidence context.')
             ]
         },
@@ -6046,10 +6045,10 @@ def score_driver_details(green_score, social_score, green_fs, social_fs, green_s
             'score': social_score,
             'summary': s_summary,
             'key_drivers': [
-                f'Claim wording — {material_count(social_fs)} relevant occurrence(s) across {len(snames)} claim type(s).',
-                f'Evidence support — {gap_label(social_splits.get("substantiation_risk",0))} visible evidence gap ({social_splits.get("substantiation_risk",0)}/100).',
-                f'External context — {external_line(s_ext_n)}',
-                'Regulatory context — forced-labour and supply-chain assurances receive higher weight where relevant.'
+                f'Claim wording — {material_count(social_fs)} relevant passage(s) across {len(snames)} kind(s) of claim.',
+                f'Proof — {gap_label(social_splits.get("substantiation_risk",0))} proof missing next to the claims ({social_splits.get("substantiation_risk",0)}/100).',
+                f'Outside sources — {external_line(s_ext_n)}',
+                'Rules — what you say about forced labour and suppliers weighs more.'
             ]
         }
     }
@@ -6546,8 +6545,8 @@ def build_regulatory_risk_summary(green_findings, social_findings, audience):
         'legal_basis_breakdown':{
             'prohibited_count':len(prohibited),
             'problematic_count':len(problematic),
-            'prohibited_label':'Potentially Prohibited (UCPD Annex I, as amended by EmpCo)',
-            'problematic_label':'Problematic, not automatically prohibited (case-by-case)',
+            'prohibited_label':'Matches banned wording (UCPD Annex I)',
+            'problematic_label':'Can mislead: judged case by case',
             'explanation':('Two different legal tests apply to sustainability claims. "Potentially Prohibited" claims match the '
                             'wording of a fixed list EmpCo adds to Annex I of the Unfair Commercial Practices Directive (self-declared labels, generic claims, offset-based neutrality '
                             'claims, legal compliance presented as a benefit) as detected by this automated screening; practices that '
@@ -7705,8 +7704,8 @@ def _v100_substantiation(claim, dimension, typ, page):
         confirmed=bool(_v97_page_specification(page,quote,key,typ,'green')) or (ai_sees and _names_recognized_certification_scheme(ai_quote,schemes))
         note='No recognised certification scheme is named for this label or rating on the page.'
         if not confirmed and not own and _V101_RATER_RE.search(quote):
-            return False,('A rating or medal of a third party: check whether it meets the conditions for a certification scheme '
-                          '(UCPD Article 2(r)) before you show it to consumers.'),True
+            return False,('A rating, ranking or medal from another organisation: check who gave it, in which year and on what, and, for a label, '
+                          'whether it meets the conditions for a certification scheme (UCPD Article 2(r)).'),True
     elif 'future' in t and dimension=='green':   # a figure or a year is no plan; "independently verified" or a link alone is only a lead
         has_plan=lambda s:_v100_pointer(s) or bool(_V1012_PLAN_RE.search(s))
         own=has_plan(quote) and bool(_V1012_NAMED_CHECK_RE.search(quote))
@@ -7967,11 +7966,57 @@ def _v10132_source_goal_year(source, text, quote):
             return _v10132_goal_year(lines,quote,wrapped=True)
     return _v10132_goal_year(text,quote)
 
+_V10134_RANKER_RE=re.compile(r"greenpeace|ecovadis|\bcdp\b|sustainalytics|\bmsci\b|\bb[- ]?corp|test[- ]?aankoop|test[- ]?achats|consumentenbond|\bwwf\b|ademe"
+                             r"|bond beter leefmilieu|\bbbl\b|natuurpunt|\bvreg\b|\bcreg\b|\bcwape\b|brugel|\bdjsi\b|dow jones sustainability|corporate knights|\bgresb\b",re.I)
+_V10134_SCORE_RE=re.compile(r"\b\d{1,3}(?:[.,]\d)?\s?/\s?(?:10|20|100)\b|\b(?:eerste|tweede|derde|vierde|vijfde|first|second|third|fourth|fifth|premi[eè]re?|deuxi[eè]me|troisi[eè]me)\s+(?:plaats|place|rang)\b",re.I)
+
+def _v10134_mark_rankings(findings, texts):
+    """v101.34: "in the green top 3 of Belgium", with "Greenpeace ranking, 19/20" right below it, is a comparison whose basis the page gives:
+    judged case by case, with advice to name the ranking in the same sentence. Not a vague claim on the EU list."""
+    target='Comparative environmental claim'
+    for f in findings or []:
+        if f.get('type') not in ('Generic environmental claim','Absolute or purity environmental wording','Sustainability label / certification claim',target):
+            continue
+        quote=str(f.get('full_claim_text') or f.get('claim') or '')
+        if not _V10134_RANKING_RE.search(quote):
+            continue
+        page=_normalize_apostrophes(texts.get(str(f.get('source_url') or ''),''))
+        m=_v97_locate(page,quote)
+        after=page[m.end():m.end()+600] if m else ''
+        if not (_V10134_RANKER_RE.search(quote+' '+after) and (_V10134_SCORE_RE.search(quote+' '+after) or re.search(r"\b20[2-9]\d\b",quote+' '+after))):
+            continue
+        risk,issue,rewrite=_v100_rule_entry(target,'green')
+        who=_V10134_RANKER_RE.search(quote+' '+after).group(0)
+        f.update({'type':target,'risk':'Medium','rewrite':rewrite,'claim_score':min(_v101_claim_score(target,'green','Medium'),45),
+                  'problematic_terms':problematic_terms_for_finding(quote,target),'ranking_source':who})
+        enrich_green_finding(f,str(f.get('matched_phrase') or ''))
+        f['blacklisted_practice_indicator']=False
+        f['issue']=f['why_flagged']=(f'The text right after it says where the ranking comes from ({who}). Readers who only see this sentence do not know '
+                                     'who ranked you, in which year or on what. Name the ranking, its year and your score in the same sentence, and link to it.')
+
+_V10134_GOAL_FORMS={'Since':'"Our goal for {year}: {goal}. Starting point in [year]: [measurable result]. We report progress each year in [named report]."',
+                    'Sinds':'"Ons doel tegen {year}: {goal}. Vertrekpunt in [jaar]: [meetbaar resultaat]. We rapporteren elk jaar over de voortgang in [naam van het verslag]."',
+                    'Depuis':'"Notre objectif d’ici {year} : {goal}. Point de départ en [année] : [résultat mesurable]. Nous rendons compte de nos progrès chaque année dans [rapport cité]."'}
+
+def _v10134_goal_wording(f, quote, year):
+    """v101.34: "Zero days of absence through accidents" under "Goals 2028" keeps its own words: the rewrite names that goal and asks for the
+    starting point, instead of asking the reader to type the goal again."""
+    rewrite=str(f.get('ready_to_use_rewrite') or '')
+    form=next((v for k,v in _V10134_GOAL_FORMS.items() if rewrite.startswith('"'+k+' [')),None)
+    goal=' '.join(str(quote or '').split()).rstrip(' .;:')
+    if not form or not goal or len(goal)>200 or goal.lower().startswith(('context:','…')):
+        return
+    if len(goal)>1 and goal[1:2].islower():
+        goal=goal[:1].lower()+goal[1:]
+    f['ready_to_use_rewrite']=form.replace('{year}',str(year)).replace('{goal}',goal)
+
 def _v10132_mark_goals(findings, page_segments, dimension):
     """Findings that stand under a goals heading with a year become goals for that year, with the year in the explanation and the wording."""
     texts={}
     for segment in page_segments or []:
         texts.setdefault(str(segment.get('url') or ''),str(segment.get('text') or ''))
+    if dimension=='green':
+        _v10134_mark_rankings(findings,texts)
     for f in findings or []:
         typ=f.get('type',''); target=_v10132_goal_type(typ,dimension)
         if f.get('goal_year') or not (target or typ==_V10132_FUTURE[dimension]):
@@ -7992,10 +8037,15 @@ def _v10132_mark_goals(findings, page_segments, dimension):
         f['goal_year']=year
         if dimension=='social':
             f['issue']=f['why_flagged']='Without a starting point, a plan and progress figures next to it, readers can take a goal for a result that has already been reached.'
+            if f.get('risk')=='High':           # v101.34: the page itself shows that it is a goal, with its year
+                f['risk']='Medium'
+                f['claim_score']=min(int(f.get('claim_score') or 0),45)
         if str(year) not in quote:
             for field in ('issue','why_flagged'):
                 f[field]=f'The page lists this as a goal for {year}. '+str(f.get(field) or '')
         f['ready_to_use_rewrite']=re.sub(r"(\b(?:by|tegen|d['’]ici)\s+)\[(?:year|jaar|année)\]",lambda m:m.group(1)+str(year),str(f.get('ready_to_use_rewrite') or ''),count=1)
+        if dimension=='social':
+            _v10134_goal_wording(f,quote,year)
     kept=[]; goals=set()
     for f in findings or []:                     # two rules that saw the same sentence now name the same goal: listed once
         same=(f.get('type'),str(f.get('source_url') or ''),' '.join(str(f.get('full_claim_text') or f.get('claim') or '').lower().split()))
@@ -8969,10 +9019,10 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
     summary=(f"The scan reviewed {len(pages)} public page(s) across {max(1,domains_covered)} domain(s) for {comp['company']} and identified "
              f"a {level(overall).lower()} overall sustainability-claim risk ({overall}/100). "
              f"Green-claim risk is {green_score}/100; social-claim risk is {social_score}/100. "
-             "The main review priorities are the retained claim wording and the visible evidence supporting it. "
-             "This is an initial screening result, not a legal finding.")
+             "What matters most is the wording of the claims and whether the proof is shown next to them. "
+             "This is a first screening, not a legal ruling.")
     if not (green_ext or {}).get('enabled') and not (social_ext or {}).get('enabled'):
-        summary=summary+" Note: external public-source verification was not performed for this scan (no search source configured); the external-context component reflects that no check was run, not a confirmed absence of negative signals."
+        summary=summary+" Note: no outside sources (news, NGOs, regulators) were searched for this scan, so it says nothing about outside criticism."
     # External UX review: this used to prepend "⚠ DATA RELIABILITY: {reliability_warning}" onto
     # the SAME sentence rendered right here, while the frontend separately renders the identical
     # data_reliability_warning text (below) in its own dedicated notice box, and a third, shorter
@@ -8993,7 +9043,7 @@ def analyse_url_v27(raw, company_number='', chosen_url=''):
         # earlier and the level(green_score) already computed for screening_conclusion itself.
         # Reported by a third-party code review, which found this exact remaining
         # inconsistency after the (separate) green_conclusion string had already been fixed.
-        summary=summary+f" The wording of a retained claim resembles a fixed practice EmpCo adds to UCPD Annex I (an automated wording match, not a confirmed legal finding), which automatically raises the green and overall scores to at least the {level(green_score)} band regardless of the blended score."
+        summary=summary+f" At least one claim uses wording from the EU list of banned practices (UCPD Annex I). That puts the green and overall scores at {level(green_score)} at least, whatever the other figures. It is a match on the wording, not a legal ruling."
     screening_conclusion=f'Global: {level(overall)} | Green: {level(green_score)} | Social: {level(social_score)}'
     if empco_blacklist_floor:
         screening_conclusion=f'UCPD Annex I wording match (as amended by EmpCo): automatic {level(green_score)} | '+screening_conclusion
@@ -14402,6 +14452,9 @@ def _child_forced_flags(claim_text, trigger):
         child=bool(_CHILD_TRIGGER_RE.search(text)); forced=bool(_FORCED_TRIGGER_RE.search(text))
     return child,forced
 
+_V10134_SHARED_RE=re.compile(r"\b(?:meerwaarde|dividend\w*|aandeelhouder\w*|aandelen|co[öo]perati\w*|co[öo]perant\w*|winst(?:en)?|financieel|kapitaal"
+                             r"|shareholders?|dividends?|profits?|cooperatives?|financially|capital|actionnaires?|dividendes?|coop[ée]rati\w*|b[ée]n[ée]fices?|financi[èe]rement|capital)\b",re.I)
+
 def _social_pick(claim_type, claim_text='', trigger=''):
     """(template, key) for a social claim. The forced-labour claim type also holds wording about CHILD labour ("child
     labour free", "geen kinderarbeid", "sans travail des enfants"): when the wording names child labour and not forced
@@ -14409,6 +14462,8 @@ def _social_pick(claim_type, claim_text='', trigger=''):
     if _v10133_is_reported_figure(claim_type,claim_text):
         return (rewrite_topics.TEMPLATES['en']['incidents'],'incidents')
     picked=_pick_rewrite(_SOCIAL_REWRITES,_SOCIAL_REWRITE_DEFAULT,claim_type,claim_text,_SOCIAL_TOPICS,_SOCIAL_TOPIC_TYPES,_SOCIAL_BROAD_RE,trigger)
+    if picked[1] in ('community','default_social') and _V10134_SHARED_RE.search(_normalize_apostrophes(str(claim_text or ''))):
+        return (rewrite_topics.TEMPLATES['en']['sharedvalue'],'sharedvalue')      # v101.34: the money that goes back, not a programme
     if picked[1]=='forced':
         child,forced=_child_forced_flags(claim_text,trigger)
         if child and not forced:
@@ -18224,6 +18279,74 @@ def _v60_rank_dedupe(results,company_name,dimension='social',limit=20,reviewed_p
     candidates.sort(key=lambda x:(x.get('_signal_score',0),x.get('published_date','')),reverse=True)
     return _dedupe_similar_sources(candidates)[:limit]
 
+_V10134_TONNES_RE=re.compile(r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(miljoen|million|millions|mio\.?|mln\.?|duizend|thousand|mille)?\s*(?:ton|tonnes?|t)\b\s*(?:aan\s+|of\s+|de\s+)?(?:CO2|CO\u2082)",re.I)
+_V10134_TONNES_SLOT_RE=re.compile(r"\[X (ton|tonnes|tonnes de) CO2e\]")
+
+def _v10134_carry_figure(row):
+    """v101.34: "2,4 miljoen ton CO2" in the claim stays in the suggested wording, so the reader does not have to fill in a figure they already gave."""
+    rewrite=str(row.get('ready_to_use_rewrite') or '')
+    found=_V10134_TONNES_RE.findall(str(row.get('full_claim_text') or row.get('claim_text') or row.get('claim') or ''))
+    if len({(n,m.lower()) for n,m in found})!=1 or not _V10134_TONNES_SLOT_RE.search(rewrite):
+        return
+    number,multiplier=found[0]                   # the first slot is the claim itself; a later one (an interim target) stays to fill in
+    row['ready_to_use_rewrite']=_V10134_TONNES_SLOT_RE.sub(lambda m:' '.join(x for x in (number,multiplier,m.group(1),'CO2e') if x),rewrite,count=1)
+
+_V10134_PLURAL_RE=re.compile(r"\b(\d[\d.,]*)(\s+(?:[A-Za-z-]+\s+){0,3}?)([A-Za-z-]+)\(s\)")
+
+def _v10134_plural(text):
+    """"1 page", "3 pages" instead of "page(s)"."""
+    if '(s)' not in text:
+        return text
+    text=_V10134_PLURAL_RE.sub(lambda m:m.group(1)+m.group(2)+m.group(3)+('' if m.group(1)=='1' else 's'),text)
+    return re.sub(r"(?<=[A-Za-z])\(s\)",'s',text)
+
+def _v10134_fix_plurals(value, key=''):
+    """Every text of a result, except the status lines that other code reads word for word."""
+    if 'status' in key:
+        return value
+    if isinstance(value,str):
+        return _v10134_plural(value)
+    if isinstance(value,list):
+        return [_v10134_fix_plurals(x,key) for x in value]
+    if isinstance(value,dict):
+        return {k:_v10134_fix_plurals(v,str(k)) for k,v in value.items()}
+    return value
+
+def _v10134_plain_words(result):
+    """v101.34: the website shows the same plain names, reasons and proof lists as the report (see plain_language.py)."""
+    if not isinstance(result,dict):
+        return result
+    for k in list(result):
+        if 'status' not in k and k not in ('claim_inventory','merged_claims','findings','green_findings','social_findings','to_verify'):
+            result[k]=_v10134_fix_plurals(result[k],k)
+    rows=[]
+    for key in ('claim_inventory','merged_claims','findings','green_findings','social_findings'):
+        rows+=[r for r in result.get(key) or [] if isinstance(r,dict)]
+    rows+=[r for r in ((result.get('to_verify') or {}).get('findings') or []) if isinstance(r,dict)]
+    done=set()
+    for r in rows:
+        if id(r) in done:
+            continue
+        done.add(id(r))
+        typ=r.get('claim_type') or r.get('type')
+        if typ:
+            r['plain_type']=plain_language.title(typ)
+        for field in ('issue','why_flagged','risk_reason','analysis'):
+            if isinstance(r.get(field),str) and r[field]:
+                r[field]=plain_language.reason(r[field])
+        if isinstance(r.get('evidence_needed'),list):
+            r['evidence_needed']=[plain_language.proof_item(x) for x in r['evidence_needed']]
+        _v10134_carry_figure(r)
+        for field,value in list(r.items()):
+            if isinstance(value,str) and '(s)' in value and 'status' not in field:
+                r[field]=_v10134_plural(value)
+    to_verify=result.get('to_verify')
+    if isinstance(to_verify,dict):
+        for k in list(to_verify):
+            if k!='findings':
+                to_verify[k]=_v10134_fix_plurals(to_verify[k],k)
+    return result
+
 def _apply_sector_to_rewrite_examples(result):
     """The fictional example in every "Ready-to-use rewrite" is adapted to the sector of the scanned company (a bank
     is shown a fund, a supermarket a store). The sector is only known once the whole scan is done, so the examples
@@ -18264,7 +18387,7 @@ def _apply_sector_to_rewrite_examples(result):
 
 def _with_sector_rewrites(fn):
     def wrapper(*a,**k):
-        return _apply_sector_to_rewrite_examples(fn(*a,**k))
+        return _v10134_plain_words(_apply_sector_to_rewrite_examples(fn(*a,**k)))
     wrapper.__name__=fn.__name__; wrapper.__doc__=fn.__doc__
     return wrapper
 

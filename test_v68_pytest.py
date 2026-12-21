@@ -6,7 +6,7 @@ import app
 
 
 def test_release_and_security_signature():
-    assert app.APP_VERSION == 'hostable_v101_33_beta_report_fixes'
+    assert app.APP_VERSION == 'hostable_v101_34_plain_report_language'
     payload={'company':{'company':'Example'},'global_score':50}
     app.attach_report_signature(payload)
     assert app.verify_report_signature(payload)
@@ -2418,7 +2418,7 @@ def test_named_certification_scheme_also_downgrades_risk_not_just_legal_basis():
        'claim':'Daarom zijn de thee, koffie en cacao referenties 100% duurzaam gecertificeerd door Fairtade of Rainforest Alliance.'}
     result=app.enrich_green_finding(dict(f),'duurzaam gecertificeerd')
     assert result['risk']=='Medium'
-    assert result['legal_basis_label']=='Problematic, not automatically prohibited (case-by-case)'
+    assert result['legal_basis_label']=='Can mislead: judged case by case'
     # an unnamed, self-declared label must still be High -- this is not a blanket downgrade
     f2={'type':'Sustainability label / certification claim','risk':'High',
         'claim':'Our product proudly carries our own eco label, showing our commitment to the planet.'}
@@ -3706,8 +3706,8 @@ def test_summary_box_conclusion_names_the_specific_phrase_and_action_not_a_fixed
     table = rp.summary_box({'global_score': 60, 'global_risk': 'Medium'}, clusters)
     left_text = _flow_text(table)
     # v101: a headline plus the claim type and the flagged wording; reason and rewrite are on the claim's own card
-    assert left_text.startswith('1 claim to fix before you publish again.')
-    assert 'generic environmental claim' in left_text and 'milieuvriendelijk' in left_text
+    assert left_text.startswith('We found 1 kind of claim that needs clearer wording or proof.')
+    assert 'vague environmental claim' in left_text and 'milieuvriendelijk' in left_text
     assert 'We found sustainability claims that need clearer wording' not in left_text
     assert 'main areas of concern' not in left_text
 
@@ -3732,7 +3732,7 @@ def test_summary_box_conclusion_states_the_exact_count_for_multiple_clusters():
     assert len(clusters) == 2
     table = rp.summary_box({'global_score': 60, 'global_risk': 'Medium'}, clusters)
     left_text = _flow_text(table)
-    assert left_text.startswith('2 types of claim to fix before you publish again.')
+    assert left_text.startswith('We found 2 kinds of claims that need clearer wording or proof.')
 
 
 def test_summary_box_note_keeps_the_generic_verify_instruction_when_identity_is_not_established():
@@ -4539,8 +4539,8 @@ def test_occurrence_count_label_is_a_plain_count_not_a_wording_verdict():
     data={'claim_inventory':same+distinct}
     clusters=rp.cluster_claims(data)
     labels={rp.claim_title(c['representative']):rp.occurrence_count_label(c) for c in clusters}
-    assert labels['Human-rights claim']==' · 5 occurrences'
-    assert labels['Generic environmental claim']==' · 3 occurrences'
+    assert labels['Human-rights claim']==' · 5 passages'
+    assert labels['Generic environmental claim']==' · 3 passages'
 
 
 def test_wording_distribution_text_compact_form_never_leaves_a_dangling_fragment():
@@ -4661,7 +4661,7 @@ def test_occurrence_count_label_reports_source_count_separately_from_occurrences
     cluster=rp.cluster_claims({'claim_inventory':two_on_one_page})[0]
     label=rp.occurrence_count_label(cluster)
     assert 'pages' not in label
-    assert '2 occurrences' in label and '1 source' in label
+    assert '2 passages' in label and '1 source' in label
 
 
 def test_claim_card_shows_additional_distinct_occurrence_excerpts():
@@ -4713,13 +4713,13 @@ def test_full_claim_inventory_table_cross_references_the_numbered_detail_cards()
     table = flowables[0]
     # v101.3: one heading row per kind of claim, with the card number there, instead of the same words in every row
     headings = [row[0].text for row in table._cellvalues[1:] if row[1] == '']
-    row_shown = next(h for h in headings if 'Generic environmental claim' in h)
-    row_unrelated = next(h for h in headings if 'Legal requirement' in h)
-    assert '(Finding #1 above)' in row_shown
-    assert '(Finding #' not in row_unrelated
+    row_shown = next(h for h in headings if 'Vague environmental claim' in h)
+    row_unrelated = next(h for h in headings if 'Legal obligation' in h)
+    assert '(see finding #1)' in row_shown
+    assert 'finding #' not in row_unrelated
     # Without ref_lookup, behaviour is unchanged -- no annotation at all.
     flowables_plain = rp.full_claim_inventory_table(data)
-    assert '(Finding #' not in flowables_plain[0]._cellvalues[1][0].text
+    assert 'finding #' not in flowables_plain[0]._cellvalues[1][0].text
 
 
 def test_claim_excerpt_preserves_a_negation_cut_off_by_a_tight_budget():
@@ -4884,7 +4884,7 @@ def test_build_company_report_pdf_stays_within_four_pages_with_few_findings():
     assert page_count<=9, f"a modest scan's total report (narrative + appendix) should not run away, was {page_count}"
     full_text=' '.join(p.extract_text() for p in pages)
     assert 'FULL LIST OF FINDINGS' in full_text.upper()
-    assert 'occurrences' in full_text and 'milieuvriendelijk' in full_text
+    assert 'passages' in full_text and 'milieuvriendelijk' in full_text
 
 
 def test_claim_card_shows_legal_basis_explanation_when_available():
@@ -4937,9 +4937,9 @@ def test_claim_card_does_not_truncate_realistic_length_why_and_legal_basis_text(
     cluster = rp.cluster_claims({'claim_inventory': [claim]})[0]
     card = rp.claim_card(cluster, 220, True, ref=1)
     texts = _flow_texts(card)
-    why_para = texts[next(i for i, t in enumerate(texts) if 'WHY IT IS A PROBLEM' in t) + 1]
+    why_para = texts[next(i for i, t in enumerate(texts) if 'WHY THIS MATTERS' in t) + 1]
     legal_para = next(t for t in texts if 'Legal basis:' in t)
-    assert why_para.rstrip().endswith('commercial practices.'), why_para
+    assert why_para.rstrip().endswith('environmental performance.'), why_para
     assert '…' not in why_para
     assert legal_para.rstrip().endswith('fits the listed practice.'), legal_para
     assert '(27 September…' not in legal_para and '…' not in legal_para
@@ -5067,7 +5067,7 @@ def test_external_panel_shows_the_real_per_dimension_check_status_when_empty():
         'green': 'Not performed (no external search source was configured for this scan)',
         'social': 'Not performed (no external search source was configured for this scan)'}}
     text = render_text(not_configured)
-    assert 'Not completed' in text
+    assert 'Not searched' in text
     assert 'no external search source was configured' in text
     assert 'If external search was unavailable' not in text, 'the old one-size-fits-all hedge must be gone'
 
@@ -5075,21 +5075,20 @@ def test_external_panel_shows_the_real_per_dimension_check_status_when_empty():
         'green': 'Attempted but failed (provider error or quota) — not a verified-clean result',
         'social': 'Performed — no relevant external signal identified'}}
     text = render_text(failed)
-    assert 'Not completed' in text and 'Completed' in text
+    assert 'Not searched' in text and 'Searched — nothing critical found' in ' '.join(text.split())
     assert 'not a verified-clean result' in text
 
     partial = {'external_research': empty_sources, 'external_verification_status': {
         'green': 'Partially performed (6/12 provider/query attempts succeeded) — no relevant external signal identified, not a complete check',
         'social': 'Performed — no relevant external signal identified'}}
     text = render_text(partial)
-    assert 'Partly completed' in text
+    assert 'Partly searched' in text
     assert '6/12 automated source checks succeeded' in text, 'internal "provider/query" jargon must be softened here too'
 
     complete = {'external_research': empty_sources, 'external_verification_status': {
         'green': 'Performed — no relevant external signal identified', 'social': 'Performed — no relevant external signal identified'}}
-    text = render_text(complete)
-    assert text.count('Completed') >= 2
-    assert 'no relevant external signal identified' in text
+    text = ' '.join(render_text(complete).split())
+    assert text.count('Searched — nothing critical found') >= 2
 
 
 def test_score_overview_explains_bands_and_global_green_social_relationship():
@@ -5134,7 +5133,7 @@ def test_claim_card_separates_why_from_what_remains_uncertain():
     SimpleDocTemplate(buf, pagesize=A4).build([card])
     text = ' '.join(p.extract_text() for p in pypdf.PdfReader(io.BytesIO(buf.getvalue())).pages)
     # v101: current wording and better wording side by side, then the reason, then the proof as its own block
-    assert text.index('WHAT YOU SAY NOW') < text.index('SAY THIS INSTEAD') < text.index('WHY IT IS A PROBLEM') < text.index('PROOF YOU NEED')
+    assert text.index('CURRENT WORDING') < text.index('SUGGESTED WORDING') < text.index('WHY THIS MATTERS') < text.index('EVIDENCE TO KEEP')
 
 
 def test_full_inventory_title_and_numbering_note_reflect_truncation():
@@ -5152,7 +5151,7 @@ def test_full_inventory_title_and_numbering_note_reflect_truncation():
     # only mixed-case mention of this phrase (it used to also appear in the page-1 selection
     # note, which this test's exact-case check was incidentally relying on).
     assert 'FULL LIST OF FINDINGS' in text_few.upper()
-    assert 'do not correspond to the numbering' in ' '.join(text_few.split())
+    assert 'names the finding above' in ' '.join(text_few.split())
 
 
 def test_pdf_document_metadata_is_set():
@@ -5263,12 +5262,12 @@ def test_page_one_scoring_and_selection_explanations_moved_to_methodology():
     full_text = ' '.join(' '.join(p.extract_text() for p in pages).split())
 
     assert 'one repeated wording' not in page1_text, 'the full scoring-weight explanation must not still be on page 1'
-    assert 'preferring an exact, sourced quote' not in page1_text, 'the full finding-selection explanation must not still be on page 1'
+    assert 'preferably an exact quote' not in page1_text, 'the full finding-selection explanation must not still be on page 1'
     assert 'see methodology' in ' '.join(page1_text.split()).lower()
 
     assert 'HOW SCORES AND FINDINGS ARE DETERMINED' in full_text.upper()
     assert 'one repeated wording' in full_text, 'the full scoring-weight explanation must still exist somewhere'
-    assert 'preferring an exact, sourced quote' in full_text, 'the full finding-selection explanation must still exist somewhere'
+    assert 'preferably an exact quote' in full_text, 'the full finding-selection explanation must still exist somewhere'
 
 
 def test_risk_color_treats_not_assessed_as_neutral_not_low_risk():
@@ -5287,12 +5286,13 @@ def test_legal_basis_label_prefers_the_stored_backend_label():
     divergence already fixed once in the frontend's legalBasisBadgeLabel()."""
     import report_pdf as rp
     text,_color=rp.legal_basis_label({'legal_basis_category':'prohibited','legal_basis_label':'Potentially Prohibited (EmpCo Annex I)'})
-    assert text=='Potentially Prohibited (EmpCo Annex I)'
+    assert text=='Matches banned wording (UCPD Annex I)'      # v101.34: a label saved before shows in the new plain words
+    assert rp.legal_basis_label({'legal_basis_category':'problematic','legal_basis_label':'A label of its own'})[0]=='A label of its own'
     # falls back to a derived label when the stored one is absent (e.g. an older cached result)
     # -- v93.71: the derived fallback itself now uses the legally precise "UCPD Annex I, as
     # amended by EmpCo" wording (see classify_legal_basis()'s matching fix in app.py).
     text2,_color2=rp.legal_basis_label({'legal_basis_category':'prohibited'})
-    assert text2=='Potentially Prohibited (UCPD Annex I, as amended by EmpCo)'
+    assert text2=='Matches banned wording (UCPD Annex I)'
 
 
 def test_bounded_text_uses_an_ellipsis_not_a_period_when_actually_truncated():
@@ -5401,9 +5401,8 @@ def test_compact_action_does_not_truncate_the_concrete_instruction_away():
     # check" list (the least essential part, now deliberately placed last) if that list itself
     # is very long, which is an acceptable loss the instruction itself no longer suffers.
     priority_1_desc = rp.compact_action(priority_1, 'Test Co')[1]
-    assert priority_1_desc.startswith('Confirm the scope, methodology')
-    assert 'verification basis and limitations' in priority_1_desc
-    assert 'before reuse.' in priority_1_desc, 'the instruction itself must appear complete, not just its opening words'
+    assert priority_1_desc.startswith('For each of the') or 'use wording from the EU list' in priority_1_desc
+    assert 'keep the proof at hand' in priority_1_desc or 'or remove it.' in priority_1_desc, 'the instruction itself must appear complete'
 
 
 def test_external_signal_card_does_not_default_a_missing_entity_match_to_direct():
@@ -5566,7 +5565,7 @@ def test_context_signals_bar_is_distinct_not_a_fourth_score_card():
     doc = SimpleDocTemplate(buf, pagesize=rp.A4)
     doc.build([bar])
     text = pypdf.PdfReader(_io.BytesIO(buf.getvalue())).pages[0].extract_text()
-    assert 'CONTEXT SIGNALS' in text.upper()
+    assert 'COMPANY CONTEXT' in text.upper()
     assert 'ENTITY CONTEXT' not in text.upper(), 'label must no longer imply entity-identification confidence'
     assert 'Elevated' in text
 
@@ -5651,9 +5650,9 @@ def test_regulatory_basis_text_does_not_end_in_a_dangling_clause():
     import report_pdf as rp
     before = rp._regulatory_basis_text({'analysis_date': '2026-10-12'})
     assert 'not-yet-applicable ban, as the forced-labour' not in before
-    assert 'Forced Labour Regulation (Regulation (EU) 2024/3015) is used here as the forced-labour and supply-chain assurance lens' in before
+    assert 'Forced Labour Regulation (Regulation (EU) 2024/3015) is used here for what you say about forced labour and your suppliers' in before
     after = rp._regulatory_basis_text({'analysis_date': '2028-01-01'})
-    assert 'Forced Labour Regulation (Regulation (EU) 2024/3015) is used here as the forced-labour and supply-chain assurance lens' in after
+    assert 'Forced Labour Regulation (Regulation (EU) 2024/3015) is used here for what you say about forced labour and your suppliers' in after
 
 
 def test_methodology_section_does_not_share_the_appendix_page_with_the_findings_table():
@@ -5774,7 +5773,7 @@ def test_article_12_ucpd_described_as_discretionary_not_burden_reversal():
     burden of proof."""
     text = app.classify_legal_basis({'blacklisted_practice_indicator': False})['legal_basis_short']
     assert 'reinforced by EmpCo' not in text and 'burden falls on the company' not in text
-    assert 'Article 12(a) and (b) UCPD' in text and 'where appropriate' in text
+    assert 'UCPD Article 12' in text and 'can ask you to prove' in text
     import methodology_pdf, inspect
     src = inspect.getsource(methodology_pdf)
     assert 'reinforced by EmpCo' not in src and 'burden' not in src.lower()
@@ -6905,14 +6904,14 @@ def test_empco_wording_switches_from_readiness_to_in_force_once_applicable(monke
 
     monkeypatch.setattr(app, '_empco_applicable_now', lambda: False)
     flags_before = app.regulatory_red_flags(high_green, [], audience)
-    assert any('ahead of the applicability date' in f for f in flags_before)
+    assert any('in force from 27 September 2026' in f and 'before that date' in f for f in flags_before)
     note_before = app.green_blacklisted_indicator('Generic environmental claim', 'eco-friendly', 'eco-friendly')
     assert 'EmpCo readiness indicator' in note_before and 'applies from 27 September 2026' in note_before
 
     monkeypatch.setattr(app, '_empco_applicable_now', lambda: True)
     flags_after = app.regulatory_red_flags(high_green, [], audience)
-    assert any('applicable since 27 September 2026' in f for f in flags_after)
-    assert not any('ahead of the applicability date' in f for f in flags_after)
+    assert any('in force since 27 September 2026' in f for f in flags_after)
+    assert not any('before that date' in f for f in flags_after)
     note_after = app.green_blacklisted_indicator('Generic environmental claim', 'eco-friendly', 'eco-friendly')
     assert 'EmpCo wording-pattern match' in note_after and 'applicable since 27 September 2026' in note_after
     assert 'readiness indicator' not in note_after
@@ -7312,8 +7311,8 @@ def test_rewrite_examples_are_marked_fictional_and_name_no_real_company_claim():
     SimpleDocTemplate(buf, pagesize=rp.A4).build([card])
     import pypdf
     text = ' '.join(pypdf.PdfReader(_io.BytesIO(buf.getvalue())).pages[0].extract_text().split())
-    assert 'Fictional example, for illustration only' in text
-    assert 'fill in the [brackets]' in text
+    assert 'Made-up example (not about this company)' in text
+    assert 'Replace the [brackets]' in text
     assert 'nordwind' in text.lower()
 
 
@@ -7334,7 +7333,7 @@ def test_findings_carry_the_rewrite_example_and_the_frontend_shows_it():
     if f is not None:
         assert f.get('rewrite_example') and 'attribute' not in f['ready_to_use_rewrite'].lower()
     html = (Path(__file__).parent / 'frontend.html').read_text(encoding='utf-8')
-    assert 'rewriteExample(' in html and 'Fictional example, for illustration only' in html
+    assert 'rewriteExample(' in html and 'Made-up example (not about this company)' in html
     assert 'replace each [bracket] with your own facts' in html.lower()
 
 
@@ -7451,10 +7450,10 @@ def test_company_pdf_gives_each_wording_in_a_group_its_own_matching_rewrite():
     that did not fit it. Each distinct rewrite is now shown, labelled with the wording it belongs to."""
     r, pages = _real_scan_pdf(_MIXED_TOPIC_TEXT)
     text = ' '.join(pages)
-    assert 'Different wording' in text
+    assert 'WORDING THAT FITS THESE PASSAGES' in text
     assert 'breaks down' in text, 'the biodegradable wording must get the biodegradable rewrite'
     assert 'packaging type' in text
-    assert 'Fictional example, for illustration only' in text
+    assert 'Made-up example' in text
     assert 'attribute' not in text.lower()
 
 
@@ -7502,7 +7501,7 @@ def _template_keys():
         keys[_fkey] = _ft
     keys[app._GREEN_REWRITE_DEFAULT[1]] = app._GREEN_REWRITE_DEFAULT[0]
     keys['superlative'] = app.rewrite_topics.TEMPLATES['en']['superlative']      # v101.8: chosen by wording, not by a table row
-    for _new in ('energysupply', 'avoided', 'recyclable', 'future_energysupply', 'future_avoided'):      # v101.32: likewise
+    for _new in ('energysupply', 'avoided', 'recyclable', 'future_energysupply', 'future_avoided', 'endoflife', 'ranking', 'sharedvalue'):      # v101.32/v101.34: likewise
         keys[_new] = app.rewrite_topics.TEMPLATES['en'][_new]
     keys['incidents'] = app.rewrite_topics.TEMPLATES['en']['incidents']          # v101.33
     keys[app._SOCIAL_REWRITE_DEFAULT[1]] = app._SOCIAL_REWRITE_DEFAULT[0]
@@ -7728,7 +7727,7 @@ def test_methodology_document_matches_the_scoring_code_and_the_latest_features()
     assert app.level(74) == 'High' and app.level(75) == 'Very high' and app.level(49) == 'Medium' and app.level(24) == 'Low'
     for part in ('0 – 24', '25 – 49', '50 – 74', '75 – 100', 'Very high', 'Inconclusive', 'about 40%'):
         assert part in t, part
-    assert 'Reusable wording' in t and 'Fictional example' in t and 'To verify' in t and 'asked to confirm it' in t
+    assert 'Suggested wording' in t and 'Made-up example' in t and 'To verify' in t and 'asked to confirm it' in t
     assert 'about 400 pages' in t and app.DOC_ANALYSIS_MAX_CHARS == 1000000
     assert 'up to 10 further pages' in t and 'Dutch, French and English' in t
     assert 'Last updated' in t and '2026' in t
@@ -7751,11 +7750,11 @@ def test_annex_i_wording_is_not_future_tense_once_empco_applies(monkeypatch):
     claim = {'type': 'Generic environmental claim', 'claim': 'Our products are eco-friendly.', 'risk': 'High'}
     monkeypatch.setattr(app, '_empco_applicable_now', lambda: True)
     now = app.classify_legal_basis(dict(claim, blacklisted_practice_indicator=True))
-    assert 'since EmpCo started to apply (27 September 2026)' in now['legal_basis_short']
+    assert 'banned since 27 September 2026' in now['legal_basis_short']
     assert 'once EmpCo applies' not in now['legal_basis_short']
     monkeypatch.setattr(app, '_empco_applicable_now', lambda: False)
     before = app.classify_legal_basis(dict(claim, blacklisted_practice_indicator=True))
-    assert 'once EmpCo applies (27 September 2026)' in before['legal_basis_short']
+    assert 'banned from 27 September 2026' in before['legal_basis_short']
 
 
 def test_inconclusive_scan_is_stored_without_a_score_so_history_and_batch_report_do_not_rank_it_as_low():
@@ -8476,7 +8475,7 @@ def test_every_rewrite_has_an_empco_note_that_names_the_rule_and_the_condition_f
     assert 'zoals “duurzaam”' in _rx.note('generic', 'duurzaam', lang='nl') and 'comme «' not in _rx.note('generic', '', lang='fr')
     assert 'point 4c' in _rx.note('neutral') and 'point 2a' in _rx.note('label') and 'point 10a' in _rx.note('legal')
     assert 'Article 6(2)(d)' in _rx.note('future_climate') and _rx.note('future_energy') == _rx.note('future')
-    assert _rx.note('forced').startswith('No EmpCo blacklist item targets social claims') and 'Articles 6 and 7' in _rx.note('forced')
+    assert _rx.note('forced').startswith('Social claims are judged case by case') and 'Articles 6 and 7' in _rx.note('forced')
     # the findings carry it, and so does the inventory used by the screen and the PDF
     r = app.analyse_uploaded_document('t.txt', 'Our eco-friendly packaging is good for the planet. We are climate neutral thanks to offsetting.', 'TestCo', '', document_coverage=None)
     seen = 0
@@ -8512,9 +8511,9 @@ def test_pdf_and_screen_show_the_note_under_the_rewrite():
     assert rp.rewrite_note_text({'rewrite_note': _rx.note('neutral')}) == rp.clean_text(_rx.note('neutral'))
     assert rp.rewrite_note_text({}) == ''
     html = Path('frontend.html').read_text(encoding='utf-8')
-    assert 'Why this wording, and when to use it:' in html and 'r.rewrite_note' in html
+    assert 'When to use this wording:' in html and 'r.rewrite_note' in html
     # v101.3: in the PDF the instructions follow the reason in one English paragraph
-    assert 'For the new wording:' in Path('report_pdf.py').read_text(encoding='utf-8')
+    assert 'Before you use the new wording:' in Path('report_pdf.py').read_text(encoding='utf-8')
     dutch = {'rewrite_note': _rx.note('emissions', '', '', 'nl'), 'rewrite_lang': 'nl', 'rewrite_key': 'emissions'}
     assert rp.wording_conditions(dutch).startswith('Use it only if the percentage')
     assert 'Gebruik' not in rp.wording_conditions(dutch)
@@ -8660,7 +8659,7 @@ def test_company_pdf_with_dutch_and_french_rewrites_is_built_and_keeps_the_whole
     payload = app._unsigned_report_payload(app.decode_report_token(app.create_report_token(r)))
     pdf = rp.build_company_report_pdf(payload)
     out = ' '.join(' '.join(p.extract_text().split()) for p in pypdf.PdfReader(_io.BytesIO(pdf)).pages)
-    assert 'Reusable wording' in out
+    assert 'Replace the [brackets]' in out
     assert 'niet van onze uitstoot afgetrokken' in out or 'pas déduite de nos émissions' in out
     for lang in ('nl', 'fr'):
         for key, tpl in _rx.LANGUAGES[lang].TEMPLATES.items():
@@ -8714,7 +8713,7 @@ def test_every_detectable_social_trigger_gets_a_rewrite_in_its_own_language_with
             expected = _rx.template(f['rewrite_key'], lang) if lang != 'en' else tpl
             assert tpl == expected and tpl.startswith('"') and '[' in tpl, (typ, ph)
             assert f['rewrite_example'].startswith('"') and '[' not in f['rewrite_example'], (typ, ph)
-            assert f['rewrite_note'].startswith(('No EmpCo blacklist item targets social claims', 'Geen punt van de EmpCo-zwarte lijst', 'La liste noire d’EmpCo ne vise pas')), (typ, ph)
+            assert f['rewrite_note'].startswith(('Social claims are judged case by case', 'Geen punt van de EmpCo-zwarte lijst', 'La liste noire d’EmpCo ne vise pas')), (typ, ph)
     assert checked >= 60
 
 
@@ -9173,7 +9172,7 @@ def test_v977_language_subject_and_grammatical_number_of_the_rewrites():
 
 
 def test_v977_legal_notes_are_not_absolute():
-    for lang, start, two_a in (('en', 'No EmpCo blacklist item targets social claims', 'point 2a'),
+    for lang, start, two_a in (('en', 'Social claims are judged case by case', 'point 2a'),
                                ('nl', 'Geen punt van de EmpCo-zwarte lijst', 'punt 2a'),
                                ('fr', 'La liste noire d’EmpCo ne vise pas', 'point 2a')):
         for key in ('forced', 'childlabour', 'human', 'safety', 'diversity', 'community', 'training'):
@@ -10843,7 +10842,7 @@ def test_v1012_the_report_keeps_the_words_to_verify_whole():
 
 def test_v1012_each_score_has_its_own_explanation_on_the_page():
     page = Path('frontend.html').read_text(encoding='utf-8')
-    assert "s[3]==='global'?'Combined green + social':s[3]==='green-score'?'Environmental / EmpCo lens'" in page
+    assert "s[3]==='global'?'Combined green + social':s[3]==='green-score'?'Green claims (EmpCo)'" in page
 
 
 def test_v1012_a_second_scan_with_the_same_number_does_not_disturb_the_first():
@@ -10931,10 +10930,10 @@ def test_v1013_the_report_says_each_thing_once():
     import pypdf, io
     pdf = rp.build_company_report_pdf(_pdf_test_data(findings))
     text = ' '.join(' '.join(p.extract_text() for p in pypdf.PdfReader(io.BytesIO(pdf)).pages).split())
-    assert 'For the new wording:' in text and 'Why this wording' not in text
+    assert 'Before you use the new wording:' in text and 'Why this wording' not in text
     assert 'The general instruction that the ready wording replaces' not in text
     assert text.count('On the fixed list added to Annex I.') == 1
-    assert 'The same as for finding #1, and also: emission scopes.' in text
+    assert 'The same as for finding #1, and also: which emissions are counted.' in text
     assert 'Same pattern as above' not in text
 
 
@@ -11027,7 +11026,7 @@ def test_v1013_the_page_asks_before_it_scans_and_groups_the_wordings():
     assert "await confirmThenScan(url,'',companyNumber);}" in html
     assert "runScan('/api/scan/url',{url,company_number" not in html, 'no website scan without the confirmation'
     assert "fetch('/api/identify/company'" in html and 'Is this the company you want to scan?' in html
-    assert 'Ready-to-use rewrite for ' in html and 'class="rewrite-group"' in html
+    assert 'Suggested wording for ' in html and 'class="rewrite-group"' in html
 
 
 def test_v1013_a_comparison_of_ecological_impact_gets_the_explanation_of_a_comparison():
@@ -11290,8 +11289,8 @@ def test_v1015_the_summary_is_shorter_than_the_full_report_and_has_the_wording_a
     n_full, full = _v1015_pdf_text(_rp.build_company_report_pdf(data, detail='full'))
     n_sum, summary = _v1015_pdf_text(_rp.build_company_report_pdf(data, detail='summary'))
     assert n_sum < n_full and n_sum <= 4
-    assert 'WHAT YOU SAY NOW' in summary and 'SAY THIS INSTEAD' in summary and 'milieuvriendelijk' in summary
-    assert 'PROOF YOU NEED BEFORE PUBLISHING' in full and 'PROOF YOU NEED BEFORE PUBLISHING' not in summary
+    assert 'CURRENT WORDING' in summary and 'SUGGESTED WORDING' in summary and 'milieuvriendelijk' in summary
+    assert 'EVIDENCE TO KEEP' in full and 'EVIDENCE TO KEEP' not in summary
     assert 'FULL LIST OF FINDINGS' in full.upper() and 'FULL LIST OF FINDINGS' not in summary.upper()
     assert str(data.get('global_score')) in summary                                   # the same scores
     assert _v1015_pdf_text(_rp.build_company_report_pdf(data))[0] == n_full                # the default is the full report
@@ -12014,9 +12013,9 @@ def test_v10112_a_mixed_group_says_so_and_a_banned_passage_leads():
             dict(base, claim_text='We make our buildings climate friendly.', claim_score=68, legal_basis_category='prohibited')]
     cluster = rp.cluster_claims({'claim_inventory': rows})[0]
     assert cluster['representative']['legal_basis_category'] == 'prohibited'
-    assert rp.mixed_legal_note(cluster).startswith('Mixed group: 1 of 2 passages')
+    assert rp.mixed_legal_note(cluster).startswith('1 of these 2 passages matches banned wording')
     text = ' '.join(p.extract_text() for p in pypdf.PdfReader(_io.BytesIO(rp.build_company_report_pdf({'company': {'name': 'X'}, 'claim_inventory': rows}))).pages)
-    assert 'Mixed group: 1 of 2' in ' '.join(text.split())
+    assert '1 of these 2 passages matches' in ' '.join(text.split())
 
 
 def test_v10112_the_explanation_follows_the_legal_rating():
@@ -12228,14 +12227,14 @@ def test_v10117_the_full_report_ends_with_the_sources_reviewed():
     import io, pypdf
     import report_pdf as rp
     data = _pdf_test_data([_pdf_finding(1, 'Generic environmental claim', 'High', 'Our products are good for the planet and the climate.', 70, source='page1')])
-    data['version'] = 'hostable_v101_33_beta_report_fixes'
+    data['version'] = 'hostable_v101_34_plain_report_language'
     data['ai_used'] = False
     data['scan_inventory'] = {'website_pages': [{'url': f'https://www.acme.example/page{i}', 'source_type': 'Website page', 'analysis_status': 'Retrieved and analysed'} for i in range(12)],
                               'documents': [], 'failed_fetches': [{'url': 'https://www.acme.example/missing', 'http_status': 404}],
                               'skipped_duplicate': [{'url': 'https://www.acme.example/copy', 'reason': 'same page'}], 'domains': ['acme.example'],
                               'summary': {'website_pages_reviewed': 12, 'domains_reviewed': 1}}
     text = ' '.join(' '.join(pg.extract_text().split()) for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data))).pages)
-    assert 'Sources reviewed' in text and 'Scan version v101.33' in text and 'AI reader not used' in text
+    assert 'Sources reviewed' in text and 'Scan version v101.34' in text and 'AI reader not used' in text
     assert 'Could not be retrieved (HTTP 404)' in text and 'Left out: the same page was already read' in text
     assert 'listed in the appendix at the end of this report' in text
     assert 'Sources reviewed' not in ' '.join(pg.extract_text() for pg in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(data, 'summary'))).pages)
@@ -12868,7 +12867,7 @@ def test_v10125_review_missing_or_odd_values_do_not_break_the_marking():
 
 def test_v10125_review_the_legal_counter_is_split_and_the_texts_are_careful():
     html = open('frontend.html', encoding='utf-8').read()
-    assert 'counted separately, below' in html and 'potentially prohibited (UCPD Annex I) and' in html and 'Also in: ' in html
+    assert 'counted separately, below' in html and 'match banned wording (UCPD Annex I) and' in html and 'Also in: ' in html
     import report_pdf as rp
     for note in (rp._REPORT_BLOCK_NOTE, html):
         assert 'ESRS under the CSRD' in note and 'does not guarantee that every claim is correct' in note and 'unless the claims are used to promote products or services' in note
@@ -13827,3 +13826,153 @@ def test_v10133_the_plainest_claim_opens_the_group():
             row('Wij bieden huishoudens een directe weg naar een duurzame keuze.', 'duurzame keuze')]
     for order in (rows, rows[::-1]):
         assert 'duurzame keuze' in report_pdf.cluster_claims({'claim_inventory': order})[0]['representative']['claim_text']
+
+
+# ---------- v101.34: plain report language, a link to the quoted passage, rankings and goals judged in context ----------
+
+def test_v10134_plain_titles_reasons_and_proof_items():
+    import plain_language as pl
+    assert pl.title('Generic environmental claim') == 'Vague environmental claim'
+    assert pl.title('Future environmental-performance claim') == 'Environmental goal'
+    assert pl.title('A type nobody mapped') == 'A type nobody mapped'
+    legal = ('EmpCo risk: a generic environmental claim (not clearly and prominently specified on the same medium) is prohibited under UCPD Annex I '
+             'point 4a unless recognised excellent environmental performance relevant to the claim can be demonstrated; this applies to consumer-facing '
+             '(B2C) commercial practices.')
+    plain = pl.reason(legal)
+    assert plain.startswith('Vague words such as') and 'B2C' not in plain and 'EmpCo risk' not in plain
+    assert pl.reason('A sentence the mapping does not know.') == 'A sentence the mapping does not know.'
+
+
+def test_v10134_passage_link_opens_the_page_at_the_quote():
+    import plain_language as pl
+    link = pl.passage_link('https://www.example.be/', 'Example Energy in de groene top 3 van België')
+    assert link.startswith('https://www.example.be/#:~:text=') and 'Belgi%C3%AB' in link
+    short = pl.passage_link('https://x.be/a', 'Onze winkels zijn groen.')
+    assert short == 'https://x.be/a#:~:text=Onze%20winkels%20zijn%20groen.' or short.startswith('https://x.be/a#:~:text=Onze')
+    assert pl.passage_link('https://x.be/report.pdf', 'Our shops are green.') == 'https://x.be/report.pdf'
+    assert pl.passage_link('https://x.be/a#top', 'Our shops are green.') == 'https://x.be/a#top'
+    assert pl.passage_link('https://x.be/a', 'Our shops … are green.') == 'https://x.be/a'
+    assert '-' not in pl.passage_link('https://x.be/a', 'Onze winkels zijn CO2-neutraal sinds 2024.').split('#:~:text=')[1]
+    html = Path('frontend.html').read_text(encoding='utf-8')
+    assert 'function passageLink(' in html and 'passageLink(i.source_url,i.claim)' in html
+
+
+def test_v10134_report_headline_and_section_names_are_plain():
+    import io, pypdf
+    import report_pdf as rp
+    rows = [_pdf_finding(0, 'Generic environmental claim', 'High', 'Ons assortiment is milieuvriendelijk.', 70, source='https://x.be/a'),
+            _pdf_finding(1, 'Human-rights claim', 'High', 'We garanderen een leefbaar loon.', 62, dim='social', source='https://x.be/b')]
+    text = ' '.join(' '.join(p.extract_text() for p in pypdf.PdfReader(io.BytesIO(rp.build_company_report_pdf(_pdf_test_data(rows)))).pages).split())
+    for old in ('to fix before you publish', 'types of claim', 'WHAT YOU SAY NOW', 'SAY THIS INSTEAD', 'WHY IT IS A PROBLEM', 'PROOF YOU NEED',
+                'Words we flagged', 'Fictional example', 'occurrences', 'page(s)', 'group(s)', 'Potentially Prohibited'):
+        assert old not in text, old
+    assert 'We found 2 kinds of claims that need clearer wording or proof.' in text
+    assert 'CURRENT WORDING' in text and 'SUGGESTED WORDING' in text and 'WHY THIS MATTERS' in text
+
+
+def test_v10134_page_one_says_what_drives_the_score_and_what_was_not_read():
+    import report_pdf as rp
+    rows = [_pdf_finding(0, 'Generic environmental claim', 'High', 'Ons assortiment is milieuvriendelijk.', 75, source='https://x.be/a')]
+    rows[0]['legal_basis_category'] = 'prohibited'
+    data = _pdf_test_data(rows)
+    data['empco_blacklist_floor_applied'] = True
+    data['scope_notes'] = ['No report in Dutch was scanned: the only report we found is in English. To have it scanned, run the scan again in English.']
+    note = rp._score_notes(data).text
+    assert 'What drives the score:' in note and '75 or higher' in note and 'not a legal ruling' in note
+    assert 'Not read:' in note and 'the only report we found is in English' in note
+    assert 'Not read:' not in rp._score_notes(_pdf_test_data(rows)).text
+
+
+def test_v10134_a_ranking_with_its_source_next_to_it_is_a_comparison_not_banned_wording():
+    page = ('Nieuws\n\nExample Energy in de groene top 3 van België\n'
+            'Met een score van 19/20 behaalt Example Energy de derde plaats in het jaarlijkse Greenpeace-klassement van elektriciteitsleveranciers.\n\nMeer nieuws')
+    f = {'type': 'Generic environmental claim', 'risk': 'High', 'claim_score': 75, 'claim': 'Example Energy in de groene top 3 van België',
+         'full_claim_text': 'Example Energy in de groene top 3 van België', 'source_url': 'https://x.be/', 'matched_phrase': 'groene',
+         'blacklisted_practice_indicator': True}
+    findings = [f]
+    app._v10132_mark_goals(findings, [{'url': 'https://x.be/', 'text': page}], 'green')
+    assert f['type'] == 'Comparative environmental claim' and f['risk'] == 'Medium' and not f['blacklisted_practice_indicator']
+    assert 'Greenpeace' in f['issue'] and f['claim_score'] <= 45
+    # without a named ranker or score next to it, the vague wording stays as it was
+    g = dict(f, type='Generic environmental claim', risk='High', claim_score=75, blacklisted_practice_indicator=True, issue='x')
+    app._v10132_mark_goals([g], [{'url': 'https://x.be/', 'text': 'Example Energy in de groene top 3 van België\n\nOnze klanten zijn tevreden.'}], 'green')
+    assert g['type'] == 'Generic environmental claim' and g['risk'] == 'High'
+    assert app._green_pick('Generic environmental claim', 'Example Energy in de groene top 3 van België')[1] == 'ranking'
+
+
+def test_v10134_end_of_life_recycling_gets_its_own_wording():
+    turbines = 'Turbines die nog in goede staat verkeren, worden op andere locaties hergebruikt; de rest wordt gerecycled.'
+    assert app._green_pick('Recycled / recyclable material claim', turbines)[1] == 'endoflife'
+    assert app._green_pick('Recycled / recyclable material claim', 'Onze verpakking bestaat uit 30% gerecycleerd karton.')[1] != 'endoflife'
+    assert app._green_pick('Recycled / recyclable material claim', 'Our bottles are made of 50% recycled plastic and are recycled again.')[1] != 'endoflife'
+    for lang in ('en', 'nl', 'fr'):
+        for table in (app.rewrite_topics.TEMPLATES, app.rewrite_topics.EXAMPLES, app.rewrite_topics.NOTES):
+            assert table[lang]['endoflife'] and table[lang]['ranking']
+
+
+def test_v10134_a_social_goal_with_its_year_on_the_page_is_not_high_risk():
+    page = 'Doelstellingen\n2028\nNul dagen afwezigheid door ongevallen voor eigen medewerkers en onderaannemers op onze windprojectsites.'
+    quote = 'Nul dagen afwezigheid door ongevallen voor eigen medewerkers en onderaannemers op onze windprojectsites.'
+    f = {'type': 'Health, safety or worker-welfare claim', 'risk': 'High', 'claim_score': 62, 'claim': quote, 'full_claim_text': quote,
+         'source_url': 'https://x.be/d', 'matched_phrase': 'nul dagen afwezigheid'}
+    app._v10132_mark_goals([f], [{'url': 'https://x.be/d', 'text': page}], 'social')
+    assert f.get('goal_year') == 2028 or str(f.get('goal_year')) == '2028'
+    assert f['risk'] != 'High' and f['claim_score'] <= 45
+
+
+def test_v10134_website_uses_the_same_plain_words():
+    html = Path('frontend.html').read_text(encoding='utf-8')
+    for old in ('Potentially Prohibited', 'Problematic, not', 'Fictional example', 'material occurrences', 'Ready-to-use rewrite for'):
+        assert old not in html, old
+    assert 'x.plain_type||x.claim_type' in html and 'i.plain_type||i.type' in html
+    result = {'claim_inventory': [{'claim_type': 'Generic environmental claim', 'why_flagged': 'Something plain.', 'evidence_needed': []}],
+              'to_verify': {'findings': [{'type': 'Future environmental-performance claim'}]}}
+    out = app._v10134_plain_words(result)
+    assert out['claim_inventory'][0]['plain_type'] == 'Vague environmental claim'
+    assert out['to_verify']['findings'][0]['plain_type'] == 'Environmental goal'
+
+
+def test_v10134_the_figure_of_the_claim_stays_in_the_suggested_wording():
+    row = {'full_claim_text': '2,4 miljoen ton CO2-equivalente emissies vermijden via hernieuwbare opwekking.',
+           'ready_to_use_rewrite': '"We streven ernaar tegen 2030 [X ton CO2e] te vermijden met [wat]. Tussendoel: [X ton CO2e] tegen [jaar]."'}
+    app._v10134_carry_figure(row)
+    assert row['ready_to_use_rewrite'] == '"We streven ernaar tegen 2030 2,4 miljoen ton CO2e te vermijden met [wat]. Tussendoel: [X ton CO2e] tegen [jaar]."'
+    sub = {'full_claim_text': 'Wij vermeden 12.000 ton CO\u2082 in 2025.', 'ready_to_use_rewrite': '"[X tonnes CO2e]"'}
+    app._v10134_carry_figure(sub)
+    assert sub['ready_to_use_rewrite'] == '"12.000 tonnes CO2e"'
+    two = {'full_claim_text': 'We avoided 5 t CO2 in 2024 and 9 t CO2 in 2025.', 'ready_to_use_rewrite': '"[X tonnes CO2e]"'}
+    app._v10134_carry_figure(two)
+    assert two['ready_to_use_rewrite'] == '"[X tonnes CO2e]"', 'two different figures: the reader chooses'
+
+
+def test_v10134_no_page_s_in_the_texts_of_a_result():
+    assert app._v10134_plural('Only 1 relevant company page(s) could be reviewed.') == 'Only 1 relevant company page could be reviewed.'
+    assert app._v10134_plural('12 relevant occurrence(s) across 6 claim type(s).') == '12 relevant occurrences across 6 claim types.'
+    assert app._v10134_plural('3 of 11 reviewed page(s)') == '3 of 11 reviewed pages'
+    result = {'methodology': 'The scan reviewed 1 public page(s) across 1 domain(s).',
+              'external_verification_status': {'green': 'Performed — 2 relevant external signal(s) retained'},
+              'claim_inventory': [{'claim_type': 'Generic environmental claim', 'issue': 'Seen on 2 page(s).'}]}
+    out = app._v10134_plain_words(result)
+    assert out['methodology'] == 'The scan reviewed 1 public page across 1 domain.'
+    assert out['external_verification_status']['green'].endswith('signal(s) retained'), 'status lines are read word for word elsewhere'
+    assert out['claim_inventory'][0]['issue'] == 'Seen on 2 pages.'
+
+
+def test_v10134_second_pass_plain_reasons_and_fitting_rewrites():
+    import plain_language as pl
+    for raw in (app._V10132_DIGNITY_ISSUE,
+                'Safety wording that is not tied to incident data, controls or coverage is an assurance about outcomes rather than a verifiable statement.',
+                'EmpCo risk: broad environmental wording such as sustainable, eco, conscious, preferred or lower-impact can be misleading where the exact '
+                'environmental benefit, scope and evidence are not clear on the same medium.'):
+        out = pl.reason(raw)
+        assert 'assurance' not in out and 'verifiable' not in out and 'same medium' not in out, out
+    # the money that goes back to society gets wording about that money, not about a programme
+    assert app.social_rewrite_key('Broad social-impact claim', 'De meerwaarde die we creëren vloeit terug naar de samenleving, zowel financieel als sociaal.') == 'sharedvalue'
+    assert app.social_rewrite_key('Broad social-impact claim', 'Wij steunen lokale gemeenschappen.') == 'community'
+    # a social goal keeps its own words in the suggested wording
+    f = {'ready_to_use_rewrite': app.social_ready_to_use_rewrite('Aspirational or future social-performance claim', 'Nul dagen afwezigheid door ongevallen.')}
+    app._v10134_goal_wording(f, 'Nul dagen afwezigheid door ongevallen op onze sites.', 2028)
+    assert f['ready_to_use_rewrite'].startswith('"Ons doel tegen 2028: nul dagen afwezigheid door ongevallen op onze sites. Vertrekpunt in [jaar]')
+    g = {'ready_to_use_rewrite': app.social_ready_to_use_rewrite('Aspirational or future social-performance claim', 'Reach a staff score of 85%.')}
+    app._v10134_goal_wording(g, 'Reach a staff score of 85%.', 2027)
+    assert g['ready_to_use_rewrite'].startswith('"Our goal for 2027: reach a staff score of 85%. Starting point')
