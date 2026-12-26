@@ -9855,7 +9855,7 @@ _EXTRA_ACCESS_CODES={
     'Alex Kuch':{'hash':'3061dbbc09b5e56cb39fe121490b608808e5bc7e20630ccfbec5058e32c1dc64','valid_until':'2027-01-15'},
     'Flavia':{'hash':'1e1b669ed14f8c55b9c8075bf7761ac9b947aa98d0fed474452c4765b89fe593','valid_until':'2027-01-15'},
     'Charlotte':{'hash':'b8e6ac528cd5c9784afb2483ce56bc2a97b4f0d3d36db991605ec7f98d42a1f3','valid_until':'2027-01-07'},
-    'Daniela':{'hash':'3604113d53c928556a23d7ab989948bf5646b0a46e28a6944e498c5db14ff2ac','valid_until':'2026-12-23'},
+    'Daniela':{'hash':'3604113d53c928556a23d7ab989948bf5646b0a46e28a6944e498c5db14ff2ac','valid_until':'2027-01-15'},
 }
 
 def _access_code_digest(value):
